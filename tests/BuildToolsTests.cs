@@ -41,6 +41,29 @@ public class BuildToolsTests : IDisposable
             p => p.Name == "socketShape");
     }
 
+    /**
+     * 30.11, in ENCY NB 3: a .mKit's drill or end mill with the maker's 3D model is seated by its very end, 40 mm further
+     * out of the collet than the real one, while from GTC ENCY builds the tool itself and clamps it by the maker's
+     * clamping length. Its GTC import leaves a turning holder's insert out (0.1 mm thick), so turning stays on the kit.
+     * An agent picks the tool by these words.
+     */
+    [Fact]
+    public void SupplierDrillsAndEndMillsGoToEncyAsGtcAndTurningHoldersAsAKit()
+    {
+        string kit = DescriptionOf(nameof(BuildTools.BuildKit));
+        string gtc = DescriptionOf(nameof(BuildTools.BuildGtcPackage));
+
+        Assert.Contains("drills, end mills, chucks and collets", kit);
+        Assert.Contains("build_gtc_package", kit);
+        Assert.Contains("turning holders", kit);
+        Assert.Contains("drills, end mills, chucks and collets", gtc);
+        Assert.Contains("build_kit", gtc);
+    }
+
+    private static string DescriptionOf(string method) =>
+        ((System.ComponentModel.DescriptionAttribute)Attribute.GetCustomAttribute(
+            typeof(BuildTools).GetMethod(method)!, typeof(System.ComponentModel.DescriptionAttribute))!).Description;
+
     [Fact]
     public async Task TheServersReasonComesThrough()
     {

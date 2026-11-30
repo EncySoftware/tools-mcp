@@ -41,7 +41,10 @@ public record CustomToolInput(
     }
 }
 
-/// <summary>Kits built on tools.encycam.com and saved to the person's disk as .mKit files.</summary>
+/// <summary>
+/// Kits built on tools.encycam.com and saved to the person's disk: a GTC package for the suppliers' drills, end mills,
+/// chucks and collets, which ENCY builds into its own components, and a .mKit for the rest.
+/// </summary>
 [McpServerToolType]
 public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = null)
 {
@@ -50,10 +53,16 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
     /** Where a saved file goes: the person's disk at home, a link on the hosted server. */
     private readonly IFileSink _files = files ?? LocalFiles.Instance;
 
+    // 30.11, ENCY NB 3: a kit's drill or end mill with the maker's 3D model sits in the collet by its very end, while
+    // from GTC ENCY clamps it by the maker's clamping length; its GTC import leaves a turning holder's insert out.
     [McpServerTool(Name = "build_kit"), Description(
         "Builds the chosen components, plus any custom drills and end mills, into one .mKit for ENCY 3 and saves it to " +
-        "the person's disk. Only components that can go into a kit (find_components buildableOnly=true); 500 at " +
-        "most. To keep tools in the person's account instead, use add_to_library.")]
+        "the person's disk. For a supplier's drills, end mills, chucks and collets use build_gtc_package instead: ENCY " +
+        "builds those from GTC itself and clamps a tool by its maker's clamping length, while a .mKit's tool with a 3D " +
+        "model sits in the collet by its very end. build_kit is for turning holders (ENCY's GTC import leaves their " +
+        "insert out), custom tools, our own kits' components and an ENCY that cannot load GTC. Only components that can " +
+        "go into a kit (find_components buildableOnly=true); 500 at most. To keep tools in the person's account " +
+        "instead, use add_to_library.")]
     public Task<string> BuildKit(
         [Description("The kit's name")] string name,
         [Description("The components' ids, from find_components")] string[] componentIds,
@@ -74,9 +83,11 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
 
     [McpServerTool(Name = "build_gtc_package"), Description(
         "Writes the chosen components as a GTC package - ISO 13399 p21 data with 3D models and pictures, for a CAM or " +
-        "tool management system that reads GTC, including ENCY's machine magazine - and saves it to the person's disk. Only " +
-        "supplier catalogues' components with a GTC class go in; our own components are left out and counted. Parts " +
-        "of several makers go in one package, each under its maker. 500 at most.")]
+        "tool management system that reads GTC, including ENCY's machine magazine - and saves it to the person's disk. " +
+        "The way to give ENCY 3 a supplier's drills, end mills, chucks and collets: ENCY builds its own components from " +
+        "it. Turning holders still go as build_kit, since ENCY's GTC import leaves their insert out. Only supplier " +
+        "catalogues' components with a GTC class go in; our own components are left out and counted. Parts of several " +
+        "makers go in one package, each under its maker. 500 at most.")]
     public Task<string> BuildGtcPackage(
         [Description("The package's name")] string name,
         [Description("The components' ids, from find_components")] string[] componentIds,
