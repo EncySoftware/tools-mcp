@@ -18,6 +18,20 @@ public class CallerTests
         Assert.DoesNotContain("tok-anna-secret", Anna.TokenHash);
     }
 
+    /**
+     * The person's mark in the log and on a link's file is keyed with the server's own secret (privacy policy, WEB-345):
+     * whoever knows an account id cannot work out its mark, as they could with a plain hash of it.
+     */
+    [Fact]
+    public void ThePersonsMarkIsKeyedNotAPlainHashOfTheirId()
+    {
+        var plain = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(TestIssuer.Issuer + "\n" + "sub-anna"))).ToLowerInvariant();
+        Assert.StartsWith("user:", Anna.Owner);
+        Assert.NotEqual("user:" + plain, Anna.Owner);
+        Assert.Equal(Anna.Owner, Caller.Person("another-token", "anna", TestIssuer.Issuer, "sub-anna").Owner);
+    }
+
     [Fact]
     public void ACallerIsCurrentForItsRequestOnly()
     {

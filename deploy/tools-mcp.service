@@ -1,0 +1,30 @@
+# /etc/systemd/system/tools-mcp.service - the hosted tools-mcp container, run by systemd so that what it logs goes to
+# tools.encycam.com's own journal (LogNamespace=tools: kept 14 days, see deploy/journald@tools.conf in tools-encycam-com)
+# instead of a docker log file that no age ever clears. update.sh writes the version to run into version.env.
+#   install -m 0644 tools-mcp.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable tools-mcp
+#   journalctl --namespace=tools -u tools-mcp
+[Unit]
+Description=tools-mcp, the hosted MCP server of tools.encycam.com
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+EnvironmentFile=/opt/tools-mcp/version.env
+# A container left over from before (or from a docker run by hand) holds the name and the port.
+ExecStartPre=-/usr/bin/docker rm -f tools-mcp
+# Attached and with no docker log of its own: the container's output is this unit's, and goes to the journal.
+# The server's memory is the backend's and Postgres's: if tools-mcp ever runs away, the kernel stops this container.
+ExecStart=/usr/bin/docker run --rm --name tools-mcp --log-driver none \
+    --memory 512m --memory-swap 512m --pids-limit 128 \
+    -e Logging__Console__FormatterOptions__SingleLine=true \
+    -p 127.0.0.1:8097:8080 \
+    --env-file /opt/tools-mcp/tools-mcp.env \
+    -v /opt/tools-mcp/data:/data \
+    tools-mcp:${TOOLS_MCP_VERSION}
+ExecStop=/usr/bin/docker stop -t 20 tools-mcp
+Restart=always
+RestartSec=5
+LogNamespace=tools
+
+[Install]
+WantedBy=multi-user.target

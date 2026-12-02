@@ -174,8 +174,10 @@ tools server it answers at **`https://tools.encycam.com/mcp`**.
 - **The token goes on to the site.** tools.encycam.com takes a token only from the clients its backend lists in
   `TOOLSDB_ACCEPTED_CLIENTS`, so the agent's client goes there too (`deploy/README-go-live.md` in tools-encycam-com).
   The server never stores, logs or echoes a token.
-- **A log line a call:** the tool, the first 12 hex of a hash of the person, and the `kit`, `classCode`, `page` and
-  `pageSize` it was given. Not the name and not what was searched for.
+- **A log line a call:** the tool, the first 12 hex of the person's mark, and the `kit`, `classCode`, `page` and
+  `pageSize` it was given. Not the account id, the name or what was searched for. The mark is an HMAC of the account
+  with a key the server draws at start and never writes down: nobody who knows an id can work out its mark. The log
+  goes to tools.encycam.com's own journal and is kept 14 days.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -189,12 +191,15 @@ tools server it answers at **`https://tools.encycam.com/mcp`**.
 
     mkdir -p /opt/tools-mcp/data && chown 1654:1654 /opt/tools-mcp/data && chmod 700 /opt/tools-mcp/data
     cp deploy/tools-mcp.env.example /opt/tools-mcp/tools-mcp.env && chmod 600 /opt/tools-mcp/tools-mcp.env
-    sh deploy/update.sh 0.2.0
+    install -m 0644 deploy/tools-mcp.service /etc/systemd/system/
+    systemctl daemon-reload && systemctl enable tools-mcp
+    sh deploy/update.sh 0.11.3
 
-Then put `deploy/nginx-tools-mcp.conf` into the site's `server` block (`/etc/nginx/sites-enabled/tools.encycam.com`)
-and run `nginx -t && systemctl reload nginx`. After that, `sh deploy/update.sh <version>` for every release. The
-container listens on `127.0.0.1:8097`, with 512 MB of memory and its logs capped at 3 × 10 MB. At startup
-`docker logs tools-mcp` says who may come in and whether the realm's keys could be fetched.
+The unit logs to the journal namespace `tools`, which `/etc/systemd/journald@tools.conf` (`deploy/journald@tools.conf`
+in tools-encycam-com) keeps 14 days. Then put `deploy/nginx-tools-mcp.conf` into the site's `server` block
+(`/etc/nginx/sites-enabled/tools.encycam.com`) and run `nginx -t && systemctl reload nginx`. After that,
+`sh deploy/update.sh <version>` for every release. The container listens on `127.0.0.1:8097`, with 512 MB of memory. At
+startup `journalctl --namespace=tools -u tools-mcp` says who may come in and whether the realm's keys could be fetched.
 
 ## Development
 

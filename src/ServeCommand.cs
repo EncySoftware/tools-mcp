@@ -93,7 +93,7 @@ public static class ServeCommand
     /** What a call's line names of its arguments: where in the catalogues it looks, never what a person searches for. */
     private static readonly string[] LoggedArguments = ["kit", "classCode", "page", "pageSize"];
 
-    /** Whose call, for its line: the first 12 hex of the person's hash (Caller.Owner), never a name or the token. */
+    /** Whose call, for its line: the first 12 hex of the person's keyed mark (Caller.Owner), never an id, a name or the token. */
     internal static string Who(Caller? caller) =>
         caller?.Owner is { } owner && owner.StartsWith("user:", StringComparison.Ordinal) ? owner["user:".Length..][..12] : "nobody";
 

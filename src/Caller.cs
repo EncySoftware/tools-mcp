@@ -28,7 +28,11 @@ public sealed class Caller
     /** For messages: the token's preferred_username (or email, or subject). */
     public string Name { get; }
 
-    /** Whose files: "user:" and a hash of issuer and subject — the same person with any of their tokens. */
+    /**
+     * Whose files and calls: "user:" and an HMAC of issuer and subject - the same person with any of their tokens. Its key
+     * is drawn when the process starts and is never written anywhere (privacy policy, WEB-345): nobody who knows an account
+     * id can work out its mark, and a restart gives everyone a new one, which the log's 14 days and a link's hour allow.
+     */
     public string Owner { get; }
 
     /** SHA-256 of the token: what a per-token cache is keyed by, never the token itself. Empty for the server. */
@@ -38,9 +42,14 @@ public sealed class Caller
 
     /** A person who came in with their own token; issuer and subject come from the checked token. */
     internal static Caller Person(string accessToken, string name, string issuer, string subject) =>
-        new(accessToken, name, "user:" + Sha256(issuer + "\n" + subject), Sha256(accessToken));
+        new(accessToken, name, "user:" + Mark(issuer + "\n" + subject), Sha256(accessToken));
 
     public override string ToString() => IsUser ? "the person " + Name : Name;
+
+    private static readonly byte[] MarkKey = RandomNumberGenerator.GetBytes(32);
+
+    private static string Mark(string s) =>
+        Convert.ToHexString(HMACSHA256.HashData(MarkKey, Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
 
     private static string Sha256(string s) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
