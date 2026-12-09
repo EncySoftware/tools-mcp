@@ -40,9 +40,18 @@ public sealed class Caller
 
     public bool IsUser => AccessToken != null;
 
-    /** A person who came in with their own token; issuer and subject come from the checked token. */
-    internal static Caller Person(string accessToken, string name, string issuer, string subject) =>
-        new(accessToken, name, "user:" + Mark(issuer + "\n" + subject), Sha256(accessToken));
+    /**
+     * The names the token gives the person - its preferred_username and email - for a <see cref="WideShare"/> to know them
+     * by. Held for the request only and never written to a log.
+     */
+    public IReadOnlyList<string> Names { get; private init; } = [];
+
+    /** A person who came in with their own token; issuer and subject come from the checked token, names from its claims. */
+    internal static Caller Person(string accessToken, string name, string issuer, string subject, IEnumerable<string?>? names = null) =>
+        new(accessToken, name, "user:" + Mark(issuer + "\n" + subject), Sha256(accessToken))
+        {
+            Names = (names ?? [name]).OfType<string>().Where(n => n.Length > 0).Distinct().ToList(),
+        };
 
     public override string ToString() => IsUser ? "the person " + Name : Name;
 

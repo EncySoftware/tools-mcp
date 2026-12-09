@@ -13,9 +13,9 @@ namespace ToolsMcp;
 
 /// <summary>
 /// What `tools-mcp serve` runs with. PublicUrl is the site as clients see it (TOOLS_MCP_PUBLIC_URL): behind nginx the
-/// request itself says http://127.0.0.1.
+/// request itself says http://127.0.0.1. Wide: a wider share of links for named people until a date, or none.
 /// </summary>
-public sealed record ServeSettings(string DataDir, TokenSettings Tokens, string PublicUrl)
+public sealed record ServeSettings(string DataDir, TokenSettings Tokens, string PublicUrl, WideShare? Wide = null)
 {
     public string ResourceUrl => PublicUrl + "/mcp";
     public string MetadataUrl => PublicUrl + Door.McpMetadataPath;
@@ -26,7 +26,8 @@ public sealed record ServeSettings(string DataDir, TokenSettings Tokens, string 
 /// Ported from dmc-mcp's hosted mode (2026-10-22) without its key: every call carries the access token of the person it
 /// is for, checked at the door (<see cref="Door"/>), and every call to tools.encycam.com is made with that token
 /// (<see cref="CallerTokens"/>). Configuration: TOOLS_MCP_CLIENTS and/or TOOLS_MCP_AUDIENCE (required),
-/// TOOLS_MCP_ISSUER, TOOLS_MCP_PUBLIC_URL, TOOLS_MCP_DATA (default /data), ASPNETCORE_HTTP_PORTS / --urls for the port.
+/// TOOLS_MCP_ISSUER, TOOLS_MCP_PUBLIC_URL, TOOLS_MCP_DATA (default /data), TOOLS_MCP_WIDE_SHARE with
+/// TOOLS_MCP_WIDE_SHARE_UNTIL (<see cref="WideShare"/>), ASPNETCORE_HTTP_PORTS / --urls for the port.
 /// </summary>
 public static class ServeCommand
 {
@@ -62,7 +63,9 @@ public static class ServeCommand
         var publicUrl = (env("TOOLS_MCP_PUBLIC_URL") is { Length: > 0 } p ? p.Trim() : Brand.Site).TrimEnd('/');
         if (!Uri.TryCreate(publicUrl, UriKind.Absolute, out var uri) || !TokenSettings.IsSecure(uri) || uri.AbsolutePath != "/")
             return (null, $"TOOLS_MCP_PUBLIC_URL must be the site's https address, like {Brand.Site}, not \"{publicUrl}\".");
-        return (new ServeSettings(data, tokens, publicUrl), null);
+        var (wide, wideError) = WideShare.Parse(env("TOOLS_MCP_WIDE_SHARE"), env("TOOLS_MCP_WIDE_SHARE_UNTIL"));
+        if (wideError != null) return (null, wideError);
+        return (new ServeSettings(data, tokens, publicUrl, wide), null);
     }
 
     /** The issuer's keys fetched ahead of the first token, and a line saying whether Keycloak answered. */
@@ -115,7 +118,7 @@ public static class ServeCommand
     /** The startup line: who may come in. */
     internal static string Modes(ServeSettings settings) =>
         $"Ways in: {settings.Tokens.Describe()}; each call runs as the token's person; files as links for 1 hour; "
-        + $"resource metadata at {settings.MetadataUrl}";
+        + $"resource metadata at {settings.MetadataUrl}" + (settings.Wide is { } wide ? "; " + wide : "");
 
     internal static WebApplication Build(string[] args, ServeSettings settings, Action<IServiceCollection>? configure = null)
     {
@@ -134,7 +137,7 @@ public static class ServeCommand
         builder.Services.AddSingleton<IToolsApi>(new ToolsApi { MaxFile = DownloadStore.MaxFile });
         builder.Services.AddSingleton<TokenProvider, CallerTokens>();
         builder.Services.AddSingleton(new DownloadStore(Path.Combine(settings.DataDir, "files")));
-        builder.Services.AddSingleton<IFileSink>(sp => new LinkFiles(sp.GetRequiredService<DownloadStore>(), settings.PublicUrl));
+        builder.Services.AddSingleton<IFileSink>(sp => new LinkFiles(sp.GetRequiredService<DownloadStore>(), settings.PublicUrl, settings.Wide));
         builder.Services.AddHostedService<DownloadJanitor>();
         builder.Services.AddSingleton(new IssuerKeys(settings.Tokens.Issuer));
         builder.Services.AddSingleton(sp => new UserTokens(settings.Tokens, sp.GetRequiredService<IssuerKeys>()));

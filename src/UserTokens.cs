@@ -118,8 +118,10 @@ public sealed class UserTokens(TokenSettings settings, IssuerKeys keys)
         if (settings.Clients.Count > 0 && !settings.Clients.Contains(Claim(jwt, "azp") ?? "", StringComparer.Ordinal))
             return TokenCheck.Refused("the token was issued to a client this server does not accept");
 
-        var name = Claim(jwt, "preferred_username") ?? Claim(jwt, "email") ?? subject;
-        return new TokenCheck(Caller.Person(token, name, settings.Issuer, subject), null, false);
+        var username = Claim(jwt, "preferred_username");
+        var email = Claim(jwt, "email");
+        var name = username ?? email ?? subject;
+        return new TokenCheck(Caller.Person(token, name, settings.Issuer, subject, [username, email]), null, false);
     }
 
     private TokenValidationParameters Parameters(IReadOnlyList<SecurityKey> signing) => new()

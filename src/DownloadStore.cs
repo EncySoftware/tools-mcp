@@ -35,6 +35,12 @@ public sealed class DownloadStore
         (_maxFile, _maxPerPerson, _maxTotal) = (maxFile, maxPerPerson, maxTotal);
     }
 
+    /** What one person's links may hold, and everyone's together, for one call: the store's own limits or wider ones. */
+    public readonly record struct Room(long Share, long Total);
+
+    /** The store's own limits. A call may bring wider ones (WideShare); they count for that call only. */
+    public Room Usual => new(_maxPerPerson, _maxTotal);
+
     /** The store's refusal, in words for the person: which limit, and what to do. */
     public sealed class FullException(string message) : Exception(message);
 
@@ -45,23 +51,27 @@ public sealed class DownloadStore
      * Throws when the person's share, or the server's space, is full already: asked before the site builds a file
      * that could not be kept (final review, 2026-10-22).
      */
-    public void EnsureRoom(string owner)
+    public void EnsureRoom(string owner) => EnsureRoom(owner, Usual);
+
+    public void EnsureRoom(string owner, Room room)
     {
         lock (_gate)
         {
             Purge();
             var live = Live();
-            if (live.Where(f => f.Owner == owner).Sum(f => f.Size) >= _maxPerPerson) throw ShareFull();
-            if (live.Sum(f => f.Size) >= _maxTotal) throw ServerFull();
+            if (live.Where(f => f.Owner == owner).Sum(f => f.Size) >= room.Share) throw ShareFull(room);
+            if (live.Sum(f => f.Size) >= room.Total) throw ServerFull();
         }
     }
 
-    private FullException ShareFull() => new($"your links hold {Mb(_maxPerPerson)} - wait for older ones to expire (1 hour)");
+    private static FullException ShareFull(Room room) => new($"your links hold {Mb(room.Share)} - wait for older ones to expire (1 hour)");
 
     private static FullException ServerFull() => new("the server's file space is full - try again later");
 
     /** Keeps the file for an hour as owner's ("user:" and a hash) and returns its id. Nothing is left of a refused or failed one. */
-    public string Keep(DownloadedFile file, string owner)
+    public string Keep(DownloadedFile file, string owner) => Keep(file, owner, Usual);
+
+    public string Keep(DownloadedFile file, string owner, Room room)
     {
         long size = file.Bytes.LongLength;
         if (size > _maxFile) throw TooLarge(_maxFile);
@@ -69,8 +79,8 @@ public sealed class DownloadStore
         {
             Purge();
             var live = Live();
-            if (live.Where(f => f.Owner == owner).Sum(f => f.Size) + size > _maxPerPerson) throw ShareFull();
-            if (live.Sum(f => f.Size) + size > _maxTotal) throw ServerFull();
+            if (live.Where(f => f.Owner == owner).Sum(f => f.Size) + size > room.Share) throw ShareFull(room);
+            if (live.Sum(f => f.Size) + size > room.Total) throw ServerFull();
 
             var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             var dir = Path.Combine(_root, id);

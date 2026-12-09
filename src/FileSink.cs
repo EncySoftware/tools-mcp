@@ -25,23 +25,29 @@ public sealed class LocalFiles : IFileSink
     public string Deliver(DownloadedFile file, string? folder) => "Saved: " + SavedFiles.Save(file, folder);
 }
 
-/// <summary>The hosted server: a link for an hour, the file kept as the calling person's (<see cref="DownloadStore"/>).</summary>
-public sealed class LinkFiles(DownloadStore store, string publicUrl) : IFileSink
+/// <summary>
+/// The hosted server: a link for an hour, the file kept as the calling person's (<see cref="DownloadStore"/>), within the
+/// store's limits or, while a <see cref="WideShare"/> lasts, wider ones.
+/// </summary>
+public sealed class LinkFiles(DownloadStore store, string publicUrl, WideShare? wide = null, Func<DateTimeOffset>? clock = null) : IFileSink
 {
+    private DownloadStore.Room RoomOf(Caller caller) =>
+        wide?.For(caller, store.Usual, clock?.Invoke() ?? DateTimeOffset.UtcNow) ?? store.Usual;
+
     public void Check(string? folder)
     {
         // The server never writes where an agent points.
         if (!string.IsNullOrWhiteSpace(folder))
             throw new ArgumentException("this server cannot save into a folder - leave folder out, and a link comes back");
         // and a person whose share is full hears it before the site builds a file that could not be kept
-        if (Caller.Current?.Owner is { } owner) store.EnsureRoom(owner);
+        if (Caller.Current is { } caller) store.EnsureRoom(caller.Owner, RoomOf(caller));
     }
 
     public string Deliver(DownloadedFile file, string? folder)
     {
         Check(folder);
-        var owner = Caller.Current?.Owner ?? throw new InvalidOperationException("a file is kept only for a signed-in person");
-        var id = store.Keep(file, owner);
+        var caller = Caller.Current ?? throw new InvalidOperationException("a file is kept only for a signed-in person");
+        var id = store.Keep(file, caller.Owner, RoomOf(caller));
         return $"Download (1 hour): {publicUrl}/mcp/files/{id}/{Uri.EscapeDataString(file.FileName)}";
     }
 }

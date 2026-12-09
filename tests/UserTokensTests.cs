@@ -41,6 +41,19 @@ public class UserTokensTests
         Assert.Null(r.Refusal);
     }
 
+    /** A wider share of links (WideShare) knows a person by the username or the email their token gives. */
+    [Fact]
+    public async Task ThePersonGoesByTheTokensUsernameAndEmail()
+    {
+        var tokens = Tokens();
+        var both = (await tokens.Check(_realm.Token(sub: "sub-anna", name: "anna", edit: c => c["email"] = "anna@example.com"))).Caller!;
+        Assert.Equal("anna", both.Name);
+        Assert.Equal(new[] { "anna", "anna@example.com" }, both.Names);
+        var mailOnly = (await tokens.Check(_realm.Token(sub: "sub-anna", name: "anna@example.org", edit: c => c["preferred_username"] = null))).Caller!;
+        Assert.Equal("anna@example.org", mailOnly.Name);
+        Assert.Equal(new[] { "anna@example.org" }, mailOnly.Names);
+    }
+
     /** Uploads are owned by the subject: the same person with a fresh token owns the same uploads, another does not. */
     [Fact]
     public async Task TheOwnerIsThePersonNotTheToken()

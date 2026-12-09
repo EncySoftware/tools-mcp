@@ -170,7 +170,8 @@ tools server it answers at **`https://tools.encycam.com/mcp`**.
 - **Files come back as links.** `download_kit`, `build_kit`, `build_gtc_package`, `build_custom_tool`,
   `export_library` and `save_component_file` reply with `https://tools.encycam.com/mcp/files/<id>/<name>`. The link opens without a token for
   1 hour, so the person can open it in a browser or a messenger. A `folder` is refused. At most 100 MB a file, 300 MB a
-  person, 1 GB in all.
+  person, 1 GB in all. A person named in `TOOLS_MCP_WIDE_SHARE` gets 4 GB instead until `TOOLS_MCP_WIDE_SHARE_UNTIL`,
+  and meanwhile the total grows by 4 GB, so everyone else keeps their room.
 - **The token goes on to the site.** tools.encycam.com takes a token only from the clients its backend lists in
   `TOOLSDB_ACCEPTED_CLIENTS`, so the agent's client goes there too (`deploy/README-go-live.md` in tools-encycam-com).
   The server never stores, logs or echoes a token.
@@ -186,6 +187,8 @@ tools server it answers at **`https://tools.encycam.com/mcp`**.
 | `TOOLS_MCP_ISSUER` | `https://webservices.encycam.com/keycloak/realms/licsys` | the realm whose access tokens are taken |
 | `TOOLS_MCP_PUBLIC_URL` | `https://tools.encycam.com` | the site as clients see it: for the links, the 401 and the metadata |
 | `TOOLS_MCP_DATA` | `/data` | where the links' files are kept |
+| `TOOLS_MCP_WIDE_SHARE` | none | usernames or emails (as the token gives them, any case) whose links may hold 4 GB, for bulk work |
+| `TOOLS_MCP_WIDE_SHARE_UNTIL` | none | when that ends: a date (its start in UTC) or an ISO time; required with the names |
 
 **Running it (operators).** On the tools server, once, with this repository's `deploy/` folder at hand:
 

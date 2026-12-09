@@ -37,13 +37,13 @@ public class ServeTests : IAsyncLifetime
     }
 
     /** Hermes's client and the site's own, as on the server. */
-    private ServeSettings Settings() => new(Path.Combine(_data, _apps.Count.ToString()),
-        new TokenSettings(TestIssuer.Issuer, new[] { "dealerspace-mcp", "tools-encycam" }, Array.Empty<string>()), PublicUrl);
+    private ServeSettings Settings(WideShare? wide = null) => new(Path.Combine(_data, _apps.Count.ToString()),
+        new TokenSettings(TestIssuer.Issuer, new[] { "dealerspace-mcp", "tools-encycam" }, Array.Empty<string>()), PublicUrl, wide);
 
-    /** files: the download store, made for the server's files folder (a clock of the test's). */
-    private async Task<HttpClient> Start(FakeToolsApi api, Func<string, DownloadStore>? files = null)
+    /** files: the download store, made for the server's files folder (a clock of the test's); wide: TOOLS_MCP_WIDE_SHARE. */
+    private async Task<HttpClient> Start(FakeToolsApi api, Func<string, DownloadStore>? files = null, WideShare? wide = null)
     {
-        var settings = Settings();
+        var settings = Settings(wide);
         _lastFiles = Path.Combine(settings.DataDir, "files");
         var app = ServeCommand.Build(new[] { "--urls", "http://127.0.0.1:0" }, settings, s =>
         {
@@ -365,6 +365,21 @@ public class ServeTests : IAsyncLifetime
         Assert.Single(api.Calls, c => c.Method == nameof(api.BuildKit));
     }
 
+    /** A person named in TOOLS_MCP_WIDE_SHARE goes past the usual share until its date; everyone else keeps theirs. */
+    [Fact]
+    public async Task ANamedPersonsLinksGoPastTheUsualShare()
+    {
+        var http = await Start(new FakeToolsApi(), dir => new DownloadStore(dir, null, 10, 3, 100), // the fake's kit is 3 bytes
+            WideShare.Parse("anna@example.com", "2999-01-01").Share);
+        var anna = _realm.Token();
+        for (var i = 0; i < 3; i++) Assert.StartsWith("/mcp/files/", LinkPath(await Reply(await http.SendAsync(Call("build_kit", Mills, anna)))));
+
+        var boris = _realm.Token(sub: "sub-boris", name: "boris@example.com");
+        Assert.StartsWith("/mcp/files/", LinkPath(await Reply(await http.SendAsync(Call("build_kit", Mills, boris)))));
+        Assert.Equal("ERROR: your links hold 3 bytes - wait for older ones to expire (1 hour)",
+            await Reply(await http.SendAsync(Call("build_kit", Mills, boris))));
+    }
+
     /** Every tool that hands out a file, with and without a folder: a link, or the refusal - never a write to a disk. */
     [Theory]
     [InlineData("download_kit")]
@@ -488,6 +503,21 @@ public class ServeTests : IAsyncLifetime
 
         env["TOOLS_MCP_PUBLIC_URL"] = "http://tools.encycam.com/mcp";
         Assert.Contains("TOOLS_MCP_PUBLIC_URL", ServeCommand.Read(k => env.GetValueOrDefault(k)).Error);
+    }
+
+    [Fact]
+    public void AWiderShareComesFromTheEnvironmentAndEndsOnItsDate()
+    {
+        var env = new Dictionary<string, string> { ["TOOLS_MCP_CLIENTS"] = "dealerspace-mcp", ["TOOLS_MCP_WIDE_SHARE"] = "anna, anna@example.com" };
+        Assert.Equal("set TOOLS_MCP_WIDE_SHARE_UNTIL to the date the wider share ends, like 2026-12-14 (UTC): it is never given for good",
+            ServeCommand.Read(k => env.GetValueOrDefault(k)).Error);
+
+        env["TOOLS_MCP_WIDE_SHARE_UNTIL"] = "2026-12-14";
+        var (s, error) = ServeCommand.Read(k => env.GetValueOrDefault(k));
+        Assert.Null(error);
+        Assert.Equal(new DateTimeOffset(2026, 12, 14, 0, 0, 0, TimeSpan.Zero), s!.Wide!.Until);
+        Assert.EndsWith("; a wider share of links (4096 MB) for 2 names until 2026-12-14 00:00 UTC", ServeCommand.Modes(s));
+        Assert.Null(ServeCommand.Read(k => k.StartsWith("TOOLS_MCP_WIDE_SHARE") ? null : env.GetValueOrDefault(k)).Settings!.Wide);
     }
 
     /** Every log line, formatted, with its exception - what an operator's `docker logs` would show. */

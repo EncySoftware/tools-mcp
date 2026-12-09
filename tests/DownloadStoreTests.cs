@@ -81,6 +81,22 @@ public sealed class DownloadStoreTests : IDisposable
         store.Keep(Mb("k3.mKit"), "user:anna");
     }
 
+    /** A call may bring wider limits than the store's own (WideShare): the share and the total are counted against those. */
+    [Fact]
+    public void AWiderRoomIsCountedForThatCallOnly()
+    {
+        var store = Small();
+        var wide = new DownloadStore.Room(Share: 6 * MB, Total: 7 * MB);
+        for (var i = 0; i < 6; i++) store.Keep(Mb($"k{i}.mKit"), "user:anna", wide);
+        Assert.Equal("your links hold 6 MB - wait for older ones to expire (1 hour)",
+            Assert.Throws<DownloadStore.FullException>(() => store.Keep(Mb("k6.mKit"), "user:anna", wide)).Message);
+        Assert.Equal(new DownloadStore.Room(3 * MB, 5 * MB), store.Usual);
+        Assert.Throws<DownloadStore.FullException>(() => store.EnsureRoom("user:anna")); // her usual share is over
+        store.Keep(Mb("b.mKit"), "user:boris", store.Usual with { Total = 7 * MB });
+        Assert.Equal("the server's file space is full - try again later",
+            Assert.Throws<DownloadStore.FullException>(() => store.EnsureRoom("user:carl", store.Usual with { Total = 7 * MB })).Message);
+    }
+
     [Fact]
     public void AFullStoreRefusesEveryone()
     {
