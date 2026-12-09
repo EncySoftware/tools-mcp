@@ -22,21 +22,27 @@ public sealed class DownloadStore
     private readonly string _root;
     private readonly Func<DateTimeOffset> _now;
     private readonly long _maxFile, _maxPerPerson, _maxTotal;
+    /** The free space of the disk the files are on, for a room that keeps part of it free. */
+    private readonly Func<long> _freeSpace;
     /** One writer or sweeper at a time: the limits are counted over what is on disk. */
     private readonly object _gate = new();
 
     public DownloadStore(string root, Func<DateTimeOffset>? clock = null) : this(root, clock, MaxFile, MaxPerPerson, MaxTotal) { }
 
     /** Smaller limits, for tests that would otherwise write hundreds of megabytes. */
-    internal DownloadStore(string root, Func<DateTimeOffset>? clock, long maxFile, long maxPerPerson, long maxTotal)
+    internal DownloadStore(string root, Func<DateTimeOffset>? clock, long maxFile, long maxPerPerson, long maxTotal, Func<long>? freeSpace = null)
     {
         _root = root;
         _now = clock ?? (() => DateTimeOffset.UtcNow);
         (_maxFile, _maxPerPerson, _maxTotal) = (maxFile, maxPerPerson, maxTotal);
+        _freeSpace = freeSpace ?? (() => FreeSpaceOf(root));
     }
 
-    /** What one person's links may hold, and everyone's together, for one call: the store's own limits or wider ones. */
-    public readonly record struct Room(long Share, long Total);
+    /**
+     * What one person's links may hold, and everyone's together, for one call: the store's own limits or wider ones. A
+     * wider room may also keep part of the disk free (KeepFree): then no file takes the disk below it.
+     */
+    public readonly record struct Room(long Share, long Total, long KeepFree = 0);
 
     /** The store's own limits. A call may bring wider ones (WideShare); they count for that call only. */
     public Room Usual => new(_maxPerPerson, _maxTotal);
@@ -61,6 +67,7 @@ public sealed class DownloadStore
             var live = Live();
             if (live.Where(f => f.Owner == owner).Sum(f => f.Size) >= room.Share) throw ShareFull(room);
             if (live.Sum(f => f.Size) >= room.Total) throw ServerFull();
+            if (room.KeepFree > 0 && _freeSpace() < room.KeepFree) throw ServerFull();
         }
     }
 
@@ -81,6 +88,7 @@ public sealed class DownloadStore
             var live = Live();
             if (live.Where(f => f.Owner == owner).Sum(f => f.Size) + size > room.Share) throw ShareFull(room);
             if (live.Sum(f => f.Size) + size > room.Total) throw ServerFull();
+            if (room.KeepFree > 0 && _freeSpace() - size < room.KeepFree) throw ServerFull();
 
             var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             var dir = Path.Combine(_root, id);
@@ -158,6 +166,14 @@ public sealed class DownloadStore
     {
         var name = SavedFiles.Safe(fileName);
         return name.StartsWith('.') ? "_" + name : name;
+    }
+
+    /** The free space of the disk under root, from the nearest folder that exists (root itself appears with the first file). */
+    internal static long FreeSpaceOf(string root)
+    {
+        var dir = Path.GetFullPath(root);
+        while (!Directory.Exists(dir) && Path.GetDirectoryName(dir) is { } parent) dir = parent;
+        return new DriveInfo(dir).AvailableFreeSpace;
     }
 
     private static string? ReadText(string path)

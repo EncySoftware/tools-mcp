@@ -27,7 +27,7 @@ public sealed record ServeSettings(string DataDir, TokenSettings Tokens, string 
 /// is for, checked at the door (<see cref="Door"/>), and every call to tools.encycam.com is made with that token
 /// (<see cref="CallerTokens"/>). Configuration: TOOLS_MCP_CLIENTS and/or TOOLS_MCP_AUDIENCE (required),
 /// TOOLS_MCP_ISSUER, TOOLS_MCP_PUBLIC_URL, TOOLS_MCP_DATA (default /data), TOOLS_MCP_WIDE_SHARE with
-/// TOOLS_MCP_WIDE_SHARE_UNTIL (<see cref="WideShare"/>), ASPNETCORE_HTTP_PORTS / --urls for the port.
+/// TOOLS_MCP_WIDE_SHARE_UNTIL and TOOLS_MCP_WIDE_SHARE_GB (<see cref="WideShare"/>), ASPNETCORE_HTTP_PORTS / --urls for the port.
 /// </summary>
 public static class ServeCommand
 {
@@ -63,7 +63,7 @@ public static class ServeCommand
         var publicUrl = (env("TOOLS_MCP_PUBLIC_URL") is { Length: > 0 } p ? p.Trim() : Brand.Site).TrimEnd('/');
         if (!Uri.TryCreate(publicUrl, UriKind.Absolute, out var uri) || !TokenSettings.IsSecure(uri) || uri.AbsolutePath != "/")
             return (null, $"TOOLS_MCP_PUBLIC_URL must be the site's https address, like {Brand.Site}, not \"{publicUrl}\".");
-        var (wide, wideError) = WideShare.Parse(env("TOOLS_MCP_WIDE_SHARE"), env("TOOLS_MCP_WIDE_SHARE_UNTIL"));
+        var (wide, wideError) = WideShare.Parse(env("TOOLS_MCP_WIDE_SHARE"), env("TOOLS_MCP_WIDE_SHARE_UNTIL"), env("TOOLS_MCP_WIDE_SHARE_GB"));
         if (wideError != null) return (null, wideError);
         return (new ServeSettings(data, tokens, publicUrl, wide), null);
     }

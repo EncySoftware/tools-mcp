@@ -369,7 +369,7 @@ public class ServeTests : IAsyncLifetime
     [Fact]
     public async Task ANamedPersonsLinksGoPastTheUsualShare()
     {
-        var http = await Start(new FakeToolsApi(), dir => new DownloadStore(dir, null, 10, 3, 100), // the fake's kit is 3 bytes
+        var http = await Start(new FakeToolsApi(), dir => new DownloadStore(dir, null, 10, 3, 100, () => long.MaxValue / 4), // the fake's kit is 3 bytes
             WideShare.Parse("anna@example.com", "2999-01-01").Share);
         var anna = _realm.Token();
         for (var i = 0; i < 3; i++) Assert.StartsWith("/mcp/files/", LinkPath(await Reply(await http.SendAsync(Call("build_kit", Mills, anna)))));
@@ -516,7 +516,14 @@ public class ServeTests : IAsyncLifetime
         var (s, error) = ServeCommand.Read(k => env.GetValueOrDefault(k));
         Assert.Null(error);
         Assert.Equal(new DateTimeOffset(2026, 12, 14, 0, 0, 0, TimeSpan.Zero), s!.Wide!.Until);
-        Assert.EndsWith("; a wider share of links (4096 MB) for 2 names until 2026-12-14 00:00 UTC", ServeCommand.Modes(s));
+        Assert.EndsWith("; a wider share of links (4 GB) for 2 names until 2026-12-14 00:00 UTC", ServeCommand.Modes(s));
+
+        env["TOOLS_MCP_WIDE_SHARE_GB"] = "20";
+        Assert.EndsWith("; a wider share of links (20 GB) for 2 names until 2026-12-14 00:00 UTC",
+            ServeCommand.Modes(ServeCommand.Read(k => env.GetValueOrDefault(k)).Settings!));
+        env["TOOLS_MCP_WIDE_SHARE_GB"] = "20480";
+        Assert.Equal("TOOLS_MCP_WIDE_SHARE_GB must be a whole number of gigabytes from 1 to 64, like 16",
+            ServeCommand.Read(k => env.GetValueOrDefault(k)).Error);
         Assert.Null(ServeCommand.Read(k => k.StartsWith("TOOLS_MCP_WIDE_SHARE") ? null : env.GetValueOrDefault(k)).Settings!.Wide);
     }
 

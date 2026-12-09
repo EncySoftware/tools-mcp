@@ -11,6 +11,12 @@ public sealed class WideShareTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "tools-wide-" + Guid.NewGuid().ToString("N")[..8]);
     private static readonly DateTimeOffset End = new(2026, 12, 14, 0, 0, 0, TimeSpan.Zero);
     private DateTimeOffset _now = new(2026, 12, 9, 14, 0, 0, TimeSpan.Zero);
+    private long _free = 100L * 1024 * MB; // the disk's free space before the store kept anything
+
+    /** The disk's free space as the store reads it: less what the store holds now. */
+    private long Free() => _free - (Directory.Exists(_root)
+        ? Directory.GetFiles(_root, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length)
+        : 0);
 
     public void Dispose()
     {
@@ -19,7 +25,7 @@ public sealed class WideShareTests : IDisposable
 
     /** Links of the small store: 1 MB a file, 3 MB a person, 5 MB in all. */
     private LinkFiles Links(WideShare? wide) =>
-        new(new DownloadStore(_root, () => _now, 1 * MB, 3 * MB, 5 * MB), "https://tools.test", wide, () => _now);
+        new(new DownloadStore(_root, () => _now, 1 * MB, 3 * MB, 5 * MB, Free), "https://tools.test", wide, () => _now);
 
     private static WideShare Share(string names) => WideShare.Parse(names, "2026-12-14").Share!;
 
@@ -102,6 +108,32 @@ public sealed class WideShareTests : IDisposable
         Assert.Equal((null, null), WideShare.Parse(" , ", null));
     }
 
+    /** "Make sure it is enough" (2026-12-09): the room is set in TOOLS_MCP_WIDE_SHARE_GB, 4 GB when left out. */
+    [Fact]
+    public void ItsRoomIsSetInGigabytes()
+    {
+        Assert.Equal(4L * 1024 * MB, Share("anna").Room);
+        Assert.Equal(4L * 1024 * MB, WideShare.Parse("anna", "2026-12-14", " ").Share!.Room);
+        var wide = WideShare.Parse("anna", "2026-12-14", "20").Share!;
+        Assert.Equal(20L * 1024 * MB, wide.Room);
+        Assert.StartsWith("a wider share of links (20 GB) for 1 names", wide.ToString());
+        foreach (var gb in new[] { "0", "-1", "65", "4.5", "4GB", "lots" })
+            Assert.Equal((null, "TOOLS_MCP_WIDE_SHARE_GB must be a whole number of gigabytes from 1 to 64, like 16"),
+                WideShare.Parse("anna", "2026-12-14", gb));
+    }
+
+    /** The disk is the site's and its database's too: while the share lasts no link takes it below 5 GB free. */
+    [Fact]
+    public void ItNeverTakesTheDiskBelowFiveGigabytesFree()
+    {
+        var links = Links(Share("anna"));
+        _free = 5L * 1024 * MB + MB; // one more megabyte fits
+        Assert.Equal((1, "the server's file space is full - try again later"), Deliver(links, Person("sub-anna", "anna"), 2));
+        _free -= 1;
+        Assert.Equal((0, "the server's file space is full - try again later"),
+            Deliver(links, Person("sub-boris", "boris", "boris@example.com"), 1));
+    }
+
     [Fact]
     public void ItEndsAtTheStartOfTheDateInUtcOrAtTheGivenTime()
     {
@@ -114,7 +146,7 @@ public sealed class WideShareTests : IDisposable
     public void ItIsDescribedWithoutTheNames()
     {
         var text = Share("anna, anna@example.com, anna@example.org").ToString();
-        Assert.Equal("a wider share of links (4096 MB) for 3 names until 2026-12-14 00:00 UTC", text);
+        Assert.Equal("a wider share of links (4 GB) for 3 names until 2026-12-14 00:00 UTC", text);
         Assert.DoesNotContain("anna", text);
     }
 }

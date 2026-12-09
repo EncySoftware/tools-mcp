@@ -97,6 +97,27 @@ public sealed class DownloadStoreTests : IDisposable
             Assert.Throws<DownloadStore.FullException>(() => store.EnsureRoom("user:carl", store.Usual with { Total = 7 * MB })).Message);
     }
 
+    /** A room that keeps part of the disk free (a wider share's) refuses a file that would take the disk below it. */
+    [Fact]
+    public void ARoomThatKeepsTheDiskFreeRefusesAFileThatWouldNot()
+    {
+        long free = 3 * MB;
+        var store = new DownloadStore(_root, () => _now, 1 * MB, 3 * MB, 5 * MB, () => free);
+        var room = new DownloadStore.Room(Share: 3 * MB, Total: 5 * MB, KeepFree: 2 * MB);
+        store.Keep(Mb("a.mKit"), "user:anna", room); // 3 MB free less 1 MB leaves the 2 MB it keeps
+        free = 3 * MB - 1;
+        Assert.Equal("the server's file space is full - try again later",
+            Assert.Throws<DownloadStore.FullException>(() => store.Keep(Mb("b.mKit"), "user:anna", room)).Message);
+        store.Keep(Mb("c.mKit"), "user:anna"); // the usual room does not look at the disk
+        free = 2 * MB - 1;
+        Assert.Throws<DownloadStore.FullException>(() => store.EnsureRoom("user:boris", room));
+    }
+
+    /** The disk's free space comes from the nearest folder that exists: the store's own appears with its first file. */
+    [Fact]
+    public void TheDisksFreeSpaceIsReadBeforeTheFirstFile() =>
+        Assert.True(DownloadStore.FreeSpaceOf(Path.Combine(_root, "files", "not-yet")) > 0);
+
     [Fact]
     public void AFullStoreRefusesEveryone()
     {
