@@ -188,7 +188,7 @@ public static class ServeCommand
         {
             if (store.Find(id) is not { } file) return Results.NotFound();
             ctx.Response.Headers.CacheControl = "no-store";
-            return Results.File(file.Path, "application/octet-stream", file.Name);
+            return Results.File(file.Path, "application/octet-stream", file.Name, enableRangeProcessing: true);
         });
         app.MapMcp("/mcp");
 

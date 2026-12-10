@@ -27,6 +27,8 @@ public sealed class DownloadStore
     /** One writer or sweeper at a time: the limits are counted over what is on disk. */
     private readonly object _gate = new();
 
+    private readonly Dictionary<string, (string Owner, long Size)> _pending = new();
+
     public DownloadStore(string root, Func<DateTimeOffset>? clock = null) : this(root, clock, MaxFile, MaxPerPerson, MaxTotal) { }
 
     /** Smaller limits, for tests that would otherwise write hundreds of megabytes. */
@@ -67,7 +69,7 @@ public sealed class DownloadStore
             var live = Live();
             if (live.Where(f => f.Owner == owner).Sum(f => f.Size) >= room.Share) throw ShareFull(room);
             if (live.Sum(f => f.Size) >= room.Total) throw ServerFull();
-            if (room.KeepFree > 0 && _freeSpace() < room.KeepFree) throw ServerFull();
+            if (room.KeepFree > 0 && AvailableDisk() < room.KeepFree) throw ServerFull();
         }
     }
 
@@ -88,7 +90,7 @@ public sealed class DownloadStore
             var live = Live();
             if (live.Where(f => f.Owner == owner).Sum(f => f.Size) + size > room.Share) throw ShareFull(room);
             if (live.Sum(f => f.Size) + size > room.Total) throw ServerFull();
-            if (room.KeepFree > 0 && _freeSpace() - size < room.KeepFree) throw ServerFull();
+            if (room.KeepFree > 0 && AvailableDisk() - size < room.KeepFree) throw ServerFull();
 
             var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             var dir = Path.Combine(_root, id);
@@ -111,6 +113,62 @@ public sealed class DownloadStore
         }
     }
 
+    /** Reserve capacity under the same lock as other writes. The HTTP copy runs outside the lock. */
+    public async Task<string> KeepGtc(GtcPackage package, string owner, Room room)
+    {
+        var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        var dir = Path.Combine(_root, id);
+        long capacity;
+        lock (_gate)
+        {
+            Purge();
+            var live = Live();
+            long share = room.Share - live.Where(f => f.Owner == owner).Sum(f => f.Size);
+            long total = room.Total - live.Sum(f => f.Size);
+            if (room.KeepFree > 0) total = Math.Min(total, AvailableDisk() - room.KeepFree);
+            // A GTC goes straight to disk, so the byte-array limit for other downloads does not apply.
+            capacity = package.Length ?? Math.Min(share, total);
+            if (share <= 0 || capacity > share) throw ShareFull(room);
+            if (total <= 0 || capacity > total) throw ServerFull();
+            Directory.CreateDirectory(dir);
+            _pending.Add(dir, (owner, capacity));
+        }
+        try
+        {
+            var path = Path.Combine(dir, NameOf(package.FileName));
+            await package.WriteAsync(path + Part, capacity);
+            lock (_gate)
+            {
+                File.WriteAllText(Path.Combine(dir, OwnerFile), owner);
+                File.WriteAllText(Path.Combine(dir, ExpiresFile),
+                    (_now() + Lifetime).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
+                File.Move(path + Part, path);
+                _pending.Remove(dir);
+            }
+            return id;
+        }
+        catch
+        {
+            lock (_gate)
+            {
+                _pending.Remove(dir);
+                try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+            throw;
+        }
+    }
+
+    private long AvailableDisk()
+    {
+        long remaining = 0;
+        foreach (var (dir, reservation) in _pending)
+        {
+            var partial = Directory.GetFiles(dir, "*" + Part).FirstOrDefault();
+            remaining += Math.Max(0, reservation.Size - (partial == null ? 0 : new FileInfo(partial).Length));
+        }
+        return _freeSpace() - remaining;
+    }
+
     /** The file behind an id: null for an id never handed out, a malformed one, or one whose hour has passed. */
     public (string Path, string Name)? Find(string id)
     {
@@ -130,7 +188,7 @@ public sealed class DownloadStore
             var removed = 0;
             foreach (var dir in Directory.GetDirectories(_root))
             {
-                if (IsId(Path.GetFileName(dir)) && !Expired(dir)) continue;
+                if (_pending.ContainsKey(dir) || IsId(Path.GetFileName(dir)) && !Expired(dir)) continue;
                 try
                 {
                     Directory.Delete(dir, true);
@@ -147,7 +205,7 @@ public sealed class DownloadStore
         !Directory.Exists(_root)
             ? new()
             : Directory.GetDirectories(_root)
-                .Select(dir => (Owner: ReadText(Path.Combine(dir, OwnerFile)) ?? "",
+                .Select(dir => _pending.TryGetValue(dir, out var reservation) ? reservation : (Owner: ReadText(Path.Combine(dir, OwnerFile)) ?? "",
                     Size: Directory.GetFiles(dir).Where(f => !IsOwn(f)).Sum(f => new FileInfo(f).Length)))
                 .ToList();
 

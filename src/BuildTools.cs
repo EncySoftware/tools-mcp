@@ -97,14 +97,14 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
             _files.Check(folder);
             var (ids, bad) = Ids.All(componentIds);
             if (bad != null) return Ids.NotAComponent(bad);
-            var package = await api.BuildGtcPackage(name, ids, token);
+            using var package = await api.BuildGtcPackage(name, ids, token);
             int picked = ids.Distinct().Count();
             string what = package.LeftOut > 0
                 ? $"a GTC package of {picked - package.LeftOut} of the {picked} parts; {package.LeftOut} "
                   + $"{(package.LeftOut == 1 ? "has" : "have")} no place in GTC (our own components and catalogue rows "
                   + "with no GTC class are left out)"
                 : $"a GTC package of {picked} parts";
-            return $"{_files.Deliver(package.File, folder)} - {what}. " + GtcHint;
+            return $"{await _files.Deliver(package, folder)} - {what}.{package.ModelNotice} " + GtcHint;
         });
 
     [McpServerTool(Name = "build_custom_tool"), Description(

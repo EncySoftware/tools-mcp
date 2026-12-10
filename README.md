@@ -169,8 +169,8 @@ tools server it answers at **`https://tools.encycam.com/mcp`**.
   the realm at `https://tools.encycam.com/.well-known/oauth-protected-resource/mcp`, which every 401 names.
 - **Files come back as links.** `download_kit`, `build_kit`, `build_gtc_package`, `build_custom_tool`,
   `export_library` and `save_component_file` reply with `https://tools.encycam.com/mcp/files/<id>/<name>`. The link opens without a token for
-  1 hour, so the person can open it in a browser or a messenger. A `folder` is refused. At most 100 MB a file, 300 MB a
-  person, 1 GB in all. A person named in `TOOLS_MCP_WIDE_SHARE` gets `TOOLS_MCP_WIDE_SHARE_GB` (4 GB) instead until
+  1 hour, so the person can open it in a browser or a messenger. A `folder` is refused. GTC packages stream directly to disk and may fill the remaining share. Other files are limited to 100 MB each.
+  The default share is 300 MB per person and 1 GB in total. A person named in `TOOLS_MCP_WIDE_SHARE` gets `TOOLS_MCP_WIDE_SHARE_GB` (4 GB) instead until
   `TOOLS_MCP_WIDE_SHARE_UNTIL`; meanwhile the total grows by as much, so everyone else keeps their room, and no link
   takes the disk below 5 GB free.
 - **The token goes on to the site.** tools.encycam.com takes a token only from the clients its backend lists in

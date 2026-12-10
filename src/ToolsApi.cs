@@ -68,8 +68,6 @@ public record CuttingRow(string Group, string? Hardness, IReadOnlyList<string> N
     IReadOnlyDictionary<string,double> Fz, IReadOnlyDictionary<string,long> Vf);
 public record CuttingData(string Series, string? Source, double TableDiameterMm, double ToolDiameterMm, int? Flutes,
     IReadOnlyList<string> Ways, IReadOnlyList<CuttingRow> Rows, IReadOnlyDictionary<string,string> Engagement, string? Notes);
-/// <summary>Picks as a GTC package, and how many of them had no place in it: our own parts, a row with no GTC class.</summary>
-public record GtcPackage(DownloadedFile File, int LeftOut);
 public enum ComponentFileKind { Model, Drawing, Picture }
 
 /// <summary>A search, in the agent's words; <see cref="ToolsApi"/> puts them into the API's.</summary>
@@ -142,7 +140,7 @@ public class ToolsApi : IToolsApi
      */
     public long? MaxFile { get; init; }
 
-    public ToolsApi() : this(new HttpClient { Timeout = TimeSpan.FromSeconds(60) },
+    public ToolsApi() : this(new HttpClient { Timeout = Timeout.InfiniteTimeSpan },
         Environment.GetEnvironmentVariable("TOOLS_API") is { Length: > 0 } api ? api : Brand.Api)
     {
     }
@@ -246,12 +244,34 @@ public class ToolsApi : IToolsApi
     /** The count comes as X-Left-Out, read before FileOf lets the answer go. */
     public async Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token)
     {
-        var response = await SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids });
+        HttpResponseMessage response;
+        for (int attempt = 0; ; attempt++)
+        {
+            response = await SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids });
+            if (response.StatusCode != HttpStatusCode.TooManyRequests || attempt >= 3) break;
+            var retry = response.Headers.RetryAfter;
+            var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow) ?? TimeSpan.FromSeconds(5);
+            if (delay > TimeSpan.FromSeconds(30)) break;
+            response.Dispose();
+            await Task.Delay(delay > TimeSpan.Zero ? delay : TimeSpan.Zero);
+        }
         int leftOut = response.Headers.TryGetValues("X-Left-Out", out var values)
                       && int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
             ? n
             : 0;
-        return new GtcPackage(await FileOf(response, name + "-gtc.zip"), leftOut);
+        try
+        {
+            await EnsureOk(response);
+            var disposition = response.Content.Headers.ContentDisposition;
+            var filename = disposition?.FileNameStar ?? disposition?.FileName?.Trim('"');
+            return new GtcPackage(response, string.IsNullOrWhiteSpace(filename) ? name + "-gtc.zip" : filename,
+                ids.Distinct(StringComparer.OrdinalIgnoreCase).Count(), leftOut);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
     }
 
     public async Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token) =>
@@ -335,10 +355,11 @@ public class ToolsApi : IToolsApi
     private async Task<HttpResponseMessage> Send(HttpMethod method, string path, string token, object? body,
                                                  HttpCompletionOption completion)
     {
-        var request = new HttpRequestMessage(method, _api + path);
+        using var request = new HttpRequestMessage(method, _api + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body != null) request.Content = JsonContent.Create(body, body.GetType(), options: Json);
-        return await _http.SendAsync(request, completion);
+        using var timeout = new CancellationTokenSource(path == "/pull/gtc" ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(1));
+        return await _http.SendAsync(request, completion, timeout.Token);
     }
 
     private async Task<T> Send<T>(HttpMethod method, string path, string token, object body)

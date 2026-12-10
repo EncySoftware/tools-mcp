@@ -282,14 +282,31 @@ public class ToolsApiTests
     {
         var stub = new StubHandler().On("POST", "/api/pull/gtc", HttpStatusCode.OK, "zip",
             "attachment; filename=\"Spindle-gtc.zip\"", "application/zip",
-            new Dictionary<string, string> { ["X-Left-Out"] = "2" });
+            new Dictionary<string, string> { ["X-Left-Out"] = "2", ["X-Without-Model"] = "1" });
 
-        var package = await StubHandler.Api(stub).BuildGtcPackage("Spindle", ["c1", "c2", "c3"], "t");
+        using var package = await StubHandler.Api(stub).BuildGtcPackage("Spindle", ["c1", "c2", "c3"], "t");
 
-        Assert.Equal("Spindle-gtc.zip", package.File.FileName);
-        Assert.Equal("zip"u8.ToArray(), package.File.Bytes);
+        Assert.Equal("Spindle-gtc.zip", package.FileName);
+        Assert.Equal(3L, package.Length);
         Assert.Equal(2, package.LeftOut);
+        Assert.Contains("without a supplier STEP model: 1", package.ModelNotice);
         Assert.Equal("""{"name":"Spindle","ids":["c1","c2","c3"]}""", stub.Requests[0].Body);
+    }
+
+    [Fact]
+    public async Task ABusyGtcBuildHonoursRetryAfter()
+    {
+        int calls = 0;
+        var stub = new StubHandler().OnReply("POST", "/api/pull/gtc", () =>
+        {
+            if (++calls > 1) return new HttpResponseMessage { Content = FakeToolsApi.GtcContent(1) };
+            var busy = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            busy.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+            return busy;
+        });
+        using var package = await StubHandler.Api(stub).BuildGtcPackage("Mills", ["c1"], "t");
+        Assert.Equal(2, calls);
+        Assert.Equal("Mills-gtc.zip", package.FileName);
     }
 
     [Fact]

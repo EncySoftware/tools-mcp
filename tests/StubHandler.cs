@@ -26,6 +26,12 @@ internal sealed class StubHandler : HttpMessageHandler
         return this;
     }
 
+    public StubHandler OnReply(string method, string path, Func<HttpResponseMessage> reply)
+    {
+        _answers[method + " " + path] = reply;
+        return this;
+    }
+
     public StubHandler OnJson(string method, string path, string json) => On(method, path, HttpStatusCode.OK, json);
 
     /** An answer whose body the test makes: one that claims a length, or one that names none, as a chunked one does. */

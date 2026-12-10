@@ -38,6 +38,64 @@ public sealed class DownloadStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task AStreamedGtcCanExceedTheByteArrayLimitAndUsesItsActualShare()
+    {
+        var store = new DownloadStore(_root, () => _now, 16, 2048, 4096);
+        using var package = new GtcPackage(new HttpResponseMessage { Content = FakeToolsApi.GtcContent(2) }, "kit.zip", 3, 1);
+        var id = await store.KeepGtc(package, "anna", store.Usual);
+        Assert.Equal(package.Length, new FileInfo(store.Find(id)!.Value.Path).Length);
+        using var next = new GtcPackage(new HttpResponseMessage { Content = FakeToolsApi.GtcContent(2) }, "next.zip", 2, 0);
+        await Assert.ThrowsAsync<DownloadStore.FullException>(() =>
+            store.KeepGtc(next, "anna", new DownloadStore.Room(package.Length!.Value, 4096)));
+    }
+
+    private sealed class PausedRead(byte[] bytes) : MemoryStream(bytes)
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            Started.TrySetResult();
+            await Resume.Task.WaitAsync(token);
+            return await base.ReadAsync(buffer, token);
+        }
+    }
+
+    [Fact]
+    public async Task AnInProgressGtcReservesRoomAndSurvivesTheSweep()
+    {
+        using var content = FakeToolsApi.GtcContent(1);
+        var bytes = await content.ReadAsByteArrayAsync();
+        using var source = new PausedRead(bytes);
+        using var package = new GtcPackage(new HttpResponseMessage { Content = new StreamContent(source) }, "kit.zip", 1, 0);
+        var store = new DownloadStore(_root, () => _now, 16, bytes.Length, bytes.Length);
+        var writing = store.KeepGtc(package, "anna", store.Usual);
+        try
+        {
+            await source.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, store.Purge());
+            Assert.Throws<DownloadStore.FullException>(() => store.Keep(new DownloadedFile("other", [1]), "boris"));
+        }
+        finally { source.Resume.TrySetResult(); }
+        Assert.NotNull(store.Find(await writing));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATruncatedOrIncompleteGtcNeverBecomesALink(bool truncate)
+    {
+        var bytes = await FakeToolsApi.GtcContent(1).ReadAsByteArrayAsync();
+        if (truncate) Array.Resize(ref bytes, bytes.Length - 22);
+        using var package = new GtcPackage(new HttpResponseMessage { Content = new ByteArrayContent(bytes) },
+            "kit.zip", 2, 0);
+        var store = Small();
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.KeepGtc(package, "anna", store.Usual));
+        Assert.Equal(0, Kept());
+    }
+
+    [Fact]
     public void ALinkLivesAnHour()
     {
         var store = Store();

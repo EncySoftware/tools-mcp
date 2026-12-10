@@ -78,7 +78,8 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         {
             if (Ids.Of(libraryId) is not { } id) return Ids.NotALibrary(libraryId);
             var shelf = await LibraryTools.BuildShelfGtc(api, id, token);
-            var file = SavedFiles.Save(shelf.Package.File, null);
+            using var package = shelf.Package;
+            var file = await SavedFiles.Save(package, null);
             var result = await ImportProjectGtc(processId, projectPath, file, magazine);
             return $"{result}\n{shelf.Summary} GTC: {file}";
         });

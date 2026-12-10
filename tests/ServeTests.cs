@@ -307,6 +307,11 @@ public class ServeTests : IAsyncLifetime
         Assert.Equal(new byte[] { 1, 2, 3 }, await resp.Content.ReadAsByteArrayAsync());
         Assert.Equal("attachment", resp.Content.Headers.ContentDisposition?.DispositionType);
         Assert.Equal("Mills.mKit", resp.Content.Headers.ContentDisposition?.FileNameStar);
+        using var resume = new HttpRequestMessage(HttpMethod.Get, path);
+        resume.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(1, null);
+        using var remaining = await http.SendAsync(resume);
+        Assert.Equal(HttpStatusCode.PartialContent, remaining.StatusCode);
+        Assert.Equal(new byte[] { 2, 3 }, await remaining.Content.ReadAsByteArrayAsync());
         Assert.True(resp.Headers.CacheControl?.NoStore);
     }
 

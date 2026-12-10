@@ -13,6 +13,7 @@ public interface IFileSink
 
     /** Delivers the file and says where it is: "Saved: &lt;path&gt;" or "Download (1 hour): &lt;link&gt;". */
     string Deliver(DownloadedFile file, string? folder);
+    Task<string> Deliver(GtcPackage package, string? folder);
 }
 
 /// <summary>The person's disk: their Downloads, or the folder they name (<see cref="SavedFiles"/>).</summary>
@@ -21,6 +22,8 @@ public sealed class LocalFiles : IFileSink
     public static readonly LocalFiles Instance = new();
 
     public void Check(string? folder) { }
+
+    public async Task<string> Deliver(GtcPackage package, string? folder) => "Saved: " + await SavedFiles.Save(package, folder);
 
     public string Deliver(DownloadedFile file, string? folder) => "Saved: " + SavedFiles.Save(file, folder);
 }
@@ -41,6 +44,14 @@ public sealed class LinkFiles(DownloadStore store, string publicUrl, WideShare? 
             throw new ArgumentException("this server cannot save into a folder - leave folder out, and a link comes back");
         // and a person whose share is full hears it before the site builds a file that could not be kept
         if (Caller.Current is { } caller) store.EnsureRoom(caller.Owner, RoomOf(caller));
+    }
+
+    public async Task<string> Deliver(GtcPackage package, string? folder)
+    {
+        Check(folder);
+        var caller = Caller.Current ?? throw new InvalidOperationException("a file is kept only for a signed-in person");
+        var id = await store.KeepGtc(package, caller.Owner, RoomOf(caller));
+        return $"Download (1 hour): {publicUrl}/mcp/files/{id}/{Uri.EscapeDataString(package.FileName)}";
     }
 
     public string Deliver(DownloadedFile file, string? folder)

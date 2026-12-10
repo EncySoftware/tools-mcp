@@ -186,7 +186,19 @@ internal sealed class FakeToolsApi : IToolsApi
     {
         Saw(nameof(BuildGtcPackage), token);
         LastGtc = (name, ids);
-        return Task.FromResult(new GtcPackage(new DownloadedFile(name + "-gtc.zip", [8, 9]), GtcLeftOut));
+        return Task.FromResult(new GtcPackage(new HttpResponseMessage { Content = GtcContent(ids.Count - GtcLeftOut) },
+            name + "-gtc.zip", ids.Count, GtcLeftOut));
+    }
+
+    internal static ByteArrayContent GtcContent(int products)
+    {
+        using var buffer = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, true))
+        {
+            zip.CreateEntry("package_assortment.xml");
+            for (int i = 0; i < products; i++) zip.CreateEntry($"product_data_files/{i}.p21");
+        }
+        return new ByteArrayContent(buffer.ToArray());
     }
 
     // ------------------------------------------------------------------ libraries, kept as the server keeps them

@@ -238,7 +238,8 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             if (Ids.Of(id) is not { } lid) return Ids.NotALibrary(id);
             _files.Check(folder);
             var shelf = await BuildShelfGtc(api, lid, token);
-            return $"{_files.Deliver(shelf.Package.File, folder)}. {shelf.Summary} " + BuildTools.GtcHint;
+            using var package = shelf.Package;
+            return $"{await _files.Deliver(package, folder)}. {shelf.Summary} " + BuildTools.GtcHint;
         });
 
     internal static async Task<(GtcPackage Package, string Summary)> BuildShelfGtc(IToolsApi api, string id, string token)
@@ -251,7 +252,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         if (ids.Count > 500) throw new ArgumentException("A GTC package holds at most 500 distinct components.");
         var gtc = await api.BuildGtcPackage(library.Name, ids, token);
         var unavailable = parts.Count(p => !p.Present || p.Component == null);
-        return (gtc, $"Packaged {ids.Count - gtc.LeftOut}/{ids.Count} catalogue components. Missing or custom part entries: {unavailable}.");
+        return (gtc, $"Packaged {ids.Count - gtc.LeftOut}/{ids.Count} catalogue components. Missing or custom part entries: {unavailable}.{gtc.ModelNotice}");
     }
 
     [McpServerTool(Name = "export_library"), Description(

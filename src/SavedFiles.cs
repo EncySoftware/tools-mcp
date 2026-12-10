@@ -17,14 +17,23 @@ public static class SavedFiles
     /// It goes through a ".part" file, so a write cut short leaves nothing behind that looks like a kit.</summary>
     public static string Save(DownloadedFile file, string? folder)
     {
+        return Save(file.FileName, folder, path => { File.WriteAllBytes(path, file.Bytes); return Task.CompletedTask; })
+            .GetAwaiter().GetResult();
+    }
+
+    public static Task<string> Save(GtcPackage package, string? folder) =>
+        Save(package.FileName, folder, path => package.WriteAsync(path, long.MaxValue));
+
+    private static async Task<string> Save(string fileName, string? folder, Func<string, Task> write)
+    {
         string dir = string.IsNullOrWhiteSpace(folder) ? DefaultFolder : FolderOf(folder.Trim());
         Directory.CreateDirectory(dir);
-        string name = Safe(file.FileName);
+        string name = Safe(fileName);
         string stem = Path.GetFileNameWithoutExtension(name), ext = Path.GetExtension(name);
         string part = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".part");
         try
         {
-            File.WriteAllBytes(part, file.Bytes);
+            await write(part).ConfigureAwait(false);
             // On Unix File.Move can check the destination and then rename in separate operations.
             // Serialize only the final name selection and move across MCP processes.
             using var publishing = new Mutex(false, "EncySoftware.ToolsMcp.PublishDownload");
