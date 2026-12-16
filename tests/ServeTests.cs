@@ -144,7 +144,16 @@ public class ServeTests : IAsyncLifetime
         var list = await Answer(await http.SendAsync(Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", anna)));
         var names = list.GetProperty("result").GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("name").GetString()).ToList();
-        Assert.Equal(37, names.Count);
+        Assert.Equal(46, names.Count);
+        Assert.Contains("find_component_analogs", names);
+        Assert.Contains("bulk_lookup_articles", names);
+        Assert.Contains("get_cutting_stats", names);
+        Assert.Contains("calculate_cutting", names);
+        Assert.Contains("check_assembly_clearance", names);
+        Assert.Contains("plan_linked_operations", names);
+        Assert.Contains("build_assembly_to_spindle", names);
+        Assert.Contains("compare_components", names);
+        Assert.Contains("audit_warehouse_shelf", names);
         Assert.Contains("find_shelf_replacements",names);
         Assert.Contains("check_shelf_assembly_gap",names);
 
@@ -169,6 +178,58 @@ public class ServeTests : IAsyncLifetime
         var anna = _realm.Token(sub: "sub-anna", name: "anna@example.com");
         Assert.StartsWith("Signed in to tools.encycam.com as", await Reply(await http.SendAsync(Call("whoami", new { }, anna))));
         Assert.Equal(new[] { ("GetMe", anna) }, api.Calls);
+    }
+
+    [Fact]
+    public async Task EngineeringToolRunsOverHostedHttpMcpWithZeroBackendCalls()
+    {
+        var api = new FakeToolsApi();
+        var http = await Start(api);
+        var anna = _realm.Token(sub: "sub-anna", name: "anna@example.com");
+
+        string reply = await Reply(await http.SendAsync(Call("calculate_cutting", new
+        {
+            diameterMm = 10.0,
+            flutes = 4,
+            vcMMin = Math.PI * 50.0,
+            fzMm = 0.06,
+            apMm = 10.0,
+            aeMm = 1.0,
+            isoMaterial = "P",
+            overhangMm = 30.0,
+            compensateChipThinning = true,
+        }, anna)));
+
+        Assert.Contains("Spindle speed n: 5000 rpm", reply);
+        Assert.Contains("Chip thinning factor: 0.6000", reply);
+        Assert.Contains("Table feed vf: 2000.0 mm/min", reply);
+        Assert.Contains("MRR (Q): 20.00 cm³/min", reply);
+        Assert.Empty(api.Calls);
+    }
+
+    [Fact]
+    public async Task WorkflowToolRunsOverHostedHttpMcpWithCallersToken()
+    {
+        var api = new FakeToolsApi();
+        string shelfId = TestIds.G("http-shelf");
+        api.Libraries[shelfId] = new Library(shelfId, "Hosted Mill", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch,
+        [
+            new LibraryItem(null, "Tool 1", null, true, "Assembly", "Assembly", null, null, null,
+                new LibraryAssembly(TestIds.G("ha1"), "T1", "P1",
+                    [new LibraryItem(TestIds.G("hh1"), "HSK-A63 Chuck", "k", true, "Holder", "Cat", 50, 80, null)],
+                    "MAIN", 110))
+        ]);
+        var http = await Start(api);
+        var anna = _realm.Token(sub: "sub-anna", name: "anna@example.com");
+
+        string reply = await Reply(await http.SendAsync(Call("audit_warehouse_shelf", new
+        {
+            library = "Hosted Mill",
+            targetSpindle = "HSK63",
+        }, anna)));
+
+        Assert.Contains("**Scorecard: PASS**", reply);
+        Assert.All(api.Calls, c => Assert.Equal(anna, c.Token));
     }
 
     /** DealerSpace's own site client, or any other app of the realm: anyone can mint those, so they open nothing here. */

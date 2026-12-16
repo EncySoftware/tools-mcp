@@ -102,7 +102,15 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
         [Description("The thread's pitch, mm, e.g. 1.5")] double? pitchMm = null,
         [Description("The query is a whole part number: 12212 is 12212, not 1221234 - give the maker too")]
         bool exact = false,
-        [Description("With fitsComponentId: holders it goes into, accepts for what it takes, or both")] string fitDirection = "both") =>
+        [Description("With fitsComponentId: holders it goes into, accepts for what it takes, or both")] string fitDirection = "both",
+        [Description("Minimum overall length, mm")] double? minLength = null,
+        [Description("Maximum overall length, mm")] double? maxLength = null,
+        [Description("Minimum length-to-diameter ratio (L/D)")] double? minLd = null,
+        [Description("Maximum length-to-diameter ratio (L/D)")] double? maxLd = null,
+        [Description("Number of cutting flutes/teeth")] int? flutes = null,
+        [Description("Minimum cutting edge / flute length, mm")] double? minCuttingLength = null,
+        [Description("Corner radius, mm")] double? cornerRadius = null,
+        [Description("ISO material group: P, M, K, N, S or H")] string? isoMaterial = null) =>
         Replies.WithToken(tokens, async token =>
         {
             if (!string.IsNullOrWhiteSpace(sort) && !Sorts.Contains(sort)) return "ERROR: sort is name, diameter or length";
@@ -111,12 +119,35 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
                 return Ids.NotAComponent(fitsComponentId);
             if (fitDirection is not ("both" or "holders" or "accepts") || (fits == null && fitDirection != "both"))
                 return "ERROR: fitDirection requires fitsComponentId and is holders, accepts or both";
+            if (flutes is <= 0) return "ERROR: flutes must be positive";
+            if ((minDiameterMm is double d1 && (!double.IsFinite(d1) || d1 < 0))
+                || (maxDiameterMm is double d2 && (!double.IsFinite(d2) || d2 < 0))
+                || (pitchMm is double p1 && (!double.IsFinite(p1) || p1 < 0)))
+                return "ERROR: diameter and pitch must be finite and non-negative";
+            if (minDiameterMm is double minD && maxDiameterMm is double maxD && minD > maxD)
+                return "ERROR: minDiameterMm cannot exceed maxDiameterMm";
+            if ((minLength is double v1 && (!double.IsFinite(v1) || v1 <= 0))
+                || (maxLength is double v2 && (!double.IsFinite(v2) || v2 <= 0))
+                || (minLd is double v3 && (!double.IsFinite(v3) || v3 <= 0))
+                || (maxLd is double v4 && (!double.IsFinite(v4) || v4 <= 0))
+                || (minCuttingLength is double v5 && (!double.IsFinite(v5) || v5 <= 0)))
+                return "ERROR: length, L/D and cutting length must be positive";
+            if (minLength is double minL && maxLength is double maxL && minL > maxL)
+                return "ERROR: minLength cannot exceed maxLength";
+            if (minLd is double minR && maxLd is double maxR && minR > maxR)
+                return "ERROR: minLd cannot exceed maxLd";
+            if (cornerRadius is double v6 && (!double.IsFinite(v6) || v6 < 0))
+                return "ERROR: cornerRadius must be non-negative";
+            string? iso = string.IsNullOrWhiteSpace(isoMaterial) ? null : isoMaterial.Trim().ToUpperInvariant();
+            if (iso != null && iso is not ("P" or "M" or "K" or "N" or "S" or "H"))
+                return "ERROR: isoMaterial must be one of P, M, K, N, S, H";
             int size = Math.Clamp(pageSize, 1, MaxPageSize);
             var search = new ComponentQuery(query, kit, classCode, family, machineType, maker, coating, coolant, shank,
                 minDiameterMm, maxDiameterMm, fits, buildableOnly ? true : null, encyVersion,
                 string.IsNullOrWhiteSpace(sort) ? null : sort,
                 descending, Math.Max(0, page), size, string.IsNullOrWhiteSpace(thread) ? null : thread.Trim(),
-                pitchMm is > 0 ? pitchMm : null, exact, fitDirection == "both" ? null : fitDirection);
+                pitchMm is > 0 ? pitchMm : null, exact, fitDirection == "both" ? null : fitDirection,
+                minLength, maxLength, minLd, maxLd, flutes, minCuttingLength, cornerRadius, iso);
             var found = await api.FindComponents(search, token);
             var counts = found.Items.Count == 0
                 ? new Dictionary<string, CompatCounts>()
@@ -166,6 +197,11 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
         [Description("The ENCY version: 3 or 2")] int? encyVersion = null) =>
         Replies.WithToken(tokens, async token =>
         {
+            if ((minDiameterMm is double d1 && (!double.IsFinite(d1) || d1 < 0))
+                || (maxDiameterMm is double d2 && (!double.IsFinite(d2) || d2 < 0)))
+                return "ERROR: diameter must be finite and non-negative";
+            if (minDiameterMm is double minD && maxDiameterMm is double maxD && minD > maxD)
+                return "ERROR: minDiameterMm cannot exceed maxDiameterMm";
             // no "fits" here: the facet routes ignore it, and the facets of the whole search would pass for
             // what fits one component (final review, 2026-10-22)
             var values = await api.GetFilterValues(new ComponentQuery(query, kit, classCode, family, machineType, maker,

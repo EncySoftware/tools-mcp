@@ -85,9 +85,10 @@ public static class ServeCommand
         }
     }
 
-    /** The tools this server has, by name: what a call may name. The same five classes Build registers. */
+    /** The tools this server has, by name: what a call may name. The same classes Build registers. */
     internal static readonly HashSet<string> ToolNames = new[]
-        { typeof(CatalogueTools), typeof(SearchTools), typeof(ComponentTools), typeof(BuildTools), typeof(LibraryTools) }
+        { typeof(CatalogueTools), typeof(SearchTools), typeof(ComponentTools), typeof(BuildTools), typeof(LibraryTools),
+          typeof(AdvancedTools), typeof(EngineeringTools), typeof(WorkflowTools) }
         .SelectMany(t => t.GetMethods())
         .Select(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name)
         .OfType<string>()
@@ -153,6 +154,9 @@ public static class ServeCommand
             .WithTools<ComponentTools>()
             .WithTools<BuildTools>()
             .WithTools<LibraryTools>()
+            .WithTools<AdvancedTools>()
+            .WithTools<EngineeringTools>()
+            .WithTools<WorkflowTools>()
             .WithRequestFilters(f => f.AddCallToolFilter(next => async (request, ct) =>
             {
                 // A name is the agent's text: one that names no tool is answered here, unwritten - the SDK's own

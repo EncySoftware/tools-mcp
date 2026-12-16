@@ -1,0 +1,585 @@
+using System.ComponentModel;
+using System.Globalization;
+using System.Text;
+using System.Text.Json.Nodes;
+using ModelContextProtocol.Server;
+
+namespace ToolsMcp;
+
+/// <summary>
+/// Cross-brand analogs, bulk article lookup for shop tool lists, and anonymized shop-proven cutting statistics.
+/// </summary>
+[McpServerToolType]
+public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
+{
+    internal const int MaxBulkArticles = 200;
+    internal const int MaxPage = 10_000;
+
+    [McpServerTool(Name = "find_component_analogs", ReadOnly = true), Description(
+        "Finds cross-brand (or same-brand) geometric and functional analogs for a catalogue component. " +
+        "Returns the source tool, ranked candidates with matchScore%, maker, diameter/length, key differences, " +
+        "and component IDs ready for assemble_to_spindle or add_to_library.")]
+    public Task<string> FindComponentAnalogs(
+        [Description("The source component's id, from find_components")] string id,
+        [Description("Allowed cutting diameter tolerance in mm (default 0.2)")] double diameterToleranceMm = 0.2,
+        [Description("Only return analogs from a different maker (default true)")] bool differentMaker = true,
+        [Description("Page number, from 0")] int page = 0,
+        [Description("Rows per page, 1 to 50 (default 20)")] int size = 20) =>
+        Replies.WithToken(tokens, async token =>
+        {
+            if (Ids.Of(id) is not { } cid) return Ids.NotAComponent(id);
+            if (!double.IsFinite(diameterToleranceMm) || diameterToleranceMm < 0)
+                return "ERROR: diameterToleranceMm must be non-negative";
+            if (page < 0 || page > MaxPage) return $"ERROR: page must be between 0 and {MaxPage}";
+            int clampedSize = Math.Clamp(size, 1, SearchTools.MaxPageSize);
+
+            var data = await api.GetComponentAnalogs(cid, diameterToleranceMm, differentMaker, page, clampedSize, token);
+            if (data == null) return NoComponent(cid);
+
+            var reply = new StringBuilder();
+            var source = Obj(data, "source", "component");
+            if (source != null)
+                reply.AppendLine("Source: " + FormatComponentBrief(source, cid));
+            else
+                reply.AppendLine($"Source: [id {cid}]");
+
+            var candidates = Arr(data, "items", "analogs", "candidates");
+            long total = Long(data, "total") ?? candidates?.Count ?? 0;
+
+            if (candidates == null || candidates.Count == 0)
+            {
+                reply.Append("No analogs found within ±")
+                    .Append(Replies.Mm(diameterToleranceMm))
+                    .Append(" mm")
+                    .Append(differentMaker ? " from other makers" : "")
+                    .Append(". Try widening diameterToleranceMm")
+                    .Append(differentMaker ? " or setting differentMaker=false." : ".");
+                return reply.ToString();
+            }
+
+            long pages = Math.Max(1L, (total + clampedSize - 1) / clampedSize);
+            reply.AppendLine($"Analogs: {total} found, page {(long)page + 1} of {pages} (±{Replies.Mm(diameterToleranceMm)} mm"
+                + (differentMaker ? ", different maker" : "") + "):");
+
+            long rank = (long)page * clampedSize;
+            foreach (var node in candidates)
+            {
+                if (node is not JsonObject item) continue;
+                rank++;
+                var comp = Obj(item, "component") ?? item;
+                double? rawScore = Dbl(item, "matchScore", "score", "similarity");
+                string scoreText = rawScore is { } s
+                    ? $"[{FormatPercent(s)}] "
+                    : "";
+                string brief = FormatComponentBrief(comp, Str(item, "id", "componentId") ?? "");
+                string diffs = FormatDifferences(item["differences"] ?? item["keyDifferences"] ?? item["diffs"] ?? item["reasons"]);
+
+                reply.Append($"{rank}. {scoreText}{brief}");
+                if (!string.IsNullOrEmpty(diffs))
+                    reply.Append(" | Diff: ").Append(diffs);
+                reply.AppendLine();
+            }
+
+            if ((long)page + 1 < pages && page < MaxPage)
+                reply.Append($"Next page: repeat find_component_analogs with page={page + 1}. ");
+            reply.Append("Use assemble_to_spindle(id) for a holder chain or add_to_library(libraryId, componentIds) to save.");
+            return reply.ToString();
+        });
+
+    [McpServerTool(Name = "bulk_lookup_articles", ReadOnly = true), Description(
+        "Looks up up to 200 manufacturer article/part numbers in a single request (accepts an array of article strings, " +
+        "or comma/newline-separated lists inside entries). Returns exact matches with component IDs, ambiguous/partial " +
+        "matches, and unmatched articles so an entire shop tool list can be added to a library in two calls.")]
+    public Task<string> BulkLookupArticles(
+        [Description("Article numbers to look up (up to 200; entries may also be comma/newline/semicolon-separated)")]
+        string[] articles) =>
+        Replies.WithToken(tokens, async token =>
+        {
+            var normalized = NormalizeArticles(articles);
+            if (normalized.Count == 0)
+                return "ERROR: provide at least one article number";
+            if (normalized.Count > MaxBulkArticles)
+                return $"ERROR: bulk_lookup_articles takes at most {MaxBulkArticles} articles per call (got more than {MaxBulkArticles}); split into batches of {MaxBulkArticles}";
+
+            var data = await api.BulkLookupArticles(normalized, token);
+            var exact = new List<(string Article, JsonObject Comp)>();
+            var ambiguous = new List<(string Article, List<JsonObject> Matches)>();
+            var unmatched = new List<string>();
+
+            if (Arr(data, "results", "items") is { } results)
+            {
+                foreach (var node in results)
+                {
+                    if (node is not JsonObject row) continue;
+                    string article = Str(row, "article", "query", "input") ?? "";
+                    string status = (Str(row, "status", "matchType", "match") ?? "").ToLowerInvariant();
+                    var comp = Obj(row, "component", "match");
+                    var cands = ObjectsOf(Arr(row, "matches", "candidates", "components", "items"));
+
+                    if (status is "exact" or "matched" || (status == "" && comp != null && cands.Count <= 1))
+                    {
+                        if (cands.Count > 1) ambiguous.Add((article, cands));
+                        else if (comp != null) exact.Add((article, comp));
+                        else if (cands.Count == 1) exact.Add((article, cands[0]));
+                        else unmatched.Add(article);
+                    }
+                    else if (status is "ambiguous" or "partial" or "multiple" || cands.Count > 1 || (status == "" && cands.Count == 1))
+                    {
+                        if (cands.Count > 0) ambiguous.Add((article, cands));
+                        else if (comp != null) ambiguous.Add((article, [comp]));
+                        else unmatched.Add(article);
+                    }
+                    else
+                    {
+                        unmatched.Add(article);
+                    }
+                }
+            }
+            else
+            {
+                if (Arr(data, "exact", "matched", "matches") is { } exactArr)
+                {
+                    foreach (var node in exactArr)
+                    {
+                        if (node is not JsonObject row) continue;
+                        string article = Str(row, "article", "query", "input") ?? Str(row, "name") ?? "";
+                        var comp = Obj(row, "component") ?? row;
+                        exact.Add((article, comp));
+                    }
+                }
+
+                if (Arr(data, "ambiguous", "partial", "multiple") is { } ambArr)
+                {
+                    foreach (var node in ambArr)
+                    {
+                        if (node is not JsonObject row) continue;
+                        string article = Str(row, "article", "query", "input") ?? "";
+                        var cands = ObjectsOf(Arr(row, "matches", "candidates", "components", "items"));
+                        if (cands.Count == 0 && Obj(row, "component") is { } single) cands.Add(single);
+                        ambiguous.Add((article, cands));
+                    }
+                }
+
+                if (Arr(data, "unmatched", "notFound", "missing") is { } unmArr)
+                {
+                    foreach (var node in unmArr)
+                    {
+                        string? a = node is JsonObject o ? Str(o, "article", "query", "input") : StrNode(node);
+                        if (!string.IsNullOrWhiteSpace(a)) unmatched.Add(a);
+                    }
+                }
+            }
+
+            var reply = new StringBuilder();
+            reply.AppendLine($"Bulk lookup: {normalized.Count} queried — {exact.Count} exact, {ambiguous.Count} ambiguous/partial, {unmatched.Count} unmatched.");
+
+            if (exact.Count > 0)
+            {
+                reply.AppendLine("Exact matches:");
+                foreach (var (article, comp) in exact)
+                    reply.AppendLine($"  - {article} -> {FormatComponentBrief(comp, Str(comp, "id", "componentId") ?? "")}");
+            }
+
+            if (ambiguous.Count > 0)
+            {
+                reply.AppendLine("Ambiguous / partial matches:");
+                foreach (var (article, matches) in ambiguous)
+                {
+                    var shown = matches.Take(5).Select(m => FormatComponentBrief(m, Str(m, "id", "componentId") ?? ""));
+                    string suffix = matches.Count > 5 ? $" (+{matches.Count - 5} more)" : "";
+                    reply.AppendLine($"  - {article} ({matches.Count} candidates): {string.Join("; ", shown)}{suffix}");
+                }
+            }
+
+            if (unmatched.Count > 0)
+                reply.AppendLine("Unmatched: " + string.Join(", ", unmatched));
+
+            var exactIds = exact
+                .Select(e => Str(e.Comp, "id", "componentId"))
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (exactIds.Count > 0)
+                reply.Append("Exact component IDs (ready for add_to_library): " + string.Join(", ", exactIds));
+
+            return reply.ToString().TrimEnd();
+        });
+
+    [McpServerTool(Name = "get_cutting_stats", ReadOnly = true), Description(
+        "Reads anonymized shop-proven cutting statistics for a component: total recorded setups and per-material/operation " +
+        "median and min-max Vc (m/min), fz (mm/tooth), ap (mm) and ae (mm).")]
+    public Task<string> GetCuttingStats(
+        [Description("The component's id, from find_components")] string id) =>
+        Replies.WithToken(tokens, async token =>
+        {
+            if (Ids.Of(id) is not { } cid) return Ids.NotAComponent(id);
+
+            var data = await api.GetCuttingStats(cid, token);
+            if (data == null) return NoComponent(cid);
+
+            long? totalSetups = Long(data, "totalSetups", "setupsCount", "total", "sampleSize");
+            var rows = Arr(data, "stats", "groups", "entries", "byMaterial", "rows", "buckets");
+            string? compName = Str(data, "componentName", "name") ?? Str(Obj(data, "component"), "name");
+
+            if ((totalSetups ?? 0) == 0 && (rows == null || rows.Count == 0))
+                return $"No shop-proven cutting statistics are recorded yet for component [id {cid}].";
+
+            var reply = new StringBuilder();
+            if (!string.IsNullOrWhiteSpace(compName))
+                reply.Append($"Cutting stats for {compName} [id {cid}]");
+            else
+                reply.Append($"Cutting stats for [id {cid}]");
+            if (totalSetups is { } total)
+                reply.Append($" — {total} shop setup{(total == 1 ? "" : "s")}");
+            reply.AppendLine(":");
+
+            if (rows != null)
+            {
+                foreach (var node in rows)
+                {
+                    if (node is not JsonObject row) continue;
+                    string material = Str(row, "isoMaterial", "materialGroup", "material") ?? "General";
+                    string? operation = Str(row, "operation", "way");
+                    long? count = Long(row, "setups", "count", "sampleSize", "totalSetups");
+
+                    var header = new StringBuilder("  - ").Append(material);
+                    if (!string.IsNullOrWhiteSpace(operation)) header.Append(" · ").Append(operation);
+                    if (count is { } c) header.Append($" ({c} setup{(c == 1 ? "" : "s")})");
+
+                    var metrics = new List<string>();
+                    AddStat(metrics, "Vc", "m/min", row, "vc");
+                    AddStat(metrics, "fz", "mm/tooth", row, "fz", "0.####");
+                    AddStat(metrics, "fn", "mm/rev", row, "fn", "0.####");
+                    AddStat(metrics, "ap", "mm", row, "ap");
+                    AddStat(metrics, "ae", "mm", row, "ae");
+
+                    if (metrics.Count > 0)
+                        header.Append(": ").Append(string.Join(", ", metrics));
+                    reply.AppendLine(header.ToString());
+                }
+            }
+
+            return reply.ToString().TrimEnd();
+        });
+
+    // ------------------------------------------------------------------ formatting & JSON helpers
+
+    internal static List<string> NormalizeArticles(IEnumerable<string>? raw)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (raw == null) return list;
+
+        var entries = raw as IReadOnlyCollection<string> ?? raw.ToList();
+        bool singleEntry = entries.Count <= 1;
+
+        foreach (string entry in entries)
+        {
+            if (string.IsNullOrWhiteSpace(entry)) continue;
+            bool hasLineOrSemi = entry.IndexOfAny(['\r', '\n', ';']) >= 0;
+            bool splitCommas = singleEntry || hasLineOrSemi;
+
+            IEnumerable<string> pieces = (splitCommas || hasLineOrSemi)
+                ? EnumerateArticlePieces(entry, splitCommas)
+                : [entry];
+
+            foreach (string piece in pieces)
+            {
+                string cleaned = StripBalancedQuotes(piece.Trim()).Trim();
+                if (cleaned.Length > 0 && seen.Add(cleaned))
+                {
+                    list.Add(cleaned);
+                    if (list.Count > MaxBulkArticles)
+                        return list;
+                }
+            }
+        }
+        return list;
+    }
+
+    private static IEnumerable<string> EnumerateArticlePieces(string entry, bool splitCommas)
+    {
+        int start = 0;
+        bool inQuotes = false;
+        bool atFieldStart = true;
+
+        for (int i = 0; i < entry.Length; i++)
+        {
+            char c = entry[i];
+            if (inQuotes)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < entry.Length && entry[i + 1] == '"')
+                    {
+                        i++;
+                        continue;
+                    }
+                    inQuotes = false;
+                }
+                continue;
+            }
+
+            if (atFieldStart)
+            {
+                if (c == ' ' || c == '\t') continue;
+                if (c == '"')
+                {
+                    inQuotes = true;
+                    atFieldStart = false;
+                    continue;
+                }
+                atFieldStart = false;
+            }
+
+            bool isSplit = c is '\r' or '\n' or ';'
+                || (splitCommas && c == ',' && !IsEuropeanDecimalComma(entry, i));
+            if (isSplit)
+            {
+                yield return entry[start..i];
+                start = i + 1;
+                atFieldStart = true;
+            }
+        }
+
+        if (start <= entry.Length)
+            yield return entry[start..];
+    }
+
+    private static bool IsEuropeanDecimalComma(string s, int commaIndex)
+    {
+        if (commaIndex <= 0 || commaIndex >= s.Length - 1) return false;
+        if (!char.IsDigit(s[commaIndex - 1]) || !char.IsDigit(s[commaIndex + 1])) return false;
+
+        int intStart = commaIndex - 1;
+        while (intStart > 0 && char.IsDigit(s[intStart - 1])) intStart--;
+        int intLen = commaIndex - intStart;
+
+        int fracEnd = commaIndex + 1;
+        while (fracEnd < s.Length && char.IsDigit(s[fracEnd])) fracEnd++;
+        int fracLen = fracEnd - (commaIndex + 1);
+
+        if (intLen is < 1 or > 3 || fracLen is < 1 or > 3) return false;
+        return HasMeasurementPrefix(s, intStart) || HasMeasurementSuffix(s, fracEnd);
+    }
+
+    private static bool HasMeasurementPrefix(string s, int intStart)
+    {
+        if (intStart == 0) return false;
+        char prev = s[intStart - 1];
+        if (prev is 'Ø' or 'ø' or '⌀' or 'x' or 'X' or '×')
+            return true;
+        if (prev is 'R' or 'r' or 'M' or 'm' or 'D' or 'd' or 'L' or 'l'
+            && (intStart == 1 || !char.IsLetterOrDigit(s[intStart - 2])))
+            return true;
+        if (prev == ' ' && intStart >= 2 && (char.IsLetter(s[intStart - 2]) || s[intStart - 2] is 'Ø' or 'ø' or '⌀'))
+            return true;
+        return false;
+    }
+
+    private static bool HasMeasurementSuffix(string s, int fracEnd)
+    {
+        int j = fracEnd;
+        while (j < s.Length && s[j] == ' ') j++;
+        if (j >= s.Length) return false;
+        if (s[j] == '°') return true;
+        if (s[j] is 'x' or 'X' or '×' && j + 1 < s.Length && char.IsDigit(s[j + 1])) return true;
+        var tail = s.AsSpan(j);
+        return StartsWithUnit(tail, "mm")
+            || StartsWithUnit(tail, "cm")
+            || StartsWithUnit(tail, "um")
+            || StartsWithUnit(tail, "µm")
+            || StartsWithUnit(tail, "deg")
+            || StartsWithUnit(tail, "in");
+    }
+
+    private static bool StartsWithUnit(ReadOnlySpan<char> span, string unit) =>
+        span.StartsWith(unit, StringComparison.OrdinalIgnoreCase)
+        && (span.Length == unit.Length || !char.IsLetterOrDigit(span[unit.Length]));
+
+    private static string StripBalancedQuotes(string s)
+    {
+        if (s.Length >= 2 && s[0] == '"' && s[^1] == '"')
+            return s[1..^1].Replace("\"\"", "\"");
+        return s;
+    }
+
+    private static string NoComponent(string id) =>
+        $"ERROR: no component {id} - the id is wrong or it is in a catalogue this account cannot see";
+
+    private static string FormatPercent(double score)
+    {
+        double pct = score is > 0 and < 1.0 ? score * 100.0 : score;
+        return pct.ToString("0.#", CultureInfo.InvariantCulture) + "%";
+    }
+
+    private static string FormatComponentBrief(JsonObject c, string fallbackId)
+    {
+        string id = Str(c, "id", "componentId") ?? fallbackId;
+        string name = Str(c, "name", "designation") ?? id;
+        var details = new List<string>();
+        if (Str(c, "maker", "manufacturer") is { } maker) details.Add(maker);
+        if (Str(c, "section", "classCode") is { } section) details.Add(section);
+        if (Dbl(c, "diameterMm", "diameter") is { } d) details.Add("Ø" + Replies.Mm(d) + " mm");
+        if (Dbl(c, "lengthMm", "length", "overallLengthMm") is { } l) details.Add("L " + Replies.Mm(l) + " mm");
+        string idTag = !string.IsNullOrWhiteSpace(id) ? $" [id {id}]" : "";
+        return details.Count > 0
+            ? $"{name}{idTag} — {string.Join(", ", details)}"
+            : $"{name}{idTag}";
+    }
+
+    private static string FormatDifferences(JsonNode? node)
+    {
+        if (node == null) return "";
+        if (node is JsonValue v)
+            return StrNode(v) ?? "";
+        if (node is JsonArray arr)
+        {
+            var parts = new List<string>();
+            foreach (var item in arr)
+            {
+                if (item is JsonValue iv && StrNode(iv) is { Length: > 0 } s)
+                {
+                    parts.Add(s);
+                }
+                else if (item is JsonObject obj)
+                {
+                    string? field = Str(obj, "field", "name", "parameter");
+                    string? delta = Str(obj, "delta", "diff", "summary", "text");
+                    string? from = Str(obj, "source", "from");
+                    string? to = Str(obj, "candidate", "to", "value");
+                    if (field != null && delta != null) parts.Add($"{field}: {delta}");
+                    else if (field != null && from != null && to != null) parts.Add($"{field}: {from} -> {to}");
+                    else if (delta != null) parts.Add(delta);
+                    else if (field != null && to != null) parts.Add($"{field}: {to}");
+                }
+            }
+            return string.Join("; ", parts);
+        }
+        if (node is JsonObject map)
+        {
+            var parts = map
+                .Where(kv => kv.Value != null)
+                .Select(kv => $"{kv.Key}: {StrNode(kv.Value) ?? kv.Value!.ToJsonString()}");
+            return string.Join("; ", parts);
+        }
+        return "";
+    }
+
+    private static void AddStat(List<string> metrics, string label, string unit, JsonObject row, string key, string format = "0.###")
+    {
+        double? median = null, min = null, max = null;
+        if (Obj(row, key) is { } nested)
+        {
+            median = Dbl(nested, "median", "p50", "avg", "value");
+            min = Dbl(nested, "min", "p10");
+            max = Dbl(nested, "max", "p90");
+        }
+        else
+        {
+            median = Dbl(row, key + "Median", key + "P50", key);
+            min = Dbl(row, key + "Min");
+            max = Dbl(row, key + "Max");
+        }
+
+        if (median == null && min == null && max == null) return;
+        string FmtStat(double v) => v.ToString(format, CultureInfo.InvariantCulture);
+
+        if (median is { } med)
+        {
+            string range = "";
+            if (min is { } lo && max is { } hi)
+            {
+                string loStr = FmtStat(lo), hiStr = FmtStat(hi);
+                if (!string.Equals(loStr, hiStr, StringComparison.Ordinal))
+                    range = $" ({loStr}–{hiStr})";
+            }
+            else if (min is { } loOnly)
+            {
+                range = $" (min {FmtStat(loOnly)})";
+            }
+            else if (max is { } hiOnly)
+            {
+                range = $" (max {FmtStat(hiOnly)})";
+            }
+            metrics.Add($"{label} {FmtStat(med)} {unit}{range}");
+        }
+        else if (min is { } loOnly && max is { } hiOnly)
+        {
+            string loStr = FmtStat(loOnly), hiStr = FmtStat(hiOnly);
+            metrics.Add(string.Equals(loStr, hiStr, StringComparison.Ordinal)
+                ? $"{label} {loStr} {unit}"
+                : $"{label} {loStr}–{hiStr} {unit}");
+        }
+        else if (min is { } loSingle)
+        {
+            metrics.Add($"{label} >= {FmtStat(loSingle)} {unit}");
+        }
+        else if (max is { } hiSingle)
+        {
+            metrics.Add($"{label} <= {FmtStat(hiSingle)} {unit}");
+        }
+    }
+
+    private static JsonObject? Obj(JsonObject? root, params string[] keys)
+    {
+        if (root == null) return null;
+        foreach (string k in keys)
+            if (root[k] is JsonObject o) return o;
+        return null;
+    }
+
+    private static JsonArray? Arr(JsonObject? root, params string[] keys)
+    {
+        if (root == null) return null;
+        foreach (string k in keys)
+            if (root[k] is JsonArray a) return a;
+        return null;
+    }
+
+    private static List<JsonObject> ObjectsOf(JsonArray? arr) =>
+        arr?.OfType<JsonObject>().ToList() ?? [];
+
+    private static string? Str(JsonObject? root, params string[] keys)
+    {
+        if (root == null) return null;
+        foreach (string k in keys)
+            if (StrNode(root[k]) is { Length: > 0 } s) return s;
+        return null;
+    }
+
+    private static string? StrNode(JsonNode? node)
+    {
+        if (node is not JsonValue v) return null;
+        if (v.TryGetValue<string>(out var s)) return s.Trim();
+        if (v.TryGetValue<double>(out var d)) return Replies.Mm(d);
+        if (v.TryGetValue<bool>(out var b)) return b ? "true" : "false";
+        return v.ToJsonString();
+    }
+
+    private static double? Dbl(JsonObject? root, params string[] keys)
+    {
+        if (root == null) return null;
+        foreach (string k in keys)
+        {
+            if (root[k] is not JsonValue v) continue;
+            if (v.TryGetValue<double>(out var d) && double.IsFinite(d)) return d;
+            if (v.TryGetValue<string>(out var s) && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var p) && double.IsFinite(p))
+                return p;
+        }
+        return null;
+    }
+
+    private static long? Long(JsonObject? root, params string[] keys)
+    {
+        if (root == null) return null;
+        foreach (string k in keys)
+        {
+            if (root[k] is not JsonValue v) continue;
+            if (v.TryGetValue<long>(out var l)) return l;
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<double>(out var d) && double.IsFinite(d)) return (long)Math.Round(d);
+        }
+        return null;
+    }
+}

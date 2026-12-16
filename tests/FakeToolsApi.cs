@@ -91,6 +91,12 @@ internal sealed class FakeToolsApi : IToolsApi
     public Dictionary<string, AssemblyChain> Assemblies { get; } = new();
     public IReadOnlyList<Component> AdapterChain { get; set; } = [];
     public CuttingData? Cutting { get; set; }
+    public Dictionary<string, System.Text.Json.Nodes.JsonObject> Analogs { get; } = new();
+    public (string Id, double? Tolerance, bool? DifferentMaker, int Page, int Size)? LastAnalogsQuery { get; private set; }
+    public System.Text.Json.Nodes.JsonObject BulkLookupAnswer { get; set; } = new();
+    public IReadOnlyList<string>? LastBulkArticles { get; private set; }
+    public Dictionary<string, System.Text.Json.Nodes.JsonObject> CuttingStats { get; } = new();
+
     public Task<IReadOnlyList<Component>> GetAdapterChain(string first, string second, string token)
     {
         Saw(nameof(GetAdapterChain), token);
@@ -100,6 +106,24 @@ internal sealed class FakeToolsApi : IToolsApi
     {
         Saw(nameof(GetCuttingData), token);
         return Task.FromResult(Cutting);
+    }
+    public Task<System.Text.Json.Nodes.JsonObject?> GetComponentAnalogs(string id, double? diameterToleranceMm,
+        bool? differentMaker, int page, int size, string token)
+    {
+        Saw(nameof(GetComponentAnalogs), token);
+        LastAnalogsQuery = (id, diameterToleranceMm, differentMaker, page, size);
+        return Task.FromResult(Analogs.GetValueOrDefault(id));
+    }
+    public Task<System.Text.Json.Nodes.JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token)
+    {
+        Saw(nameof(BulkLookupArticles), token);
+        LastBulkArticles = articles;
+        return Task.FromResult(BulkLookupAnswer);
+    }
+    public Task<System.Text.Json.Nodes.JsonObject?> GetCuttingStats(string id, string token)
+    {
+        Saw(nameof(GetCuttingStats), token);
+        return Task.FromResult(CuttingStats.GetValueOrDefault(id));
     }
     public Dictionary<string, IReadOnlyList<string>> Accepts { get; } = new();
     public Dictionary<(string Id, ComponentFileKind Kind), DownloadedFile> ComponentFiles { get; } = new();
@@ -134,16 +158,25 @@ internal sealed class FakeToolsApi : IToolsApi
     public Task<Compat?> GetCompat(string id, string token)
     {
         Saw(nameof(GetCompat), token);
-        return Task.FromResult(Compats.GetValueOrDefault(id));
+        return BeforeCompat == null ? Task.FromResult(Compats.GetValueOrDefault(id)) : Held();
+
+        async Task<Compat?> Held()
+        {
+            await BeforeCompat(id);
+            return Compats.GetValueOrDefault(id);
+        }
     }
+    /** Runs before a compat answer, where set: a test holds the calls there to count how many run at once, or fails one. */
+    public Func<string, Task>? BeforeCompat { get; set; }
 
     public string? LastSpindle { get; private set; }
+    public Func<string, string?, AssemblyChain?>? AssemblyFor { get; set; }
 
     public Task<AssemblyChain?> GetAssembly(string id, string? spindle, string token)
     {
         Saw(nameof(GetAssembly), token);
         LastSpindle = spindle;
-        return Task.FromResult(Assemblies.GetValueOrDefault(id));
+        return Task.FromResult(AssemblyFor != null ? AssemblyFor(id, spindle) : Assemblies.GetValueOrDefault(id));
     }
 
     public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> GetAcceptsAmong(IReadOnlyList<string> ids, string token)

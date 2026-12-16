@@ -75,7 +75,9 @@ public record ComponentQuery(string? Query = null, string? Kit = null, string? C
     string? MachineType = null, string? Maker = null, string? Coating = null, string? Coolant = null, string? Shank = null,
     double? MinDiameterMm = null, double? MaxDiameterMm = null, string? Fits = null, bool? Buildable = null,
     int? EncyVersion = null, string? Sort = null, bool Descending = false, int Page = 0, int Size = 20,
-    string? Thread = null, double? PitchMm = null, bool Exact = false, string? FitDirection = null);
+    string? Thread = null, double? PitchMm = null, bool Exact = false, string? FitDirection = null,
+    double? MinLengthMm = null, double? MaxLengthMm = null, double? MinLd = null, double? MaxLd = null,
+    int? Flutes = null, double? MinCuttingLengthMm = null, double? CornerRadiusMm = null, string? IsoMaterial = null);
 
 /// <summary>Every route of tools.encycam.com, called as the person signed in.</summary>
 public interface IToolsApi
@@ -98,6 +100,9 @@ public interface IToolsApi
     Task<Compat?> GetCompat(string id, string token);
     Task<IReadOnlyList<Component>> GetAdapterChain(string first, string second, string token);
     Task<CuttingData?> GetCuttingData(string id, string token);
+    Task<JsonObject?> GetComponentAnalogs(string id, double? diameterToleranceMm, bool? differentMaker, int page, int size, string token);
+    Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token);
+    Task<JsonObject?> GetCuttingStats(string id, string token);
     Task<JsonObject> ReviewCutting(string id,CuttingPass context,string token);
     Task<JsonObject> SavePersonalCutting(string id,PersonalCuttingInput input,string token);
     /** spindle: the machine's, as ENCY's connection library names it (HSK63, SK40, Capto C6); null for any. */
@@ -209,6 +214,18 @@ public class ToolsApi : IToolsApi
 
     public Task<CuttingData?> GetCuttingData(string id, string token) =>
         GetOrNull<CuttingData>($"/components/{Esc(id)}/cutting", token);
+
+    public Task<JsonObject?> GetComponentAnalogs(string id, double? diameterToleranceMm, bool? differentMaker,
+        int page, int size, string token) =>
+        GetOrNull<JsonObject>($"/components/{Esc(id)}/analogs" + Params(
+            ("diameterToleranceMm", diameterToleranceMm), ("differentMaker", differentMaker),
+            ("page", page), ("size", size)), token);
+
+    public Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token) =>
+        Send<JsonObject>(HttpMethod.Post, "/components/bulk-lookup", token, new { articles });
+
+    public Task<JsonObject?> GetCuttingStats(string id, string token) =>
+        GetOrNull<JsonObject>($"/components/{Esc(id)}/cutting-stats", token);
 
     public Task<AssemblyChain?> GetAssembly(string id, string? spindle, string token) =>
         GetOrNull<AssemblyChain>("/components/" + Esc(id) + "/assembly" + Params(("spindle", spindle)), token);
@@ -445,6 +462,10 @@ public class ToolsApi : IToolsApi
             ("minDiameter", q.MinDiameterMm), ("maxDiameter", q.MaxDiameterMm), ("fits", q.Fits),
             ("pullable", q.Buildable), ("ency", q.EncyVersion), ("thread", q.Thread), ("pitch", q.PitchMm),
             ("exact", q.Exact ? true : null), ("fitDirection", q.FitDirection),
+            ("minLength", q.MinLengthMm), ("maxLength", q.MaxLengthMm),
+            ("minLd", q.MinLd), ("maxLd", q.MaxLd),
+            ("flutes", q.Flutes), ("minCuttingLength", q.MinCuttingLengthMm),
+            ("cornerRadius", q.CornerRadiusMm), ("isoMaterial", q.IsoMaterial),
         };
         if (paging)
         {

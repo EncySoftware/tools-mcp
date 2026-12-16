@@ -58,7 +58,10 @@ var mcp = builder.Services
     .WithTools<SearchTools>()
     .WithTools<ComponentTools>()
     .WithTools<BuildTools>()
-    .WithTools<LibraryTools>();
+    .WithTools<LibraryTools>()
+    .WithTools<AdvancedTools>()
+    .WithTools<EngineeringTools>()
+    .WithTools<WorkflowTools>();
 
 if (OperatingSystem.IsWindows())
 {
