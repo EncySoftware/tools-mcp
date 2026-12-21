@@ -75,7 +75,7 @@ internal sealed class OperationAnswerStore(string directory)
     private static string? SavedHash(AuditReport report)
     {
         if(report.ProjectModified!=false || !File.Exists(report.ProjectPath)) return null;
-        using var stream=File.Open(report.ProjectPath,FileMode.Open,FileAccess.Read,FileShare.Read);
+        using var stream=File.Open(report.ProjectPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete);
         return Convert.ToHexString(SHA256.HashData(stream));
     }
     internal Dictionary<string,ProjectPlanGeometry> Read(AuditReport report)
@@ -97,11 +97,23 @@ internal sealed class OperationAnswerStore(string directory)
         }
         return result;
     }
-    internal static ProjectPlanGeometry Merge(ProjectPlanGeometry? old,ProjectPlanGeometry next) => old==null?next:next with {
-        Mode=next.Mode??old.Mode,BreakthroughMm=next.BreakthroughMm??(next.Mode is null or "through"?old.BreakthroughMm:null),WidthMm=next.WidthMm??old.WidthMm,DepthMm=next.DepthMm??old.DepthMm,
-        InnerRadiusMm=next.NoInsideCorner==true?null:next.InnerRadiusMm??old.InnerRadiusMm,
-        NoInsideCorner=next.InnerRadiusMm.HasValue?false:next.NoInsideCorner??old.NoInsideCorner,Magazine=next.Magazine??old.Magazine,BottomRadiusMm=next.BottomRadiusMm??old.BottomRadiusMm,PassDepthMm=next.PassDepthMm??old.PassDepthMm
-    };
+    internal static ProjectPlanGeometry Merge(ProjectPlanGeometry? old,ProjectPlanGeometry next)
+    {
+        if (old == null) return next;
+        bool leavingPocket = next.Mode is "slot" or "shoulder";
+        return next with {
+            Mode = next.Mode ?? old.Mode,
+            BreakthroughMm = next.BreakthroughMm ?? (next.Mode is null or "through" ? old.BreakthroughMm : null),
+            WidthMm = next.WidthMm ?? old.WidthMm,
+            DepthMm = next.DepthMm ?? old.DepthMm,
+            // Only clear inherited alternatives. Rows must still reject contradictory explicit answers.
+            InnerRadiusMm = next.InnerRadiusMm ?? (next.NoInsideCorner == true ? null : old.InnerRadiusMm),
+            NoInsideCorner = next.NoInsideCorner ?? (next.InnerRadiusMm.HasValue ? false : old.NoInsideCorner),
+            Magazine = next.Magazine ?? old.Magazine,
+            BottomRadiusMm = next.BottomRadiusMm ?? (leavingPocket ? null : old.BottomRadiusMm),
+            PassDepthMm = next.PassDepthMm ?? (leavingPocket ? null : old.PassDepthMm)
+        };
+    }
     internal string Remember(AuditReport report,ProjectPlanGeometry answer)
     {
         var row=report.Operations.SingleOrDefault(o=>o.OperationId.Equals(answer.OperationId,StringComparison.OrdinalIgnoreCase));

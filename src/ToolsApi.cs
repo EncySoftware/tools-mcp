@@ -315,8 +315,11 @@ public class ToolsApi : IToolsApi
     public Task<Library> RenameLibrary(string id, string name, string token) =>
         Send<Library>(HttpMethod.Put, "/me/libraries/" + Esc(id), token, new { name });
 
-    public async Task DeleteLibrary(string id, string token) =>
-        await EnsureOk(await Send(HttpMethod.Delete, "/me/libraries/" + Esc(id), token));
+    public async Task DeleteLibrary(string id, string token)
+    {
+        using var response = await Send(HttpMethod.Delete, "/me/libraries/" + Esc(id), token);
+        await EnsureOk(response);
+    }
 
     public async Task<DownloadedFile> ExportLibrary(string id, string token) =>
         await FileOf(await SendForFile(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/pull", token, new { }), "Library.mKit");
@@ -381,21 +384,21 @@ public class ToolsApi : IToolsApi
 
     private async Task<T> Send<T>(HttpMethod method, string path, string token, object body)
     {
-        var response = await Send(method, path, token, body);
+        using var response = await Send(method, path, token, body);
         await EnsureOk(response);
         return (await response.Content.ReadFromJsonAsync<T>(Json))!;
     }
 
     private async Task<T> Get<T>(string path, string token)
     {
-        var response = await Send(HttpMethod.Get, path, token);
+        using var response = await Send(HttpMethod.Get, path, token);
         await EnsureOk(response);
         return (await response.Content.ReadFromJsonAsync<T>(Json))!;
     }
 
     private async Task<T?> GetOrNull<T>(string path, string token) where T : class
     {
-        var response = await Send(HttpMethod.Get, path, token);
+        using var response = await Send(HttpMethod.Get, path, token);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         await EnsureOk(response);
         return await response.Content.ReadFromJsonAsync<T>(Json);
@@ -430,10 +433,12 @@ public class ToolsApi : IToolsApi
     {
         long? length = content.Headers.ContentLength;
         if (MaxFile is { } max && length > max) throw DownloadStore.TooLarge(max);
+        if (length is { } reported && (reported < 0 || reported > Array.MaxLength))
+            throw new IOException("The download's Content-Length is outside the supported file size range.");
         await using var stream = await content.ReadAsStreamAsync();
         if (length is { } exact)
         {
-            var bytes = new byte[exact];
+            var bytes = new byte[(int)exact];
             await stream.ReadExactlyAsync(bytes);
             return bytes;
         }
@@ -443,6 +448,7 @@ public class ToolsApi : IToolsApi
         while ((n = await stream.ReadAsync(chunk)) > 0)
         {
             if (MaxFile is { } cap && read.Length + n > cap) throw DownloadStore.TooLarge(cap);
+            if (read.Length + n > Array.MaxLength) throw new IOException("The download exceeds the supported file size.");
             read.Write(chunk, 0, n);
         }
         return read.ToArray();

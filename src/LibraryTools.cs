@@ -151,20 +151,33 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             if (Ids.Of(assemblyId) is not { } aid) return $"ERROR: '{assemblyId}' is not an assembly id - see show_library";
             if (number == null && name == null && place == null && spindle == null && gaugeLengthMm == null && setup == null)
                 return "ERROR: specify at least one assembly field to change";
+            if (gaugeLengthMm is { } g && (!double.IsFinite(g) || g < 0 || g > 1000))
+                return "ERROR: gaugeLengthMm must be between 0 and 1000 mm (zero clears it)";
             var updated = await api.UpdateAssembly(lib, aid, new AssemblyPatch(name, number, place, spindle, gaugeLengthMm, setup), token);
             return "Updated " + Assembly(updated.Items.Single(item => item.Assembly?.Id == aid));
         });
 
     [McpServerTool(Name="find_shelf_replacements", ReadOnly=true),Description("Find alternatives for a saved component, including withdrawn articles with dimensional snapshots. Results report differences, unverified fields and catalogue pagination. The default diameter tolerance is zero mm.")]
     public Task<string> FindShelfReplacements(string libraryId,string componentId,double diameterToleranceMm=0,int page=0) =>
-        Replies.WithToken(tokens,async token => Ids.Of(libraryId) is not {} shelf ? Ids.NotALibrary(libraryId) :
-            Ids.Of(componentId) is not {} id ? Ids.NotAComponent(componentId) :
-            (await api.ShelfReplacements(shelf,id,diameterToleranceMm,page,token)).ToJsonString());
+        Replies.WithToken(tokens, async token =>
+        {
+            if (Ids.Of(libraryId) is not { } shelf) return Ids.NotALibrary(libraryId);
+            if (Ids.Of(componentId) is not { } id) return Ids.NotAComponent(componentId);
+            if (!double.IsFinite(diameterToleranceMm) || diameterToleranceMm < 0)
+                return "ERROR: diameterToleranceMm must be finite and non-negative";
+            if (page < 0) return "ERROR: page must be 0 or greater";
+            return (await api.ShelfReplacements(shelf, id, diameterToleranceMm, page, token)).ToJsonString();
+        });
 
     [McpServerTool(Name="check_shelf_assembly_gap", ReadOnly=true),Description("Check the joint after a zero-based part index in a saved assembly, from machine to cutter. Returns recorded connection codes, suggested adapters and where they are on the named shelf.")]
     public Task<string> CheckShelfAssemblyGap(string libraryId,string assemblyId,int after) =>
-        Replies.WithToken(tokens,async token=> Ids.Of(libraryId) is not {} shelf ? Ids.NotALibrary(libraryId) :
-            Ids.Of(assemblyId) is not {} id ? "ERROR: unknown assembly id." : (await api.AssemblyGap(shelf,id,after,token)).ToJsonString());
+        Replies.WithToken(tokens, async token =>
+        {
+            if (Ids.Of(libraryId) is not { } shelf) return Ids.NotALibrary(libraryId);
+            if (Ids.Of(assemblyId) is not { } id) return "ERROR: unknown assembly id.";
+            if (after < 0) return "ERROR: after must be 0 or greater";
+            return (await api.AssemblyGap(shelf, id, after, token)).ToJsonString();
+        });
 
     [McpServerTool(Name = "export_assembly"), Description(
         "Saves one assembly as an ENCY .sc12tool file. Get the library id and assembly id from list_libraries and show_library.")]
@@ -202,7 +215,9 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             var after = await api.RemoveFromLibrary(lid, entries, token);
             // what was named but not there: a remove that found nothing said nothing, and read as done (final review)
             var absent = entries.Where(e => !before.Items.Any(i => Holds(i, e))).Select(Describe).ToList();
-            var reply = new StringBuilder($"Removed {before.Items.Count - after.Items.Count}.");
+            // Unrelated additions and removals can happen at the same time on a shared shelf.
+            int Matches(Library shelf) => shelf.Items.Count(item => entries.Any(e => Holds(item, e)));
+            var reply = new StringBuilder($"Removed {Math.Max(0, Matches(before) - Matches(after))}.");
             if (absent.Count > 0) reply.Append(" Not in the library: " + string.Join(", ", absent) + ".");
             return reply.AppendLine().AppendLine(Contents(after)).Append(Replies.InEncy).ToString();
         });
@@ -301,7 +316,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             string? spindle = string.IsNullOrWhiteSpace(a.Spindle) ? null : a.Spindle.Trim().ToUpperInvariant();
             if (spindle is not (null or "MAIN" or "SUB"))
                 return ([], [], $"ERROR: a spindle is MAIN or SUB, not '{a.Spindle}'");
-            if (a.GaugeLengthMm is { } g && (g <= 0 || g > 1000))
+            if (a.GaugeLengthMm is { } g && (!double.IsFinite(g) || g <= 0 || g > 1000))
                 return ([], [], "ERROR: gaugeLengthMm is more than 0 and up to 1000 mm");
             var takes = ids.Count > 1
                 ? await api.GetAcceptsAmong(ids, token)
@@ -381,8 +396,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         return null;
     }
 
-    /** Whether a stored item is the one named: a component by its id; a custom tool as the server matches it - by its
-     * numbers, and by name and shank only where they are given; an assembly by its id. */
+    /** Match a custom tool by family, diameter, length and any optional fields supplied for removal. */
     private static bool Holds(LibraryItem item, LibraryEntry named)
     {
         if (named.Assembly?.Id is { } aid) return item.Assembly?.Id == aid;
@@ -390,7 +404,10 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         if (named.Custom is not { } n || item.Custom is not { } s) return false;
         return n.Family == s.Family && n.DiameterMm == s.DiameterMm && n.LengthMm == s.LengthMm
                && (n.Name == null || n.Name == s.Name)
-               && (n.ShankDiameterMm == null || n.ShankDiameterMm == s.ShankDiameterMm);
+               && (n.ShankDiameterMm == null || n.ShankDiameterMm == s.ShankDiameterMm)
+               && (n.CornerRadiusMm == null || n.CornerRadiusMm == s.CornerRadiusMm)
+               && (n.AngleDeg == null || n.AngleDeg == s.AngleDeg)
+               && (n.PitchMm == null || n.PitchMm == s.PitchMm);
     }
 
     private static string Describe(LibraryEntry entry) =>

@@ -77,6 +77,11 @@ internal static partial class EncyIpc
         catch (Exception e) when (ReadError(e)) { return null; }
     }
 
+    private static Type? OperationAssemblyType(Handle project, AssemblyLoadContext runtime) =>
+        project.Type.GetMethod("get_MachineTools") == null ? null :
+            runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.ToolAssemblies"))
+                .GetType("CAMIPC.ToolAssemblies.ICamIpcTechOperationWithToolAssembly");
+
     private static (string? NodeId,string? LegacyId) Assignment(Handle op,Handle xml,Type? assemblyType,bool strict=false)
     {
         string? Node() {
@@ -124,10 +129,7 @@ internal static partial class EncyIpc
         var tech = project.Object("GetTechnologist");
         var enumType = tech.Type.GetMethod("GetOperations")!.GetParameters()[0].ParameterType;
         var iter = tech.Object("GetOperations", Enum.ToObject(enumType, 0));
-        Type? assemblyType = null;
-        if (project.Type.GetMethod("get_MachineTools") != null)
-            assemblyType = runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.ToolAssemblies"))
-                .GetType("CAMIPC.ToolAssemblies.ICamIpcTechOperationWithToolAssembly");
+        var assemblyType = OperationAssemblyType(project, runtime);
 
         var operations = new List<OperationSnapshot>();
         // a node with operations under it is a container and has no tool of its own, a part copy as much as a group
@@ -158,9 +160,7 @@ internal static partial class EncyIpc
                 t.Node && !NeedsDrillAngle(t.DiameterMm) ? "notRead" : "unavailable", t.Identity, t.MagazineCaption);
         var rows = new List<ProjectAuditRow>();
         foreach (var s in operations) {
-            // Node IDs and legacy tool IDs occupy different namespaces; never match by T position.
-            var tool = s.NodeId != null ? inventory.FirstOrDefault(t => t.Node && t.ID == s.NodeId)
-                : inventory.FirstOrDefault(t => !t.Node && t.ID == s.LegacyId);
+            var tool = AssignedTool(inventory, s.NodeId, s.LegacyId);
             var cutter = tool == null ? null : Describe(tool);
             GeometryReview review;
             if (s.Error != null) review = new("unavailable", ["operationGeometry"], [new("geometryReadFailed")]);

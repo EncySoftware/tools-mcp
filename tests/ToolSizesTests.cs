@@ -5,6 +5,33 @@ using Xunit;
 public class ToolSizesTests
 {
     [Theory]
+    [InlineData("1/0in")]
+    [InlineData("0/0in")]
+    [InlineData("2-1/0in")]
+    [InlineData("0mm")]
+    [InlineData("0.0in")]
+    [InlineData("#٧")]
+    public void InvalidSizesHaveNoDiameter(string text) => Assert.Null(ToolSizes.MillimetresOf(text));
+
+    [Theory]
+    [InlineData("1/4-0 UNC")]
+    [InlineData("1/0-20 UNC")]
+    [InlineData("0/4-20")]
+    [InlineData("M0")]
+    [InlineData("M10x0")]
+    [InlineData("M10 x 0,00")]
+    public void InvalidThreadsHaveNoDimensions(string text) => Assert.Null(ToolSizes.Thread(text));
+
+    [Fact]
+    public void InfiniteDimensionsAreRejected()
+    {
+        string huge = new('9', 400);
+        Assert.Null(ToolSizes.MillimetresOf(huge + "mm"));
+        Assert.Null(ToolSizes.MillimetresOf(huge + "in"));
+        Assert.Null(ToolSizes.MillimetresOf("1-1/" + huge + "in"));
+    }
+
+    [Theory]
     [InlineData("1/4in", 6.35)]
     [InlineData("1/4\"", 6.35)]
     [InlineData("1-1/4in", 31.75)]

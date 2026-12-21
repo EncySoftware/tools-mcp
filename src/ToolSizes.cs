@@ -12,6 +12,8 @@ public static partial class ToolSizes
 {
     private const double MmPerInch = 25.4;
 
+    private static bool Positive(double value) => double.IsFinite(value) && value > 0;
+
     /// <summary>Number drills #1 to #80, inches (ASME B94.11M).</summary>
     private static readonly double[] NumberDrills =
     [
@@ -43,10 +45,13 @@ public static partial class ToolSizes
             return k is >= 1 and <= 80 ? NumberDrills[k - 1] * MmPerInch : null;
         }
         if (s.Length == 1 && s[0] is >= 'A' and <= 'Z') return LetterDrills[s[0] - 'A'] * MmPerInch;
-        if (Inches().Match(s) is { Success: true } i) return InchesOf(i.Groups[1].Value) * MmPerInch;
-        if (Millimetres().Match(s) is { Success: true } m)
-            return double.Parse(m.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture);
-        return null;
+        double diameter;
+        if (Inches().Match(s) is { Success: true } i)
+            diameter = InchesOf(i.Groups[1].Value) * MmPerInch;
+        else if (Millimetres().Match(s) is { Success: true } m)
+            diameter = double.Parse(m.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture);
+        else return null;
+        return Positive(diameter) ? diameter : null;
     }
 
     /// <summary>A thread's major diameter and pitch, mm; the pitch null for an M thread named without one.</summary>
@@ -57,18 +62,20 @@ public static partial class ToolSizes
         {
             double d = double.Parse(m.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture);
             double? p = m.Groups[2].Success ? double.Parse(m.Groups[2].Value.Replace(',', '.'), CultureInfo.InvariantCulture) : null;
-            return (d, p);
+            return Positive(d) && (p == null || Positive(p.Value)) ? (d, p) : null;
         }
         if (Unified().Match(s) is { Success: true } u)
         {
             string size = u.Groups[1].Value.Replace(" ", "-");
             double tpi = double.Parse(u.Groups[2].Value, CultureInfo.InvariantCulture);
+            if (!Positive(tpi)) return null;
             // a bare number is a number size where its pitch is fine enough to be one - 6-32 is #6-32 - else inches
             if (size.All(char.IsDigit) && int.Parse(size, CultureInfo.InvariantCulture) <= 12 && tpi >= 24) size = "#" + size;
             double inches = size.StartsWith('#')
                 ? 0.060 + 0.013 * int.Parse(size[1..], CultureInfo.InvariantCulture)
                 : InchesOf(size);
-            return (inches * MmPerInch, MmPerInch / tpi);
+            double diameter = inches * MmPerInch, pitch = MmPerInch / tpi;
+            return Positive(diameter) && Positive(pitch) ? (diameter, pitch) : null;
         }
         return null;
     }
@@ -80,30 +87,31 @@ public static partial class ToolSizes
         if (whole.Success)
         {
             double w = whole.Groups[1].Success ? double.Parse(whole.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
-            return w + double.Parse(whole.Groups[2].Value, CultureInfo.InvariantCulture)
-                / double.Parse(whole.Groups[3].Value, CultureInfo.InvariantCulture);
+            double denominator = double.Parse(whole.Groups[3].Value, CultureInfo.InvariantCulture);
+            if (!Positive(denominator)) return double.NaN;
+            return w + double.Parse(whole.Groups[2].Value, CultureInfo.InvariantCulture) / denominator;
         }
         return double.Parse(text, CultureInfo.InvariantCulture);
     }
 
-    [GeneratedRegex(@"^(?:NO\.?|#)(\d{1,2})$")]
+    [GeneratedRegex(@"^(?:NO\.?|#)([0-9]{1,2})$")]
     private static partial Regex NumberDrill();
 
-    [GeneratedRegex(@"(?<=^\d+)\s+(?=\d+\s*/)")]
+    [GeneratedRegex(@"(?<=^[0-9]+)\s+(?=[0-9]+\s*/)")]
     private static partial Regex MixedFractionSpace();
 
-    [GeneratedRegex(@"^((?:\d+-)?\d+/\d+|\d*\.\d+|\d+)(?:IN|INCH|"")$")]
+    [GeneratedRegex(@"^((?:[0-9]+-)?[0-9]+/[0-9]+|[0-9]*\.[0-9]+|[0-9]+)(?:IN|INCH|"")$")]
     private static partial Regex Inches();
 
-    [GeneratedRegex(@"^(\d+(?:[.,]\d+)?)(?:MM)?$")]
+    [GeneratedRegex(@"^([0-9]+(?:[.,][0-9]+)?)(?:MM)?$")]
     private static partial Regex Millimetres();
 
-    [GeneratedRegex(@"^(?:(\d+)-)?(\d+)/(\d+)$")]
+    [GeneratedRegex(@"^(?:([0-9]+)-)?([0-9]+)/([0-9]+)$")]
     private static partial Regex WholeAndFraction();
 
-    [GeneratedRegex(@"^MF?\s?(\d{1,3}(?:[.,]\d+)?)(?:\s?[X×]\s?(\d{1,2}(?:[.,]\d+)?))?(?:[\s-].*)?$")]
+    [GeneratedRegex(@"^MF?\s?([0-9]{1,3}(?:[.,][0-9]+)?)(?:\s?[X×]\s?([0-9]{1,2}(?:[.,][0-9]+)?))?(?:[\s-].*)?$")]
     private static partial Regex Metric();
 
-    [GeneratedRegex(@"^(?:UN[A-Z]*\s?)?(#\d{1,2}|\d{1,2}[\s-]\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}|\d{1,2})\s?-\s?(\d{1,3})(?:\s?UN[A-Z]*)?(?:[\s-].*)?$")]
+    [GeneratedRegex(@"^(?:UN[A-Z]*\s?)?(#[0-9]{1,2}|[0-9]{1,2}[\s-][0-9]{1,2}/[0-9]{1,2}|[0-9]{1,2}/[0-9]{1,2}|[0-9]{1,2})\s?-\s?([0-9]{1,3})(?:\s?UN[A-Z]*)?(?:[\s-].*)?$")]
     private static partial Regex Unified();
 }

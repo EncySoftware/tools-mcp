@@ -74,6 +74,10 @@ public static class BrowserLogin
         + "<p>Signed in to ENCY tools.</p>"
         + "<p style=\"color:#666\">You can close this tab and go back to your agent.</p>";
 
+    private const string FailedPage =
+        "<!doctype html><meta charset=utf-8><title>ENCY tools</title>"
+        + "<p>Sign-in failed. Close this tab and try again from your agent.</p>";
+
     /// <summary>
     /// Runs the whole flow and returns the refresh token, or null with the reason written to
     /// <paramref name="write"/>. One method on purpose: every step shares the verifier, the
@@ -123,47 +127,60 @@ public static class BrowserLogin
             return null;
         }
 
-        var cb = Read(context.Request.Url);
-        await Respond(context, DonePage);
+        return await CompleteCallback(Read(context.Request.Url), state, Exchange, write,
+            html => Respond(context, html));
 
-        if (cb.Error != null)
+        async Task<string?> Exchange(string code)
         {
-            write("The sign-in page said: " + cb.Error);
-            return null;
-        }
-        if (cb.Code == null)
-        {
-            write("The sign-in page came back without a code.");
-            return null;
-        }
-        if (cb.State != state)
-        {
-            write("The reply did not match this request — sign in again.");
-            return null;
-        }
-
-        var resp = await http.PostAsync(tokenEndpoint, new FormUrlEncodedContent(
-            new Dictionary<string, string>
+            using var form = new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["grant_type"] = "authorization_code",
                 ["client_id"] = clientId,
-                ["code"] = cb.Code,
+                ["code"] = code,
                 ["redirect_uri"] = redirectUri,
                 ["code_verifier"] = verifier,
-            }));
-        string json = await resp.Content.ReadAsStringAsync();
-        if (!resp.IsSuccessStatusCode)
-        {
-            write("Could not exchange the code for a token: " + Trim(json));
-            return null;
-        }
-        using var doc = JsonDocument.Parse(json);
-        string? refresh = doc.RootElement.TryGetProperty("refresh_token", out var rt) ? rt.GetString() : null;
-        if (string.IsNullOrEmpty(refresh))
-        {
+            });
+            using var resp = await http.PostAsync(tokenEndpoint, form);
+            if (!resp.IsSuccessStatusCode)
+            {
+                write($"Could not exchange the code for a token (HTTP {(int)resp.StatusCode}).");
+                return null;
+            }
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("refresh_token", out var rt)
+                && rt.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(rt.GetString()))
+                return rt.GetString();
             write("The server returned no refresh token — cannot stay signed in.");
             return null;
         }
+    }
+
+    // Validate state even on a refusal. Neither the browser nor the log needs the
+    // provider's raw error, callback parameters or token response.
+    internal static async Task<string?> CompleteCallback(Callback cb, string state, Func<string, Task<string?>> exchange,
+        Action<string> write, Func<string, Task> respond)
+    {
+        string? refresh = null;
+        try
+        {
+            if (cb.State != state)
+                write("The reply did not match this request — sign in again.");
+            else if (cb.Error != null)
+                write("The sign-in request was declined.");
+            else if (string.IsNullOrWhiteSpace(cb.Code))
+                write("The sign-in page came back without a code.");
+            else
+                refresh = await exchange(cb.Code);
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            write("Could not complete the exchange with the sign-in server. Try signing in again.");
+        }
+
+        try { await respond(refresh == null ? FailedPage : DonePage); }
+        catch (Exception e) when (e is IOException or HttpListenerException or ObjectDisposedException)
+        { /* Closing the tab should not discard an already issued token. */ }
         return refresh;
     }
 
@@ -200,5 +217,4 @@ public static class BrowserLogin
         context.Response.Close();
     }
 
-    private static string Trim(string s) => s.Length > 300 ? s[..300] : s;
 }

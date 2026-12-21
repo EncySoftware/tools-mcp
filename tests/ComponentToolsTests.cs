@@ -188,6 +188,17 @@ public class ComponentToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task DrawingAndPhotoUseTheImageSignatureInsteadOfTheServerName()
+    {
+        string id = G("holder");
+        _api.Components[id] = new ComponentDetail(Holder(id, "C6"), null);
+        _api.ComponentFiles[(id, ComponentFileKind.Drawing)] = new DownloadedFile("drawing.jpg", [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
+        _api.ComponentFiles[(id, ComponentFileKind.Picture)] = new DownloadedFile("photo.png", [0xff, 0xd8, 0xff]);
+        Assert.EndsWith("C6 - drawing.png", await Tools().SaveComponentFile(id, "drawing", _folder));
+        Assert.EndsWith("C6 - photo.jpg", await Tools().SaveComponentFile(id, "picture", _folder));
+    }
+
+    [Fact]
     public async Task SaveComponentFileNamesTheFileAfterTheComponent()
     {
         _api.Components[G("c1")] = new ComponentDetail(Holder(G("c1"), "C6-DCLNL/R 00090-12"), null);

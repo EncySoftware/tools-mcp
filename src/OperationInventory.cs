@@ -59,9 +59,18 @@ internal static partial class EncyIpc
         } catch(Exception){return null;}
     }
 
-    private sealed record Installed(string ID,string Identity,string Caption,string Type,double DiameterMm,double ReachMm,
+    internal sealed record Installed(string ID,string Identity,string Caption,string Type,double DiameterMm,double ReachMm,
         double? Angle,string Magazine,int Position,bool Node, IReadOnlyList<string>? Adapters = null, bool ReachVerified = true,
         string? MagazineCaption = null);
+
+    // Magazine node IDs and legacy project tool IDs can overlap. A T position identifies neither.
+    internal static Installed? AssignedTool(IEnumerable<Installed> inventory, string? nodeId, string? legacyId)
+    {
+        string? id = nodeId ?? legacyId;
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        return inventory.FirstOrDefault(tool => tool.Node == (nodeId != null) && tool.ID == id);
+    }
+
     private static List<Installed> Inventory(Handle project,double scale, Func<double, bool> needsAngle, bool includeIncomplete = false) {
         var result=new List<Installed>();
         Handle? machine=null;
@@ -115,14 +124,32 @@ internal static partial class EncyIpc
         for(int i=0;i<tools.Count("get_Count");i++){
             var tool=tools.Object("get_ToolInfo",i);var props=tool.Object("get_ToolProperties");
             double Read(string k)=>props.Count("get_PropExists","Properties."+k)==0?0:Convert.ToDouble(props.Call("GetFloat",["Properties."+k]).Value);
-            var limits=new[]{Read("WorkingLength"),Read("ShoulderLength")}.Where(n=>n>0&&double.IsFinite(n)).ToArray();
-            double length = Read("Length");
-            double reach = limits.Length > 0 && double.IsFinite(length) && length > 0 ? Math.Min(length, limits.Min())*scale : 0;
+            string toolType = tool.Text("get_ToolType");
+            var (reach, verified) = LegacyReach(toolType, Read("Length"), Read("WorkingLength"), Read("ShoulderLength"), scale);
             if (!includeIncomplete && reach <= 0) continue;
-            result.Add(new Installed(tool.Text("get_ToolID"),tool.Text("get_ToolGUID"),tool.Text("get_ToolCaption"),tool.Text("get_ToolType"),
-                Read("Diameter")*scale,reach,Read("Angle"),includeIncomplete ? tool.Count("get_MagazineNumber").ToString(CultureInfo.InvariantCulture) : tool.Text("get_ConnectorID"),tool.Count("get_ToolNumber"),false));
+            result.Add(new Installed(tool.Text("get_ToolID"),tool.Text("get_ToolGUID"),tool.Text("get_ToolCaption"),toolType,
+                Read("Diameter")*scale,reach,Read("Angle"),includeIncomplete ? tool.Count("get_MagazineNumber").ToString(CultureInfo.InvariantCulture) : tool.Text("get_ConnectorID"),tool.Count("get_ToolNumber"),false,ReachVerified: verified));
         }
         return result;
+    }
+
+    internal static (double ReachMm, bool Verified) LegacyReach(string type, double length, double working, double shoulder, double scale)
+    {
+        var limits = new[] { working, shoulder }.Where(n => n > 0 && double.IsFinite(n)).ToArray();
+        double reach = limits.Length > 0 && double.IsFinite(length) && length > 0 ? Math.Min(length, limits.Min()) * scale : 0;
+        bool hasShoulder = shoulder > 0 && double.IsFinite(shoulder);
+        bool template = !hasShoulder && InstalledDrillPoint.IsStandardDrill(type) && InstalledDrillPoint.TemplateReach(working, length);
+        return (reach, !template);
+    }
+
+    internal static bool FitsInstalledTool(Installed tool, bool mill, double width, double? radius, double required)
+    {
+        const double tolerance = ProjectToolAudit.ToleranceMm;
+        if (!(tool.DiameterMm > 0 && tool.ReachMm > 0) || !double.IsFinite(tool.ReachMm) ||
+            !tool.ReachVerified || tool.ReachMm + tolerance < required) return false;
+        if (mill) return tool.Type.Split('.').Last().Equals("EndMill", StringComparison.OrdinalIgnoreCase) &&
+            tool.DiameterMm <= width + tolerance && (radius == null || tool.DiameterMm <= 2 * radius + tolerance);
+        return InstalledDrillPoint.IsStandardDrill(tool.Type) && Math.Abs(tool.DiameterMm - width) <= tolerance;
     }
 
     private static int MachineCommand(string[] args,Handle project,AssemblyLoadContext runtime,string path){
@@ -153,35 +180,27 @@ internal static partial class EncyIpc
             ||(radius is double r && (!double.IsFinite(r)||r<0)))throw new ArgumentException("Invalid search dimensions.");
         double Required(Installed t) => mill || mode == "tip" ? depth :
             InstalledDrillPoint.RequiredDepth(t.DiameterMm, depth, extra, t.Angle) ?? double.PositiveInfinity;
-        var inventory = Inventory(project, scale, d => mode is ("through" or "cylinder") && Math.Abs(d-width) <= 1e-7);
-        var results=inventory.Where(t=>{
-            var shape=t.Type.Split('.').Last();
-            if(!(t.DiameterMm>0 && t.ReachMm>0))return false;
-            if(mill)return shape.Equals("EndMill",StringComparison.OrdinalIgnoreCase) && t.DiameterMm<=width && (radius==null||t.DiameterMm<=2*radius)&&t.ReachMm>=depth;
-            if(!InstalledDrillPoint.IsStandardDrill(t.Type)||Math.Abs(t.DiameterMm-width)>1e-7||!t.ReachVerified)return false;
-            return t.ReachMm >= Required(t);
-        }).ToList();
+        const double tolerance = ProjectToolAudit.ToleranceMm;
+        var inventory = Inventory(project, scale, d => mode is ("through" or "cylinder") && Math.Abs(d-width) <= tolerance);
+        var results = inventory.Where(t => FitsInstalledTool(t, mill, width, radius, Required(t))).ToList();
         if(args[0]=="machine-fit"){
             var installed = results.Select(t => new {
                 t.ID, t.Identity, t.Caption, t.Type, t.DiameterMm, t.ReachMm, t.Angle, t.Magazine, t.Position, t.Node,
                 requiredMm = Required(t), source = t.Node ? "machineMagazine" : "projectToolList"
             });
-            // In a legacy project the assigned tool ID belongs to the project list, not to the magazine-node namespace.
-            var active = xml.Object("GetArray", "ToolSection.Tools");
-            var assignedId = active.Count("get_TopItem") < 0 ? null :
-                active.Object("get_Itm", 0).Text("GetCalculatedString", "ToolID");
-            var current = inventory.FirstOrDefault(t => !t.Node && t.ID == assignedId);
+            var (nodeId, legacyId) = Assignment(op, xml, OperationAssemblyType(project, runtime));
+            var current = AssignedTool(inventory, nodeId, legacyId);
             var assignedTool = current == null ? null : new {
                 current.ID, current.Caption, current.Position, current.DiameterMm, current.ReachMm,
                 matchesGeometry = results.Contains(current)
             };
             var unverified = inventory.Where(t => mode is ("through" or "cylinder") &&
-                InstalledDrillPoint.IsStandardDrill(t.Type) && Math.Abs(t.DiameterMm-width) <= 1e-7 && t.ReachMm >= depth + extra &&
+                InstalledDrillPoint.IsStandardDrill(t.Type) && Math.Abs(t.DiameterMm-width) <= tolerance && t.ReachMm + tolerance >= depth + extra &&
                 t.ReachVerified && !InstalledDrillPoint.ValidAngle(t.Angle)).Select(t => new {
                     t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
                     reasonCode = "missingPointAngle", reason = "The installed drill's point angle is unknown."
                 }).Concat(inventory.Where(t => !mill && !t.ReachVerified && InstalledDrillPoint.IsStandardDrill(t.Type) &&
-                    Math.Abs(t.DiameterMm-width) <= 1e-7).Select(t => new {
+                    Math.Abs(t.DiameterMm-width) <= tolerance).Select(t => new {
                     t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
                     reasonCode = "templateWorkingLength",
                     reason = "The installed drill's working length is ENCY's template value (half the overall length), not its usable length."

@@ -13,15 +13,27 @@ public sealed record ProjectSetupAnswer(string MachineOrSetup, string? Material=
 
 internal static class ProjectToolPlan
 {
+    internal static bool HasNonFiniteDimensions(params double?[] dimensions) =>
+        dimensions.Any(d => d.HasValue && !double.IsFinite(d.Value));
+
     internal static List<PlanRow> Rows(AuditReport audit, IReadOnlyDictionary<string, ProjectPlanGeometry> overrides,
         IReadOnlyDictionary<string,ProjectSetupAnswer>? common=null)
     {
+        const double tolerance = ProjectToolAudit.ToleranceMm;
         var rows = new List<PlanRow>();
         foreach (var op in audit.Operations)
         {
             overrides.TryGetValue(op.OperationId, out var input);
             var holes = op.Review.HoleGroups;
             var b = op.MillingGeometry ?? new OperationBrief(Material: op.Material);
+            string scope = op.Machine ?? op.Setup ?? op.OperationId;
+            // Do not copy NaN or infinity into a plan, even when reporting an invalid override.
+            if (input != null && HasNonFiniteDimensions(input.WidthMm, input.DepthMm, input.InnerRadiusMm,
+                input.BreakthroughMm, input.BottomRadiusMm, input.PassDepthMm))
+            {
+                rows.Add(new PlanRow(new(op.OperationId, b, scope)) { Error = "Invalid geometry override." });
+                continue;
+            }
             var issues = new List<string>();
             string? failure = op.Error;
             if (holes != null)
@@ -35,8 +47,8 @@ internal static class ProjectToolPlan
                 string? knownBottom = modes.Length == 1 && holes.All(h => h.Bottom != null) ? modes[0] : null;
                 double? knownDepth = holes.Length > 0 && holes.All(h => h.DepthMm != null) ? holes.Max(h => h.DepthMm) : null;
                 string? mode = input?.Mode ?? knownBottom;
-                if (input?.WidthMm is double wd && diameters.OfType<double>().Any(d => Math.Abs(d - wd) > 1e-7) ||
-                    input?.DepthMm is double dp && holes.Any(h => h.DepthMm > dp + 1e-7) ||
+                if (input?.WidthMm is double wd && diameters.OfType<double>().Any(d => Math.Abs(d - wd) > tolerance) ||
+                    input?.DepthMm is double dp && holes.Any(h => h.DepthMm > dp + tolerance) ||
                     input?.Mode != null && modes.Any(m => m == "blind" ? mode == "through" : m != mode))
                     failure = "Supplied geometry conflicts with known hole dimensions or depth reference.";
                 b = b with
@@ -52,9 +64,10 @@ internal static class ProjectToolPlan
             }
             else if (op.MillingGeometry != null)
             {
-                if (input?.WidthMm > b.Width || input?.DepthMm < b.Depth || input?.InnerRadiusMm > b.InnerRadius ||
+                if (input?.WidthMm > b.Width + tolerance || input?.DepthMm + tolerance < b.Depth ||
+                    input?.InnerRadiusMm > b.InnerRadius + tolerance ||
                     input?.NoInsideCorner == true && b.InnerRadius != null ||
-                    input?.BottomRadiusMm is double suppliedFloor && b.BottomRadius is double knownFloor && Math.Abs(suppliedFloor-knownFloor)>1e-7 ||
+                    input?.BottomRadiusMm is double suppliedFloor && b.BottomRadius is double knownFloor && Math.Abs(suppliedFloor-knownFloor)>tolerance ||
                     input?.Mode != null && b.Operation is "shoulder" or "slot" or "pocket" && input.Mode != b.Operation)
                     failure = "Supplied geometry conflicts with the recognized milling feature.";
                 b = b with
@@ -79,16 +92,15 @@ internal static class ProjectToolPlan
             }
             else failure ??= "Automatic project extraction is unavailable for this cycle. Use an explicit geometry request.";
             if (b.Depth == null) issues.Add("depth");
-            if (input != null && (input.BreakthroughMm is double breakthrough && (!double.IsFinite(breakthrough) || breakthrough < 0) ||
+            if (input != null && (input.BreakthroughMm is < 0 ||
                 input.BreakthroughMm is >0 && b.Bottom != "through" ||
                 input.WidthMm is <= 0 || input.DepthMm is <= 0 || input.InnerRadiusMm is < 0 ||
                 input.InnerRadiusMm != null && input.NoInsideCorner == true ||
                 holes != null && (input.InnerRadiusMm != null || input.NoInsideCorner == true) ||
-                input.BottomRadiusMm is double fr && (!double.IsFinite(fr) || fr<0 || b.Operation!="pocket") ||
-                input.PassDepthMm is double ap && (!double.IsFinite(ap) || ap<=0 || ap>b.Depth || b.Operation!="pocket") ||
+                input.BottomRadiusMm is double fr && (fr<0 || b.Operation!="pocket") ||
+                input.PassDepthMm is double ap && (ap<=0 || ap>b.Depth + tolerance || b.Operation!="pocket") ||
                 input.Mode != null && !(holes != null ? input.Mode is "through" or "tip" or "cylinder" : input.Mode is "slot" or "shoulder" or "pocket")))
                 failure = "Invalid geometry override.";
-            string scope=op.Machine ?? op.Setup ?? op.OperationId;
             if(common!=null && common.TryGetValue(scope,out var shared))
                 b=b with { Material=string.IsNullOrWhiteSpace(b.Material)?shared.Material:b.Material,
                     Spindle=string.IsNullOrWhiteSpace(b.Spindle)?shared.Spindle:b.Spindle };
@@ -112,7 +124,7 @@ internal static class ProjectToolPlan
                 var fit = holes == null ? ProjectToolAudit.Mill(b, tool) :
                     ProjectToolAudit.Drill([new HoleReading(b.Diameter, b.Depth, b.Bottom)], tool);
                 double? needed = fit.RequiredReachMm + (b.Breakthrough ?? 0);
-                if (fit.Status != "fitsGeometry" || needed == null || tool.ReachMm < needed) continue;
+                if (fit.Status != "fitsGeometry" || needed == null || tool.ReachMm + tolerance < needed) continue;
                 var key = new PlanCandidate(tool.Source, tool.Id, tool.Identity, null, null, null, tool.Magazine, tool.Position);
                 row.Hits.Add(new(key, tool.Name, tool.ReachMm, needed, "Verified job diameter/clearance and working reach.",
                     op.AssignedTool?.Id == tool.Id && op.AssignedTool.Source == tool.Source));

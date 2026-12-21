@@ -25,6 +25,9 @@ internal sealed record AuditQuestion(string Field, string[] OperationIds);
 
 internal static class ProjectToolAudit
 {
+    // Equal inch and metric dimensions can differ after conversion to millimetres.
+    internal const double ToleranceMm = 1e-7;
+
     internal static GeometryReview Drill(IReadOnlyList<HoleReading> holes, AuditCutter? cutter)
     {
         var missing = new HashSet<string>();
@@ -44,7 +47,7 @@ internal static class ProjectToolAudit
             if (h.Bottom is not ("tip" or "through" or "cylinder")) missing.Add("bottom");
             if (!correctType) continue;
             if (cutter!.DiameterMm == null) missing.Add("toolDiameter");
-            else if (h.DiameterMm is double d && Math.Abs(cutter.DiameterMm.Value - d) > 1e-7)
+            else if (h.DiameterMm is double d && Math.Abs(cutter.DiameterMm.Value - d) > ToleranceMm)
                 reasons.Add(new("diameterMismatch", cutter.DiameterMm, d));
             if (cutter.ReachMm == null) missing.Add("workingReach");
             if (h.DepthMm is not double depth) { fullReachKnown = false; continue; }
@@ -54,12 +57,12 @@ internal static class ProjectToolAudit
                 if (!InstalledDrillPoint.ValidAngle(cutter.PointAngleDegrees)) {
                     missing.Add("pointAngle"); fullReachKnown = false;
                 } else if (cutter.DiameterMm is double diameter && h.DiameterMm is double needed &&
-                           Math.Abs(diameter-needed) <= 1e-7)
+                           Math.Abs(diameter-needed) <= ToleranceMm)
                     required = InstalledDrillPoint.RequiredDepth(diameter, depth, 0, cutter.PointAngleDegrees)!.Value;
                 else fullReachKnown = false;
             } else if (h.Bottom != "tip") fullReachKnown = false;
             maxRequired = Math.Max(maxRequired ?? required, required);
-            if (cutter.ReachMm < required) reasons.Add(new("insufficientReach", cutter.ReachMm, required));
+            if (cutter.ReachMm + ToleranceMm < required) reasons.Add(new("insufficientReach", cutter.ReachMm, required));
         }
         return Result(missing, reasons, groups) with {RequiredReachMm = fullReachKnown ? maxRequired : null};
     }
@@ -84,11 +87,11 @@ internal static class ProjectToolAudit
         } else {
             if (cutter.DiameterMm == null) missing.Add("toolDiameter");
             else {
-                if (cutter.DiameterMm > b.Width) reasons.Add(new("exceedsWidth", cutter.DiameterMm, b.Width));
-                if (cutter.DiameterMm > 2*b.InnerRadius) reasons.Add(new("exceedsCornerDiameter", cutter.DiameterMm, 2*b.InnerRadius));
+                if (cutter.DiameterMm > b.Width + ToleranceMm) reasons.Add(new("exceedsWidth", cutter.DiameterMm, b.Width));
+                if (cutter.DiameterMm > 2*b.InnerRadius + ToleranceMm) reasons.Add(new("exceedsCornerDiameter", cutter.DiameterMm, 2*b.InnerRadius));
             }
             if (cutter.ReachMm == null) missing.Add("workingReach");
-            else if (cutter.ReachMm < b.Depth) reasons.Add(new("insufficientReach", cutter.ReachMm, b.Depth));
+            else if (cutter.ReachMm + ToleranceMm < b.Depth) reasons.Add(new("insufficientReach", cutter.ReachMm, b.Depth));
         }
         return Result(missing, reasons) with {RequiredReachMm = b.Depth};
     }

@@ -59,10 +59,16 @@ public static class ServeCommand
         // No key here: without a list of clients no token is taken, and nobody at all could get in.
         if (tokens == null)
             return (null, "set TOOLS_MCP_CLIENTS (Hermes's Keycloak client) or TOOLS_MCP_AUDIENCE: without them no token can be accepted");
-        var data = env("TOOLS_MCP_DATA") is { Length: > 0 } d ? d : "/data";
+        string data;
+        try { data = env("TOOLS_MCP_DATA") is { Length: > 0 } d ? Path.GetFullPath(d) : "/data"; }
+        catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException)
+        {
+            return (null, $"Invalid TOOLS_MCP_DATA: {e.Message}");
+        }
         var publicUrl = (env("TOOLS_MCP_PUBLIC_URL") is { Length: > 0 } p ? p.Trim() : Brand.Site).TrimEnd('/');
-        if (!Uri.TryCreate(publicUrl, UriKind.Absolute, out var uri) || !TokenSettings.IsSecure(uri) || uri.AbsolutePath != "/")
-            return (null, $"TOOLS_MCP_PUBLIC_URL must be the site's https address, like {Brand.Site}, not \"{publicUrl}\".");
+        if (!Uri.TryCreate(publicUrl, UriKind.Absolute, out var uri) || !TokenSettings.IsSecure(uri)
+            || uri.AbsolutePath != "/" || uri.Query.Length != 0 || uri.Fragment.Length != 0)
+            return (null, $"TOOLS_MCP_PUBLIC_URL must be the site's https address without a path, query or fragment, like {Brand.Site}.");
         var (wide, wideError) = WideShare.Parse(env("TOOLS_MCP_WIDE_SHARE"), env("TOOLS_MCP_WIDE_SHARE_UNTIL"), env("TOOLS_MCP_WIDE_SHARE_GB"));
         if (wideError != null) return (null, wideError);
         return (new ServeSettings(data, tokens, publicUrl, wide), null);
@@ -190,9 +196,9 @@ public static class ServeCommand
         // about an unknown or expired one is told.
         app.MapGet(Door.FilesPath + "{id}/{name}", (string id, DownloadStore store, HttpContext ctx) =>
         {
-            if (store.Find(id) is not { } file) return Results.NotFound();
+            if (store.Open(id) is not { } file) return Results.NotFound();
             ctx.Response.Headers.CacheControl = "no-store";
-            return Results.File(file.Path, "application/octet-stream", file.Name, enableRangeProcessing: true);
+            return Results.File(file.Stream, "application/octet-stream", file.Name, enableRangeProcessing: true);
         });
         app.MapMcp("/mcp");
 

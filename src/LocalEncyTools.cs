@@ -54,8 +54,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                     return "ERROR: confirm the unverified pass conditions before applying this row.";
                 System.Text.Json.Nodes.JsonNode? pair;
                 if(personalCorrectionId==null)pair=row["fixedPairs"]?.AsArray().FirstOrDefault(p=>(string?)p?["boundary"]==boundary);
-                else pair=review["personalCorrections"]?.AsArray().FirstOrDefault(p=>(string?)p?["id"]==personalCorrectionId &&
-                    (string?)p?["conditionKey"]==conditionKey && (bool?)p?["withinSuppliedLimits"]==true);
+                else pair = ReviewedCorrection(review["personalCorrections"]?.AsArray(), personalCorrectionId, conditionKey);
                 if(pair==null)return "ERROR: no verified fixed pair for this boundary, correction and supplied limits.";
                 settings=[new("rpm",(double)pair["rpm"]!),new("mm/min",(double)pair["feedMmMin"]!)];
             } else {
@@ -70,6 +69,13 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             return await Run(previewOnly?"cutting-preview":"cutting", processId, [projectPath, operationId, operationUnits,
                 .. settings.SelectMany(s => new[] { s.Unit, s.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture) })]);
         });
+
+    internal static JsonNode? ReviewedCorrection(JsonArray? corrections, string personalCorrectionId, string conditionKey)
+    {
+        if (Ids.Of(personalCorrectionId) is not { } id) return null;
+        return corrections?.FirstOrDefault(p => Ids.Of((string?)p?["id"]) == id &&
+            (string?)p?["conditionKey"] == conditionKey && (bool?)p?["withinSuppliedLimits"] == true);
+    }
 
     [McpServerTool(Name = "install_shelf_in_project"), Description(
         "Imports a saved catalogue shelf into an open ENCY project in one call. Use a libraryId from list_libraries and the PID and exact project path from list_project_tools. Creates a component library, installs compatible tools, reports actual holders and positions. Does not save the project.")]
@@ -157,12 +163,14 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         string material = "", string? spindle = null, int page = 0, int size = 20, bool? noInsideCorner = null,
         double? bottomRadiusMm = null,double? passDepthMm = null,bool useRemembered=true)
     {
+        if (ProjectToolPlan.HasNonFiniteDimensions(widthMm, depthMm, breakthroughMm, innerRadiusMm, bottomRadiusMm, passDepthMm))
+            return "ERROR: search dimensions must be finite.";
         var raw = await Run("operation-context", processId, [operationUnits]);
         if (raw.StartsWith("ERROR", StringComparison.Ordinal)) return raw;
         var context = JsonNode.Parse(raw)!.AsObject();
         var brief = OperationBrief.FromContext(context, mode, widthMm, depthMm, breakthroughMm ?? 0, innerRadiusMm,
             noInsideCorner, material, spindle, page, size);
-        if(bottomRadiusMm.HasValue && brief.BottomRadius.HasValue && Math.Abs(bottomRadiusMm.Value-brief.BottomRadius.Value)>1e-7)
+        if(bottomRadiusMm.HasValue && brief.BottomRadius.HasValue && Math.Abs(bottomRadiusMm.Value-brief.BottomRadius.Value)>ProjectToolAudit.ToleranceMm)
             return "ERROR: supplied floor radius conflicts with the recognized pocket.";
         if(bottomRadiusMm.HasValue) brief=brief with{BottomRadius=bottomRadiusMm,BottomRadiusSource="user"};
         if(passDepthMm.HasValue) brief=brief with{PassDepth=passDepthMm};
@@ -216,6 +224,8 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
     [McpServerTool(Name="assign_installed_operation_tool"),Description("Assign an already installed project or magazine tool, without import. Confirm the target with the user. Repeat the exact search dimensions, ID and Identity from find_tools_for_selected_operation. Does not save the project.")]
     public Task<string> AssignInstalledOperationTool(int processId,string projectPath,string operationId,string toolId,string identity,
         string operationUnits,string mode,double widthMm,double depthMm,double breakthroughMm=0,double? innerRadiusMm=null) =>
+        ProjectToolPlan.HasNonFiniteDimensions(widthMm, depthMm, breakthroughMm, innerRadiusMm) ?
+            Task.FromResult("ERROR: assignment dimensions must be finite.") :
         WritesOff() is { } off ? Task.FromResult(off) :
         Run("machine-assign",processId,[.. GeometryArgs(operationUnits,mode,widthMm,depthMm,breakthroughMm,innerRadiusMm),projectPath,operationId,toolId,identity]);
 
@@ -231,15 +241,21 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         string? libraryId = null, string? assemblyId = null) =>
         AssignCutter(false,processId,projectPath,operationId,componentId,libraryId,assemblyId);
 
+    internal static bool TryWarehouseIds(string? libraryId, string? assemblyId, out string? library, out string? assembly)
+    {
+        library = Ids.Of(libraryId);
+        assembly = Ids.Of(assemblyId);
+        return (libraryId == null && assemblyId == null) || (library != null && assembly != null);
+    }
+
     private Task<string> AssignCutter(bool mill,int processId,string projectPath,string operationId,string componentId,string? libraryId,string? assemblyId) =>
         WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(componentId) is not { } cid) return Ids.NotAComponent(componentId);
             if (string.IsNullOrWhiteSpace(projectPath) || !Guid.TryParse(operationId, out _)
-                || (libraryId == null) != (assemblyId == null)
-                || (libraryId != null && (!Guid.TryParse(libraryId,out _) || !Guid.TryParse(assemblyId,out _))))
+                || !TryWarehouseIds(libraryId, assemblyId, out var library, out var assembly))
                 return "ERROR: specify the selected project and operation, and both warehouse IDs or neither.";
-            var file = mill ? await api.ExportMill(cid,libraryId,assemblyId,token) : await api.ExportDrill(cid, libraryId, assemblyId, token);
+            var file = mill ? await api.ExportMill(cid, library, assembly, token) : await api.ExportDrill(cid, library, assembly, token);
             var path = DrillFileCache.Store(file.Bytes);
             return await Run(mill ? "mill-assign" : "drill-assign", processId, [projectPath, operationId, path]);
         });

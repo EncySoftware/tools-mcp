@@ -54,6 +54,36 @@ public class SavedFilesTests : IDisposable
     }
 
     [Fact]
+    public void ReservedNamesAreEscapedBeforeTheirFirstExtension()
+    {
+        foreach (var name in new[] { "CON", "con.mKit", "PrN.sc12tool", "aux.data.zip", "NUL", "COM1.stp", "lpt9.png" })
+            Assert.Equal("_" + name, SavedFiles.Safe(name));
+        Assert.Equal("COM10.mKit", SavedFiles.Safe("COM10.mKit"));
+        Assert.Equal("AUXILIARY.stp", SavedFiles.Safe("AUXILIARY.stp"));
+    }
+
+    [Fact]
+    public void LongNamesLeaveRoomForTheExtensionAndCollisionSuffix()
+    {
+        var file = new DownloadedFile(new string('m', 300) + ".sc12tool", [1]);
+        var first = Path.GetFileName(SavedFiles.Save(file, _folder));
+        var second = Path.GetFileName(SavedFiles.Save(file, _folder));
+        Assert.Equal(180, first.Length);
+        Assert.Equal(180, second.Length);
+        Assert.EndsWith(".sc12tool", first);
+        Assert.EndsWith(" (2).sc12tool", second);
+    }
+
+    [Fact]
+    public void LongUnicodeNamesFitTheHostedTemporaryFileWithoutSplittingACharacter()
+    {
+        string name = string.Concat(Enumerable.Repeat("Фреза🛠", 90)) + ".mKit";
+        string safe = SavedFiles.Safe(name);
+        Assert.EndsWith(".mKit", safe);
+        Assert.True(new System.Text.UTF8Encoding(false, true).GetByteCount(safe + ".part") <= 255);
+    }
+
+    [Fact]
     public void DefaultFolderIsEncyToolsInDownloads()
     {
         Assert.EndsWith(Path.Combine("Downloads", "ENCY tools"), SavedFiles.DefaultFolder);

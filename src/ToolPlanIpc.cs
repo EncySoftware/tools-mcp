@@ -15,33 +15,38 @@ internal static partial class EncyIpc
         t.Caption,t.Type,t.Magazine,t.Position,PositiveMm(t.DiameterMm),t.ReachVerified ? PositiveMm(t.ReachMm) : null,
         InstalledDrillPoint.ValidAngle(t.Angle)?t.Angle:null,t.Adapters);
 
-    private static string? GeometryConflict(ProjectToolChange c, OperationSnapshot s, ToolBinding target)
+    private static string? GeometryConflict(ProjectToolChange c, OperationSnapshot s, ToolBinding target) =>
+        s.Error != null ? "Could not verify the operation geometry: " + s.Error : GeometryConflict(c, s.Mill, s.Holes, target);
+
+    internal static string? GeometryConflict(ProjectToolChange c, OperationBrief? milling, IReadOnlyList<HoleReading>? holes, ToolBinding target)
     {
-        if (s.Error != null) return "Could not verify the operation geometry: "+s.Error;
+        const double tolerance = ProjectToolAudit.ToleranceMm;
         bool mill = c.Mode is "slot" or "shoulder";
-        if (mill && s.Mill == null || !mill && s.Holes == null) return "The selected tool type does not suit this cycle.";
+        if (mill && milling == null || !mill && holes == null) return "The selected tool type does not suit this cycle.";
         if (mill) {
-            var b=s.Mill!;
-            if (b.Operation == "shoulder" && c.Mode != b.Operation || c.DepthMm < b.Depth || c.WidthMm > b.Width ||
-                b.InnerRadius is double radius && (c.NoInsideCorner || c.InnerRadiusMm > radius))
+            var b = milling!;
+            if (b.Operation == "shoulder" && c.Mode != b.Operation || c.DepthMm + tolerance < b.Depth ||
+                c.WidthMm > b.Width + tolerance ||
+                b.InnerRadius is double radius && (c.NoInsideCorner || c.InnerRadiusMm > radius + tolerance))
                 return "The requested milling clearance or depth conflicts with recognized project geometry.";
         } else {
-            foreach (var h in s.Holes!) {
-                if (h.DiameterMm is double d && Math.Abs(d-c.WidthMm)>1e-7 ||
-                    h.DepthMm > c.DepthMm || h.Bottom is ("through" or "tip" or "cylinder") && h.Bottom != c.Mode ||
+            foreach (var h in holes!) {
+                if (h.DiameterMm is double d && Math.Abs(d-c.WidthMm) > tolerance ||
+                    h.DepthMm > c.DepthMm + tolerance || h.Bottom is ("through" or "tip" or "cylinder") && h.Bottom != c.Mode ||
                     h.Bottom == "blind" && c.Mode == "through")
                     return "The requested drill geometry conflicts with one or more assigned holes.";
             }
         }
         if (target.DiameterMm is not double dia || target.ReachMm is not double reach) return "The tool geometry is unverified.";
-        if (mill && (!target.Type.Split('.').Last().Equals("EndMill",StringComparison.OrdinalIgnoreCase) || dia>c.WidthMm || dia>2*c.InnerRadiusMm))
+        if (mill && (!target.Type.Split('.').Last().Equals("EndMill",StringComparison.OrdinalIgnoreCase) ||
+            dia > c.WidthMm + tolerance || dia > 2*c.InnerRadiusMm + tolerance))
             return "The installed end mill does not meet the milling geometry.";
-        if (!mill && (!InstalledDrillPoint.IsStandardDrill(target.Type) || Math.Abs(dia-c.WidthMm)>1e-7))
+        if (!mill && (!InstalledDrillPoint.IsStandardDrill(target.Type) || Math.Abs(dia-c.WidthMm) > tolerance))
             return "The installed drill has the wrong type or diameter.";
         double? required = mill || c.Mode == "tip" ? c.DepthMm :
             InstalledDrillPoint.RequiredDepth(dia,c.DepthMm,c.BreakthroughMm,target.PointAngle);
         if (required == null) return "Missing installed drill point angle.";
-        return reach < required ? "Insufficient working reach." : null;
+        return reach + tolerance < required ? "Insufficient working reach." : null;
     }
 
     private sealed record NativePlanReport(string Status,int ProcessId,string ProjectPath,string? PreviewId,
@@ -93,7 +98,7 @@ internal static partial class EncyIpc
             var assemblyType = project.Type.GetMethod("get_MachineTools") == null ? null :
                 runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.ToolAssemblies")).GetType("CAMIPC.ToolAssemblies.ICamIpcTechOperationWithToolAssembly");
             double scale=request.OperationUnits=="metric"?1:25.4;
-            bool NeedsAngle(double d) => request.Changes.Any(c=>c.Mode is ("through" or "cylinder") && Math.Abs(d-c.WidthMm)<=1e-7);
+            bool NeedsAngle(double d) => request.Changes.Any(c=>c.Mode is ("through" or "cylinder") && Math.Abs(d-c.WidthMm)<=ProjectToolAudit.ToleranceMm);
             var inventory=Inventory(project,scale,NeedsAngle,includeIncomplete:true);
             Handle Operation(string id) {
                 var op=tech.Object("GetOperationById",id);

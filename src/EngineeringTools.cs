@@ -351,8 +351,7 @@ public partial class EngineeringTools
         }
 
         double pilotD = Math.Round(diameterMm - pitch, 2);
-        if (pilotD <= 0)
-            return "ERROR: pitchMm is too large relative to diameterMm (core drill diameter must be positive)";
+        if (pilotD <= 0) return "ERROR: diameterMm minus pitchMm must give a positive pilot diameter at 0.01 mm precision";
         double csD = Math.Ceiling((diameterMm + 0.3 * pitch) * 2.0) / 2.0; // crisp 0.5 mm chamfer diameter (M8x1.25 -> 8.5 mm)
         double blindLead = isThreadMill ? Math.Max(1.5, Math.Round(1.5 * pitch, 2)) : Math.Round(3.0 * pitch, 2);
         double pilotDepth = throughHole ? depth : Math.Round(depth + blindLead, 2);
@@ -474,7 +473,7 @@ public partial class EngineeringTools
     private static string PlanPocket(double diameterMm, double depth, double? widthMm)
     {
         double pocketWidth = widthMm ?? diameterMm;
-        double cornerDiameter = widthMm is { } w && w > diameterMm ? diameterMm : Math.Round(pocketWidth * 0.5, 2);
+        double cornerDiameter = widthMm is { } w && w >= diameterMm ? diameterMm : Math.Round(pocketWidth * 0.5, 2);
         double innerRadius = Math.Round(cornerDiameter / 2.0, 2);
         double roughWidth = pocketWidth;
         double roughPassDepth = Math.Min(depth, Math.Round(Math.Max(0.1, roughWidth * 0.25), 2));
@@ -522,15 +521,14 @@ public partial class EngineeringTools
             <= 30.0 => Math.Round(diameterMm - 4.0, 1),
             _ => Math.Round(diameterMm - 6.0, 1),
         };
-        double finishAllowanceDia = diameterMm - pilotD <= 0.6
-            ? Math.Max(0.04, Math.Round((diameterMm - pilotD) * 0.4, 2))
-            : 0.5;
-        double roughTargetD = Math.Round(diameterMm - finishAllowanceDia, 2);
+        // Reserve at most 0.5 mm on diameter, scaling down the allowance for small bores.
+        double finishAllowance = Math.Min(0.5, 0.4 * (diameterMm - pilotD));
+        double roughTargetD = Math.Round(diameterMm - finishAllowance, 2);
+        // TurningFinder checks the radial cut per pass against APMX, independently of axial reach.
+        double roughPassDepth = Math.Min(2.0, (roughTargetD - pilotD) / 2.0);
+        double finishPassDepth = (diameterMm - roughTargetD) / 2.0;
         if (pilotD <= 0 || pilotD >= roughTargetD || roughTargetD >= diameterMm)
             return "ERROR: diameterMm is too small to plan valid internal_turning roughing and finishing passes";
-
-        double roughPassDepth = Math.Max(0.1, Math.Min(2.0, Math.Round((roughTargetD - pilotD) / 2.0, 2)));
-        double finishPassDepth = Math.Min(0.25, Math.Max(0.01, Math.Round((diameterMm - roughTargetD) / 2.0, 2)));
         double drillDepth = throughHole ? depth : Math.Round(depth + 2.0, 2);
         string drillBottom = throughHole ? "through" : "cylinder";
 

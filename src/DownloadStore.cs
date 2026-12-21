@@ -24,7 +24,7 @@ public sealed class DownloadStore
     private readonly long _maxFile, _maxPerPerson, _maxTotal;
     /** The free space of the disk the files are on, for a room that keeps part of it free. */
     private readonly Func<long> _freeSpace;
-    /** One writer or sweeper at a time: the limits are counted over what is on disk. */
+    /** Serialize opening a download with writing and sweeping, never with streaming its contents. */
     private readonly object _gate = new();
 
     private readonly Dictionary<string, (string Owner, long Size)> _pending = new();
@@ -34,10 +34,10 @@ public sealed class DownloadStore
     /** Smaller limits, for tests that would otherwise write hundreds of megabytes. */
     internal DownloadStore(string root, Func<DateTimeOffset>? clock, long maxFile, long maxPerPerson, long maxTotal, Func<long>? freeSpace = null)
     {
-        _root = root;
+        _root = Path.GetFullPath(root);
         _now = clock ?? (() => DateTimeOffset.UtcNow);
         (_maxFile, _maxPerPerson, _maxTotal) = (maxFile, maxPerPerson, maxTotal);
-        _freeSpace = freeSpace ?? (() => FreeSpaceOf(root));
+        _freeSpace = freeSpace ?? (() => FreeSpaceOf(_root));
     }
 
     /**
@@ -170,13 +170,29 @@ public sealed class DownloadStore
     }
 
     /** The file behind an id: null for an id never handed out, a malformed one, or one whose hour has passed. */
-    public (string Path, string Name)? Find(string id)
+    public (string Path, string Name)? Find(string id) =>
+        WithPayload(id, static (path, name) => (path, name));
+
+    /** The caller owns the stream. A sweep after opening can remove the link without interrupting the reader. */
+    internal (FileStream Stream, string Name)? Open(string id) =>
+        WithPayload(id, static (path, name) =>
+            (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete), name));
+
+    private T? WithPayload<T>(string id, Func<string, string, T> read) where T : struct
     {
         if (!IsId(id)) return null; // 32 lower-case hex: nothing else reaches the disk, no "..", no separator
-        var dir = Path.Combine(_root, id);
-        if (!Directory.Exists(dir) || Expired(dir)) return null;
-        var file = Payload(dir);
-        return file == null ? null : (file, Path.GetFileName(file));
+        lock (_gate)
+        {
+            try
+            {
+                var dir = Path.Combine(_root, id);
+                if (Expired(dir) || Payload(dir) is not { } path) return null;
+                // A file kept by an older server can still carry control characters on Unix.
+                return read(path, NameOf(Path.GetFileName(path)));
+            }
+            catch (IOException) { return null; } // another process may have removed it
+            catch (UnauthorizedAccessException) { return null; }
+        }
     }
 
     /** Removes what has expired (and anything that is not a link); returns how many links went. */
@@ -220,9 +236,11 @@ public sealed class DownloadStore
     private static bool IsOwn(string path) => Path.GetFileName(path).StartsWith('.');
 
     /** The name as a disk takes it, and never one of the store's own dot-names. */
-    private static string NameOf(string fileName)
+    internal static string NameOf(string fileName)
     {
         var name = SavedFiles.Safe(fileName);
+        // A completed attachment must never look like the store's unfinished write.
+        if (name.EndsWith(Part, StringComparison.Ordinal)) name = name[..^Part.Length] + "_part";
         return name.StartsWith('.') ? "_" + name : name;
     }
 

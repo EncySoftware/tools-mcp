@@ -5,29 +5,43 @@ namespace ToolsMcp;
 
 internal sealed record CuttingSetting(string Unit, double Value)
 {
-    public override string ToString() => $"{Value:G} {Unit}";
+    public override string ToString() => FormattableString.Invariant($"{Value:G} {Unit}");
+
+    private static readonly Dictionary<string, string> Units = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Rotational speed"] = "rpm", ["Cutting speed"] = "m/min",
+        ["Feed per tooth"] = "mm/tooth", ["Feed per revolution"] = "mm/rev", ["Feed rate"] = "mm/min"
+    };
 
     internal static IReadOnlyList<CuttingSetting> FromArticle(IEnumerable<string[]> fields, bool upper)
     {
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        static double Parse(Group group) => double.Parse(group.Value.Replace(',', '.'), CultureInfo.InvariantCulture);
         var settings = new List<CuttingSetting>();
         foreach (var field in fields)
         {
-            if (field.Length != 2) continue;
-            string? unit = field[0] switch
+            if (field.Length != 2 || field[0] == null || field[1] == null ||
+                !Units.TryGetValue(field[0].Replace('\u00a0', ' ').Trim(), out var unit)) continue;
+            string text = field[1].Replace('\u00a0', ' ').Trim();
+            string number = @"([0-9]+(?:[.,][0-9]+)?)\s*" + Regex.Escape(unit);
+            var range = Regex.Match(text, @"^min\.\s*" + number + @"\s*↔\s*max\.\s*" + number + "$", options);
+            double value;
+            if (range.Success)
             {
-                "Rotational speed" => "rpm", "Cutting speed" => "m/min",
-                "Feed per tooth" => "mm/tooth", "Feed per revolution" => "mm/rev",
-                "Feed rate" => "mm/min", _ => null
-            };
-            if (unit == null) continue;
-            string number = @"([0-9]+(?:\.[0-9]+)?)\s*" + Regex.Escape(unit);
-            var range = Regex.Match(field[1].Trim(), @"^min\.\s*" + number + @"\s*↔\s*max\.\s*" + number + "$");
-            var match = range.Success ? range : Regex.Match(field[1].Trim(), "^" + number + "$");
-            if (!match.Success) continue;
-            double low = double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-            double high = range.Success ? double.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture) : low;
-            if (low > 0 && double.IsFinite(high) && high >= low)
-                settings.Add(new(unit, upper ? high : low));
+                double low = Parse(range.Groups[1]), high = Parse(range.Groups[2]);
+                if (!double.IsFinite(high) || low > high) continue;
+                value = upper ? high : low;
+            }
+            else
+            {
+                var single = Regex.Match(text, @"^(?:(min|max)\.\s*)?" + number + "$", options);
+                if (!single.Success) continue;
+                // A supplier's one-sided limit does not specify the opposite endpoint.
+                var bound = single.Groups[1];
+                if (bound.Success && !bound.Value.Equals(upper ? "max" : "min", StringComparison.OrdinalIgnoreCase)) continue;
+                value = Parse(single.Groups[2]);
+            }
+            if (value > 0 && double.IsFinite(value)) settings.Add(new(unit, value));
         }
         return settings;
     }

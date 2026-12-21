@@ -241,7 +241,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (Ids.Of(id) is not { } cid) return Ids.NotAComponent(id);
 
             var data = await api.GetCuttingStats(cid, token);
-            if (data == null) return NoComponent(cid);
+            if (data == null)
+                return $"ERROR: cutting statistics for component {cid} are unavailable. Check the component id and the account's access to cutting data.";
 
             long? totalSetups = Long(data, "totalSetups", "setupsCount", "total", "sampleSize");
             var rows = Arr(data, "stats", "groups", "entries", "byMaterial", "rows", "buckets");
@@ -303,10 +304,10 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         {
             if (string.IsNullOrWhiteSpace(entry)) continue;
             bool hasLineOrSemi = entry.IndexOfAny(['\r', '\n', ';']) >= 0;
-            bool splitCommas = singleEntry || hasLineOrSemi;
-
-            IEnumerable<string> pieces = (splitCommas || hasLineOrSemi)
-                ? EnumerateArticlePieces(entry, splitCommas)
+            // Preserve a comma inside a JSON article, but accept an explicit list of numeric codes.
+            bool numericList = entry.Contains(',') && entry.All(c => c == ',' || char.IsDigit(c) || char.IsWhiteSpace(c));
+            IEnumerable<string> pieces = singleEntry || hasLineOrSemi || numericList
+                ? EnumerateArticlePieces(entry)
                 : [entry];
 
             foreach (string piece in pieces)
@@ -323,7 +324,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         return list;
     }
 
-    private static IEnumerable<string> EnumerateArticlePieces(string entry, bool splitCommas)
+    private static IEnumerable<string> EnumerateArticlePieces(string entry)
     {
         int start = 0;
         bool inQuotes = false;
@@ -359,7 +360,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             }
 
             bool isSplit = c is '\r' or '\n' or ';'
-                || (splitCommas && c == ',' && !IsEuropeanDecimalComma(entry, i));
+                || (c == ',' && !IsEuropeanDecimalComma(entry, i));
             if (isSplit)
             {
                 yield return entry[start..i];
@@ -435,7 +436,9 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 
     private static string FormatPercent(double score)
     {
-        double pct = score is > 0 and < 1.0 ? score * 100.0 : score;
+        // The catalogue sends integer percentages, including 1%. Older responses
+        // can also carry a fractional score strictly between zero and one.
+        double pct = score is > 0 and < 1.0 ? score * 100.0 : Math.Clamp(score, 0, 100);
         return pct.ToString("0.#", CultureInfo.InvariantCulture) + "%";
     }
 

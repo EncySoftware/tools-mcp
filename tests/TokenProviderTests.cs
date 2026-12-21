@@ -67,6 +67,28 @@ public class TokenProviderTests
     }
 
     [Fact]
+    public async Task ParallelReadersOfAnExpiredEntryUseTheSameNewTokenAndExpiry()
+    {
+        using var auth = new AuthFile("""{"refresh_token":"r1","client_id":"tools-encycam"}""");
+        var keycloak = new FakeKeycloak
+        {
+            Body = """{"access_token":"first","expires_in":60,"refresh_token":"r2"}""",
+            Delay = TimeSpan.FromMilliseconds(20)
+        };
+        using var client = new HttpClient(keycloak);
+        var provider = new TokenProvider { Client = client };
+        Assert.Equal("first", await provider.GetAccessToken());
+
+        // The first token is already inside the 60-second refresh window.
+        keycloak.Body = """{"access_token":"second","expires_in":300,"refresh_token":"r3"}""";
+        var tokens = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => provider.GetAccessToken()));
+        Assert.All(tokens, token => Assert.Equal("second", token));
+        Assert.Equal("second", await provider.GetAccessToken());
+        Assert.Equal(2, keycloak.Calls);
+        Assert.Equal("r2", keycloak.LastForm["refresh_token"]);
+    }
+
+    [Fact]
     public async Task IndependentProvidersReadTheRotatedTokenUnderTheSameFileLock()
     {
         using var auth = new AuthFile("""{"refresh_token":"r1","client_id":"tools-encycam"}""");
@@ -116,7 +138,7 @@ internal sealed class FakeKeycloak : HttpMessageHandler
     public int Calls;
     public Dictionary<string, string> LastForm { get; private set; } = new();
     public HttpStatusCode Status { get; init; } = HttpStatusCode.OK;
-    public string Body { get; init; } = """{"access_token":"a1","expires_in":300,"refresh_token":"r2"}""";
+    public string Body { get; set; } = """{"access_token":"a1","expires_in":300,"refresh_token":"r2"}""";
     public TimeSpan Delay { get; init; } = TimeSpan.Zero;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

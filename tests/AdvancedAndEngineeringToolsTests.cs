@@ -107,6 +107,26 @@ public class AdvancedAndEngineeringToolsTests
     // ------------------------------------------------------------------ 3. AdvancedTools: analogs, bulk lookup, cutting stats
 
     [Fact]
+    public async Task FindComponentAnalogsKeepsIntegerMatchScoresAsPercentages()
+    {
+        string id = G("source");
+        _api.Analogs[id] = JsonNode.Parse("""
+            {"total":4,"candidates":[
+                {"matchScore":0,"component":{"name":"Zero"}},
+                {"matchScore":1,"component":{"name":"One"}},
+                {"matchScore":87,"component":{"name":"Close"}},
+                {"matchScore":100,"component":{"name":"Perfect"}}
+            ]}
+            """)!.AsObject();
+
+        string reply = await Advanced().FindComponentAnalogs(id);
+        Assert.Contains("[0%] Zero", reply);
+        Assert.Contains("[1%] One", reply);
+        Assert.Contains("[87%] Close", reply);
+        Assert.Contains("[100%] Perfect", reply);
+    }
+
+    [Fact]
     public async Task FindComponentAnalogsFormatsScoreDifferencesAndIds()
     {
         string srcId = G("src");
@@ -296,6 +316,80 @@ public class AdvancedAndEngineeringToolsTests
         Assert.Contains("ae 0.2 mm", reply); // equal min/max without median -> single value
         Assert.Contains("Vc >= 250 m/min", reply);
         Assert.Contains("ap <= 3 mm", reply);
+    }
+
+    [Fact]
+    public async Task AnalogsUseTheServerPageAndHasMoreWithTheEffectiveTolerance()
+    {
+        string id = G("mill");
+        _api.Analogs[id] = JsonNode.Parse("""
+            {"page":2,"size":3,"total":105,"hasMore":false,"candidates":[{"name":"EM10","matchScore":87}]}
+            """)!.AsObject();
+        string reply = await Advanced().FindComponentAnalogs(id, diameterToleranceMm: 3, page: 5, size: 60);
+        var sent = _api.LastAnalogsQuery!.Value;
+        Assert.Equal(2d, sent.Tolerance);
+        Assert.Equal(50, sent.Size);
+        Assert.Contains("page 3 of 35 (±2 mm", reply);
+        Assert.Contains("7. [87%] EM10", reply);
+        Assert.DoesNotContain("Next page", reply);
+
+        _api.Analogs[id] = JsonNode.Parse("""
+            {"page":100,"total":105,"hasMore":true,"candidates":[{"name":"EM12"}]}
+            """)!.AsObject();
+        reply = await Advanced().FindComponentAnalogs(id, page: 100, size: 1);
+        Assert.Contains("101. EM12", reply);
+        Assert.DoesNotContain("Next page", reply);
+        Assert.StartsWith("ERROR: page", await Advanced().FindComponentAnalogs(id, page: 101));
+        Assert.Equal(100, _api.LastAnalogsQuery!.Value.Page);
+    }
+
+    [Fact]
+    public async Task BulkLookupSplitsNumericListsAndCountsEachArticleOnce()
+    {
+        Assert.Equal(["12212", "12213"], AdvancedTools.NormalizeArticles(["12212,12213"]));
+        Assert.Equal(["cnmg"], AdvancedTools.NormalizeArticles(["cnmg", "CNMG"]));
+        Assert.Equal(["12212", "12213", "Ø10,5", "Drill 7,5 mm", "A,B"],
+            AdvancedTools.NormalizeArticles(["12212,12213", "Ø10,5; Drill 7,5 mm", "\"A,B\""]));
+
+        string id = G("eligible");
+        _api.BulkLookupAnswer = JsonNode.Parse($$"""
+            {"results":[
+                {"query":"cnmg","status":"exact","candidates":[{"id":"{{id}}","name":"Mill","pullable":true}]},
+                {"query":"12212","status":"exact","candidates":[{"id":"{{G("blocked")}}","name":"Fixture","pullable":false}]},
+                {"query":"12213","status":"exact","candidates":[{"id":"{{G("old")}}","name":"Legacy","pullable":true,"encyVersion":2}]}
+            ]}
+            """)!.AsObject();
+        string reply = await Advanced().BulkLookupArticles(["cnmg", "CNMG", "12212,12213"]);
+        Assert.Equal(["cnmg", "12212", "12213"], _api.LastBulkArticles);
+        Assert.Contains("3 queried — 3 exact", reply);
+        Assert.Contains("cannot be added to a library", reply);
+        Assert.EndsWith($"Exact component IDs (ready for add_to_library): {id}", reply);
+    }
+
+    [Fact]
+    public async Task BulkLookupRejectsTruncationAndAppliesTheLimitAfterDeduplication()
+    {
+        string longest = new('X', 120);
+        Assert.Contains("120 characters", await Advanced().BulkLookupArticles([longest, longest + "Y"]));
+        Assert.Null(_api.LastBulkArticles);
+        string[] articles = [.. Enumerable.Range(1, 199).Select(i => $"ABC-{i}"), "abc-1", longest];
+        await Advanced().BulkLookupArticles(articles);
+        Assert.Equal(200, _api.LastBulkArticles!.Count);
+        Assert.Equal(longest, _api.LastBulkArticles.Last());
+    }
+
+    [Fact]
+    public async Task CuttingStatsKeepSmallFeedsAndSuppressRangesThatRoundToTheSameValue()
+    {
+        string id = G("precision");
+        _api.CuttingStats[id] = JsonNode.Parse("""
+            {"totalSetups":2,"groups":[{"material":"P","setups":2,
+              "fzMedian":0.0025,"fzMin":0.00249,"fzMax":0.00251,
+              "fn":{"median":0.0035,"min":0.0034,"max":0.0036}}]}
+            """)!.AsObject();
+        string reply = await Advanced().GetCuttingStats(id);
+        Assert.Contains("fz 0.0025 mm/tooth, fn 0.0035 mm/rev (0.0034–0.0036)", reply);
+        Assert.Contains("access to cutting data", await Advanced().GetCuttingStats(G("hidden")));
     }
 
     [Fact]

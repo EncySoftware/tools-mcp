@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ToolsMcp;
 using Xunit;
 using static TestIds;
@@ -19,6 +20,73 @@ public class LibraryToolsTests : IDisposable
 
     private static LibraryItem Item(string component, string name, bool present) =>
         new(component, name, "drills", present, "Drill", "Drills Ø1–20 mm", 10, 70, null);
+
+    [Fact]
+    public async Task InvalidGaugeLengthsAndQueryParametersAreRejectedBeforeCallingTheSite()
+    {
+        string shelf = G("shelf"), part = G("part"), assembly = G("assembly");
+        foreach (double value in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity, -1d, 1001d })
+        {
+            Assert.StartsWith("ERROR: gaugeLengthMm", await Tools().CreateAssembly(shelf, [part], gaugeLengthMm: value));
+            Assert.StartsWith("ERROR: gaugeLengthMm", await Tools().UpdateAssembly(shelf, assembly, gaugeLengthMm: value));
+            if (value != 1001d)
+                Assert.StartsWith("ERROR: diameterToleranceMm", await Tools().FindShelfReplacements(shelf, part, value));
+        }
+        Assert.StartsWith("ERROR: gaugeLengthMm", await Tools().CreateAssembly(shelf, [part], gaugeLengthMm: 0));
+        Assert.StartsWith("ERROR: page", await Tools().FindShelfReplacements(shelf, part, page: -1));
+        Assert.StartsWith("ERROR: after", await Tools().CheckShelfAssemblyGap(shelf, assembly, -1));
+        Assert.Empty(_api.Calls);
+    }
+
+    [Fact]
+    public async Task ZeroClearsAnExistingGaugeAndIsAValidShelfQueryIndex()
+    {
+        string shelf = G("shelf"), part = G("part"), assembly = G("assembly");
+        _api.Libraries[shelf] = Lib(shelf, "Mill", Item(part, "Mill", true) with
+        {
+            Component = null, Assembly = new LibraryAssembly(assembly, "T1", null, [], GaugeLengthMm: 42)
+        });
+        Assert.StartsWith("Updated", await Tools().UpdateAssembly(shelf, assembly, gaugeLengthMm: 0));
+        Assert.Equal("{}", await Tools().FindShelfReplacements(shelf, part, 0, page: 0));
+        Assert.Equal("{}", await Tools().CheckShelfAssemblyGap(shelf, assembly, 0));
+    }
+
+    private static LibraryTools RemovalWithResponses(Library before, Library after)
+    {
+        string path = $"/api/me/libraries/{before.Id}";
+        var stub = new StubHandler()
+            .OnJson("GET", path, JsonSerializer.Serialize(before))
+            .OnJson("POST", path + "/items/remove", JsonSerializer.Serialize(after));
+        return new LibraryTools(StubHandler.Api(stub), new FakeTokens());
+    }
+
+    [Theory]
+    [InlineData("torus", 1d, null, null)]
+    [InlineData("drill", null, 118d, null)]
+    [InlineData("tap", null, null, 1.25)]
+    public async Task RemovalChecksOnlyTheOptionalGeometryNamedByTheCaller(
+        string family, double? radius, double? angle, double? pitch)
+    {
+        var stored = new CustomTool(family, 10, 70, CornerRadiusMm: radius, AngleDeg: angle, PitchMm: pitch);
+        var before = Lib(G("shelf"), "Kept", new LibraryItem(null, null, null, true, family, "Custom", 10, 70, stored));
+        var different = new CustomToolInput(family, 10, 70, CornerRadiusMm: radius + 1, AngleDeg: angle + 1, PitchMm: pitch + 0.25);
+        var miss = await RemovalWithResponses(before, before).RemoveFromLibrary(before.Id, customTools: [different]);
+        Assert.StartsWith("Removed 0. Not in the library:", miss);
+
+        var hit = await RemovalWithResponses(before, before with { Items = [] })
+            .RemoveFromLibrary(before.Id, customTools: [new CustomToolInput(family, 10, 70)]);
+        Assert.StartsWith("Removed 1.", hit);
+        Assert.DoesNotContain("Not in the library", hit);
+    }
+
+    [Fact]
+    public async Task NewEntriesOnASharedShelfDoNotHideACompletedRemoval()
+    {
+        var before = Lib(G("shelf"), "Shared", Item(G("old"), "Old", true)) with { Shared = true };
+        var after = before with { Items = [Item(G("a"), "A", true), Item(G("b"), "B", true)] };
+        var reply = await RemovalWithResponses(before, after).RemoveFromLibrary(before.Id, [G("old")]);
+        Assert.StartsWith("Removed 1.", reply);
+    }
 
     /** A second "Turning" beside the first is a duplicate the person did not ask for. */
     [Fact]

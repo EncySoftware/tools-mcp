@@ -357,6 +357,68 @@ public class ServeTests : IAsyncLifetime
         Assert.StartsWith("/mcp/files/", LinkPath(reply));
     }
 
+    [Theory]
+    [InlineData("1/4\" End Mill\r\n.stp", "1_4_ End Mill__.stp")]
+    [InlineData("", "download")]
+    [InlineData(".expires", "_.expires")]
+    [InlineData("drill.part", "drill_part")]
+    [InlineData("CON.mKit", "_CON.mKit")]
+    [InlineData("Mill\u0085.mKit", "Mill_.mKit")]
+    public async Task HostedLinkAndAttachmentUseTheStoredNameEvenWithARelativeRoot(string raw, string safe)
+    {
+        var api = new FakeToolsApi();
+        api.KitDetails["mills"] = new KitDetail("mills", "Mills", "Category", "MIXED", 3, "mkit", "About it.", 2, [], []);
+        api.KitFiles["mills"] = new DownloadedFile(raw, [7, 8]);
+        using var http = await Start(api, dir => new DownloadStore(Path.GetRelativePath(Environment.CurrentDirectory, dir)));
+        var path = LinkPath(await Reply(await http.SendAsync(Call("download_kit", new { slug = "mills" }, _realm.Token()))));
+
+        Assert.EndsWith("/" + Uri.EscapeDataString(safe), path);
+        Assert.Contains(Kept(), f => Path.GetFileName(f) == safe);
+        using var response = await http.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(safe, response.Content.Headers.ContentDisposition?.FileNameStar);
+        Assert.Equal(new byte[] { 7, 8 }, await response.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task HostedGtcLinkResumesByTheSanitizedPackageName()
+    {
+        using var http = await Start(new FakeToolsApi());
+        var args = new { name = "1/4\" End Mill", componentIds = new[] { TestIds.G("c1") } };
+        var path = LinkPath(await Reply(await http.SendAsync(Call("build_gtc_package", args, _realm.Token()))));
+        const string safe = "1_4_ End Mill-gtc.zip";
+        Assert.EndsWith("/" + Uri.EscapeDataString(safe), path);
+        var stored = Assert.Single(Kept(), f => Path.GetFileName(f) == safe);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(1, null);
+        using var response = await http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.PartialContent, response.StatusCode);
+        Assert.Equal(safe, response.Content.Headers.ContentDisposition?.FileNameStar);
+        Assert.Equal((await File.ReadAllBytesAsync(stored))[1..], await response.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task PurgeExpiresNewRequestsWithoutInterruptingAnOpenDownload()
+    {
+        var now = DateTimeOffset.UtcNow;
+        using var http = await Start(new FakeToolsApi(), dir => new DownloadStore(dir, () => now));
+        var path = LinkPath(await Reply(await http.SendAsync(Call("build_kit", Mills, _realm.Token()))));
+        var store = _apps.Single().Services.GetRequiredService<DownloadStore>();
+        var opened = store.Open(path.Split('/')[3]);
+        Assert.NotNull(opened);
+        await using var stream = opened.Value.Stream;
+
+        // Expire and sweep after the handler has opened the stream, before it copies any bytes.
+        now += DownloadStore.Lifetime;
+        await Task.Run(store.Purge);
+        using var expired = await http.GetAsync(path);
+        Assert.Equal(HttpStatusCode.NotFound, expired.StatusCode);
+        using var copy = new MemoryStream();
+        await stream.CopyToAsync(copy);
+        Assert.Equal(new byte[] { 1, 2, 3 }, copy.ToArray());
+    }
+
     /** A person's browser or messenger sends no token: the link alone opens the file, for an hour. */
     [Fact]
     public async Task ALinkOpensWithoutATokenForAnHour()
@@ -549,11 +611,41 @@ public class ServeTests : IAsyncLifetime
     // ------------------------------------------------------------------ the settings
 
     [Fact]
+    public void RelativeDataDirectoryResolvesWhenTheSettingsAreRead()
+    {
+        var (settings, error) = ServeCommand.Read(key => key switch
+        {
+            "TOOLS_MCP_CLIENTS" => "tools-encycam",
+            "TOOLS_MCP_DATA" => "relative-data",
+            _ => null
+        });
+        Assert.Null(error);
+        Assert.Equal(Path.GetFullPath("relative-data"), settings!.DataDir);
+    }
+
+    [Fact]
     public void ItDoesNotStartWithoutClientsOrAudience()
     {
         var (settings, error) = ServeCommand.Read(_ => null);
         Assert.Null(settings);
         Assert.Equal("set TOOLS_MCP_CLIENTS (Hermes's Keycloak client) or TOOLS_MCP_AUDIENCE: without them no token can be accepted", error);
+    }
+
+    [Fact]
+    public void ThePublicAddressRejectsQueryStringsAndFragmentsWithoutEchoingThem()
+    {
+        foreach (var suffix in new[] { "?key=private-value", "#private-value" })
+        {
+            var (settings, error) = ServeCommand.Read(key => key switch
+            {
+                "TOOLS_MCP_CLIENTS" => "tools-encycam",
+                "TOOLS_MCP_PUBLIC_URL" => PublicUrl + "/" + suffix,
+                _ => null
+            });
+            Assert.Null(settings);
+            Assert.Contains("TOOLS_MCP_PUBLIC_URL", error);
+            Assert.DoesNotContain("private-value", error);
+        }
     }
 
     [Fact]

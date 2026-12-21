@@ -132,6 +132,40 @@ public class ToolsApiTests
      * and only then measured (final review, 2026-10-22). One over the limit is refused by its length, unread.
      */
     [Fact]
+    public async Task AnImpossibleContentLengthIsRejectedBeforeOpeningTheStreamEvenWithoutAHostedCap()
+    {
+        var body = new Unread((long)Array.MaxLength + 1);
+        var api = StubHandler.Api(new StubHandler().OnContent("GET", "/api/kits/mills/download", () => body));
+
+        var error = await Assert.ThrowsAsync<IOException>(() => api.DownloadKit("mills", "t"));
+        Assert.Contains("Content-Length", error.Message);
+        Assert.False(body.WasRead);
+    }
+
+    [Fact]
+    public async Task JsonAndDeleteResponsesAreDisposedAfterConsumption()
+    {
+        var list = new StringContent("[]");
+        var stats = new StringContent("""{"totalSetups":12}""");
+        var lookup = new StringContent("""{"results":[]}""");
+        var deleted = new StringContent("");
+        var stub = new StubHandler()
+            .OnContent("GET", "/api/me/libraries", () => list)
+            .OnContent("GET", "/api/components/mill/cutting-stats", () => stats)
+            .OnContent("POST", "/api/components/bulk-lookup", () => lookup)
+            .OnContent("DELETE", "/api/me/libraries/shelf", () => deleted);
+        var api = StubHandler.Api(stub);
+
+        Assert.Empty(await api.ListLibraries("t"));
+        var result = await api.GetCuttingStats("mill", "t");
+        Assert.Equal(12, result!["totalSetups"]!.GetValue<int>());
+        Assert.Empty((await api.BulkLookupArticles(["mill"], "t"))["results"]!.AsArray());
+        await api.DeleteLibrary("shelf", "t");
+        foreach (var content in new[] { list, stats, lookup, deleted })
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task AFileOverTheCapIsRefusedBeforeItsBodyIsRead()
     {
         var body = new Unread(MB + 1);

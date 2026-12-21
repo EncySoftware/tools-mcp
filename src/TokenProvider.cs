@@ -25,8 +25,9 @@ public class TokenProvider
     private readonly string _clientId =
         Environment.GetEnvironmentVariable("TOOLS_CLIENT_ID") ?? Brand.KeycloakClient;
 
-    private string? _cachedAccess;
-    private DateTimeOffset _cachedUntil = DateTimeOffset.MinValue;
+    // A reader must never see the previous access token with the next token's lifetime.
+    private sealed record CachedToken(string Access, DateTimeOffset Until);
+    private volatile CachedToken? _cached;
 
     /** How a person signs in again, for the replies that ask it of them; the hosted server says it its own way (CallerTokens). */
     public virtual string SignInFix => "run tools-mcp login";
@@ -46,14 +47,16 @@ public class TokenProvider
         var env = Environment.GetEnvironmentVariable("TOOLS_TOKEN");
         if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
 
-        if (_cachedAccess != null && DateTimeOffset.UtcNow < _cachedUntil) return _cachedAccess;
+        var cached = _cached;
+        if (cached != null && DateTimeOffset.UtcNow < cached.Until) return cached.Access;
 
         // An agent can call two tools at once. Both find the cache expired; the first refreshes and the
         // second waits, then takes what the first cached.
         await _refreshing.WaitAsync();
         try
         {
-            if (_cachedAccess != null && DateTimeOffset.UtcNow < _cachedUntil) return _cachedAccess;
+            cached = _cached;
+            if (cached != null && DateTimeOffset.UtcNow < cached.Until) return cached.Access;
 
             string path = Path.GetFullPath(AuthFilePath);
             if (!File.Exists(path)) return null;
@@ -75,9 +78,10 @@ public class TokenProvider
             if (doc.RootElement.TryGetProperty("refresh_token", out var rt) && rt.GetString() is { Length: > 0 } newRefresh)
                 SaveRefreshToken(path, newRefresh, stored.ClientId ?? _clientId);
             int expiresIn = doc.RootElement.TryGetProperty("expires_in", out var e) ? e.GetInt32() : 300;
-            _cachedUntil = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, expiresIn - 60));
-            _cachedAccess = doc.RootElement.GetProperty("access_token").GetString();
-            return _cachedAccess;
+            var access = doc.RootElement.GetProperty("access_token").GetString();
+            var until = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, expiresIn - 60d));
+            _cached = access == null ? null : new CachedToken(access, until);
+            return access;
         }
         finally { _refreshing.Release(); }
     }

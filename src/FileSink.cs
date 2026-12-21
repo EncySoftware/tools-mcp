@@ -51,14 +51,17 @@ public sealed class LinkFiles(DownloadStore store, string publicUrl, WideShare? 
         Check(folder);
         var caller = Caller.Current ?? throw new InvalidOperationException("a file is kept only for a signed-in person");
         var id = await store.KeepGtc(package, caller.Owner, RoomOf(caller));
-        return $"Download (1 hour): {publicUrl}/mcp/files/{id}/{Uri.EscapeDataString(package.FileName)}";
+        return Link(id, package.FileName);
     }
+
+    private string Link(string id, string fileName) =>
+        $"Download (1 hour): {publicUrl}/mcp/files/{id}/{Uri.EscapeDataString(DownloadStore.NameOf(fileName))}";
 
     public string Deliver(DownloadedFile file, string? folder)
     {
         Check(folder);
         var caller = Caller.Current ?? throw new InvalidOperationException("a file is kept only for a signed-in person");
         var id = store.Keep(file, caller.Owner, RoomOf(caller));
-        return $"Download (1 hour): {publicUrl}/mcp/files/{id}/{Uri.EscapeDataString(file.FileName)}";
+        return Link(id, file.FileName);
     }
 }

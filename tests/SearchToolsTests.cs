@@ -17,6 +17,19 @@ public class SearchToolsTests
 
     private SearchTools Tools() => new(_api, new FakeTokens());
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(-1)]
+    public async Task InvalidDiametersAndPitchDoNotReachTheCatalogue(double invalid)
+    {
+        Assert.StartsWith("ERROR", await Tools().FindComponents(minDiameterMm: invalid));
+        Assert.StartsWith("ERROR", await Tools().FindComponents(maxDiameterMm: invalid));
+        Assert.StartsWith("ERROR", await Tools().FindComponents(pitchMm: invalid));
+        Assert.False(_api.Called(nameof(IToolsApi.FindComponents)));
+    }
+
     private static Component Mill(string id) => new(id, "TE90AP 120-W20-17", "End mill", "MIL", 20, 120,
         "taegutec-catalogue", "TaeguTec catalogue", 3, true, true, true, null, true, "TaeguTec");
 

@@ -230,11 +230,12 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             string name = detail.Component.Name;
             var file = await api.GetComponentFile(cid, fileKind.Value, token);
             if (file == null) return $"ERROR: {name} has no {kind} on tools.encycam.com";
+            string imageExtension = file.Bytes is [0x89, 0x50, 0x4e, 0x47, ..] ? ".png" : ".jpg";
             string fileName = fileKind switch
             {
                 ComponentFileKind.Model => name + ".stp",
-                ComponentFileKind.Drawing => name + " - drawing.jpg",
-                _ => name + " - photo.jpg",
+                ComponentFileKind.Drawing => name + " - drawing" + imageExtension,
+                _ => name + " - photo" + imageExtension,
             };
             return _files.Deliver(file with { FileName = fileName }, folder);
         });

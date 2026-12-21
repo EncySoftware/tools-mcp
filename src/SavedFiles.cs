@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace ToolsMcp;
 
 /// <summary>
@@ -29,7 +31,6 @@ public static class SavedFiles
         string dir = string.IsNullOrWhiteSpace(folder) ? DefaultFolder : FolderOf(folder.Trim());
         Directory.CreateDirectory(dir);
         string name = Safe(fileName);
-        string stem = Path.GetFileNameWithoutExtension(name), ext = Path.GetExtension(name);
         string part = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".part");
         try
         {
@@ -43,7 +44,7 @@ public static class SavedFiles
             {
                 for (int n = 1; ; n++)
                 {
-                    string path = Path.Combine(dir, n == 1 ? name : $"{stem} ({n}){ext}");
+                    string path = Path.Combine(dir, n == 1 ? name : FitName(name, $" ({n})"));
                     if (File.Exists(path)) continue;
                     try
                     {
@@ -80,8 +81,37 @@ public static class SavedFiles
     /// which Windows strips on its own and then cannot find again.</summary>
     internal static string Safe(string name)
     {
-        string safe = new string(name.Select(c => Invalid.Contains(c) ? '_' : c).ToArray()).TrimEnd('.', ' ');
-        return safe.Length == 0 ? "download" : safe;
+        string safe = new string(name.Select(c => char.IsControl(c) || Invalid.Contains(c) ? '_' : c).ToArray()).TrimEnd('.', ' ');
+        if (safe.Length == 0) return "download";
+        // Windows recognises device names even with an extension or multiple dots.
+        string first = safe.Split('.', 2)[0].TrimEnd(' ').ToUpperInvariant();
+        if (first is "CON" or "PRN" or "AUX" or "NUL"
+            || (first.Length == 4 && first[3] is >= '1' and <= '9' && first[..3] is "COM" or "LPT"))
+            safe = "_" + safe;
+        return FitName(safe, "");
+    }
+
+    private static string FitName(string name, string suffix)
+    {
+        // Leave room for ".part" in the hosted store's 255-byte filename limit
+        // and for the underscore it adds to dot-names. Never split a surrogate pair.
+        int extra = name.StartsWith('.') ? 1 : 0;
+        int chars = 180 - suffix.Length - extra;
+        int bytes = 250 - Encoding.UTF8.GetByteCount(suffix) - extra;
+        string ext = Path.GetExtension(name);
+        if (ext.Length >= chars || Encoding.UTF8.GetByteCount(ext) >= bytes)
+            ext = ""; // a suffix longer than the entire budget is part of the name
+        chars -= ext.Length;
+        bytes -= Encoding.UTF8.GetByteCount(ext);
+        int end = 0;
+        foreach (var rune in name.AsSpan(0, name.Length - ext.Length).EnumerateRunes())
+        {
+            if (end + rune.Utf16SequenceLength > chars || rune.Utf8SequenceLength > bytes) break;
+            end += rune.Utf16SequenceLength;
+            bytes -= rune.Utf8SequenceLength;
+        }
+        string fitted = (name[..end] + suffix + ext).TrimEnd('.', ' ');
+        return fitted.Length == 0 ? "download" : fitted;
     }
 
 }
