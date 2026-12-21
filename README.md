@@ -8,7 +8,7 @@ person's account, checks what fits what, and puts the tools into a library in th
 that library through the Tools catalogue extension. It is the tools.encycam.com counterpart of
 [dmc-mcp](https://github.com/EncySoftware/dmc-mcp).
 
-Version 0.13.1 fixes magazine clearance checks, default pocket depth, analog pagination and library eligibility in bulk lookups. Local Windows clients can also use a trusted portable ENCY installation.
+Version 0.13.2 fixes tool assignments in ENCY projects, handles published cutting ranges and keeps in-progress downloads readable when a link expires. Internal turning uses radial cut depth and axial reach separately. The minimum bore diameter for internal turning is 1 mm.
 
 | Tool | What it does |
 |---|---|
