@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ToolsMcp;
@@ -7,18 +6,32 @@ using Xunit;
 
 public class LiveBatchWorkerTests
 {
-    private static ProcessStartInfo Helper(string powershell, string sh)
+    private const int IpcSeconds = 5;
+
+    // Run this same test assembly as a small child process. Shell startup must not
+    // consume the IPC deadline before the first progress message is sent.
+    private static ProcessStartInfo Helper(bool approve) =>
+        new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            ArgumentList = { typeof(LiveBatchWorkerTests).Assembly.Location, approve ? "--approve" : "--wait" },
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+
+    private static int Main(string[] args)
     {
-        var start = new ProcessStartInfo { UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true,
-            RedirectStandardOutput=true, RedirectStandardError=true };
-        if (OperatingSystem.IsWindows()) {
-            start.FileName=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
-            foreach (var arg in new[] {"-NoProfile","-NonInteractive","-EncodedCommand",
-                Convert.ToBase64String(Encoding.Unicode.GetBytes(powershell))}) start.ArgumentList.Add(arg);
-        } else {
-            start.FileName="/bin/sh"; start.ArgumentList.Add("-c"); start.ArgumentList.Add(sh);
+        if (args is not ["--approve"] and not ["--wait"]) return 2;
+        if (Console.ReadLine() == null) return 2;
+        Console.Error.WriteLine(LiveBatchWorker.Waiting);
+        if (args[0] == "--approve")
+        {
+            Thread.Sleep(TimeSpan.FromSeconds(IpcSeconds + 1));
+            Console.Error.WriteLine(LiveBatchWorker.Approved);
         }
-        return start;
+
+        if (Console.ReadLine() is not { } acknowledgement) return 2;
+        Console.WriteLine(acknowledgement);
+        return 0;
     }
 
     private static readonly string Input = JsonSerializer.Serialize(new ToolPlanRequest("part.stcp", "metric",
@@ -26,21 +39,14 @@ public class LiveBatchWorkerTests
 
     [Fact] public async Task HumanWaitCanExceedTheIpcTimeBudget()
     {
-        var p = Helper(
-            $"$null=[Console]::ReadLine(); [Console]::Error.WriteLine('{LiveBatchWorker.Waiting}'); Start-Sleep -Seconds 6; " +
-            $"[Console]::Error.WriteLine('{LiveBatchWorker.Approved}'); [Console]::WriteLine([Console]::ReadLine())",
-            $"read -r req; echo '{LiveBatchWorker.Waiting}' >&2; sleep 6; echo '{LiveBatchWorker.Approved}' >&2; read -r ack; echo \"$ack\"");
-        Assert.Equal(LiveBatchWorker.Proceed, await LiveBatchWorker.Run(p, Input, CancellationToken.None,
-            TimeSpan.FromSeconds(5),TimeSpan.FromSeconds(20)));
+        Assert.Equal(LiveBatchWorker.Proceed, await LiveBatchWorker.Run(Helper(approve: true), Input,
+            CancellationToken.None, TimeSpan.FromSeconds(IpcSeconds), TimeSpan.FromSeconds(20)));
     }
 
     [Fact] public async Task UnansweredApprovalExpiresBeforeAnyWrite()
     {
-        var p = Helper(
-            $"$null=[Console]::ReadLine(); [Console]::Error.WriteLine('{LiveBatchWorker.Waiting}'); $null=[Console]::ReadLine(); exit 2",
-            $"read -r req; echo '{LiveBatchWorker.Waiting}' >&2; read -r ack; exit 2");
-        var report = JsonNode.Parse(await LiveBatchWorker.Run(p,Input,CancellationToken.None,
-            TimeSpan.FromSeconds(10),TimeSpan.FromMilliseconds(150)))!;
+        var report = JsonNode.Parse(await LiveBatchWorker.Run(Helper(approve: false), Input,
+            CancellationToken.None, TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(150)))!;
         Assert.Equal("notApplied",(string?)report["status"]);
         Assert.Equal("notApplied",(string?)report["outcomes"]![0]!["status"]);
     }
