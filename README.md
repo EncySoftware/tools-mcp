@@ -8,7 +8,7 @@ person's account, checks what fits what, and puts the tools into a library in th
 that library through the Tools catalogue extension. It is the tools.encycam.com counterpart of
 [dmc-mcp](https://github.com/EncySoftware/dmc-mcp).
 
-Version 0.7.3 applies an article cutting condition to an operation in the open ENCY project on Windows. Version 0.7.2 reads article-specific cutting conditions with original ranges and units. Version 0.7.1 adds one-call shelf installation, operation lookup by tool position and the actual adapter chain. The hosted server for Hermes (`tools-mcp serve`) came with 0.2.0, the machine's spindle for `assemble_to_spindle` with 0.3.0.
+Version 0.13.1 fixes magazine clearance checks, default pocket depth, analog pagination and library eligibility in bulk lookups. Local Windows clients can also use a trusted portable ENCY installation.
 
 | Tool | What it does |
 |---|---|
@@ -95,7 +95,8 @@ dotnet tool install -g EncySoftware.ToolsMcp
 tools-mcp setup
 ```
 
-Until the package is on nuget.org, install it from the `.nupkg` attached to the
+To update an existing installation, run `dotnet tool update -g EncySoftware.ToolsMcp` and restart the MCP client.
+During NuGet indexing you can also install the `.nupkg` attached to the
 [latest release](https://github.com/EncySoftware/tools-mcp/releases):
 `dotnet tool install -g EncySoftware.ToolsMcp --add-source <folder with the .nupkg>`.
 
@@ -129,6 +130,17 @@ and for Codex `codex mcp add ency-tools -- tools-mcp`, or in `~/.codex/config.to
 [mcp_servers.ency-tools]
 command = "tools-mcp"
 ```
+
+## Portable ENCY on Windows
+
+The local server discovers ENCY installations under `Program Files\ENCY Software`. For a portable build,
+set `TOOLS_MCP_TRUSTED_ENCY_EXE` in the local MCP server environment to the full path of one trusted executable,
+for example `D:\ENCY\Bin64\ency.exe`. Restart the MCP server and call `list_project_tools`.
+The setting accepts a single local executable. It does not enable project writes.
+
+Only choose an installation whose entire Bin64 folder you trust. The worker loads code from that folder,
+including `CAMIPC.Helper.dll` and `CAMIPC.Helper.Cam.dll`. The process picker skips installations
+without both libraries. An explicit process ID is checked again by the worker.
 
 ## Files
 

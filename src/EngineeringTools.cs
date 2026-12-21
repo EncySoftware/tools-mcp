@@ -171,7 +171,7 @@ public partial class EngineeringTools
         [Description("Shank diameter, mm (defaults to cuttingDiameterMm)")] double? shankDiameterMm = null,
         [Description("Total assembly gauge length from spindle gauge line to tool tip, mm (optional)")] double? gaugeLengthMm = null,
         [Description("Required machining reach / depth, mm (optional)")] double? requiredReachMm = null,
-        [Description("Maximum outer diameter of the tool holder body, mm (optional)")] double? maxHolderDiameterMm = null,
+        [Description("Maximum outer diameter of the holder body, mm (required to confirm magazine diameter clearance)")] double? maxHolderDiameterMm = null,
         [Description("Machine magazine maximum allowed tool length, mm (optional)")] double? machineMaxToolLengthMm = null,
         [Description("Machine magazine maximum allowed tool/holder diameter, mm (optional)")] double? machineMaxToolDiameterMm = null)
     {
@@ -234,7 +234,7 @@ public partial class EngineeringTools
         // 4. Magazine length envelope
         if (machineMaxToolLengthMm is { } maxLen)
         {
-            if (gaugeLengthMm is { } gauge)
+            if (gaugeLengthMm is { } gauge && gauge >= stickoutMm)
             {
                 if (gauge > maxLen)
                     checks.Add(("FAIL", "Magazine length",
@@ -246,25 +246,33 @@ public partial class EngineeringTools
             else if (stickoutMm > maxLen)
             {
                 checks.Add(("FAIL", "Magazine length",
-                    $"Stickout alone ({Replies.Mm(stickoutMm)} mm) already exceeds machine max tool length {Replies.Mm(maxLen)} mm by {Replies.Mm(stickoutMm - maxLen)} mm (gaugeLengthMm not provided)."));
+                    $"Stickout alone ({Replies.Mm(stickoutMm)} mm) already exceeds machine max tool length {Replies.Mm(maxLen)} mm by {Replies.Mm(stickoutMm - maxLen)} mm."));
             }
             else
             {
                 checks.Add(("WARN", "Magazine length",
-                    $"Stickout {Replies.Mm(stickoutMm)} mm is within {Replies.Mm(maxLen)} mm, but gaugeLengthMm is required for an exact magazine length check."));
+                    $"Stickout {Replies.Mm(stickoutMm)} mm is within {Replies.Mm(maxLen)} mm. Provide a valid gaugeLengthMm to verify the assembly length."));
             }
         }
 
         // 5. Magazine diameter envelope
         if (machineMaxToolDiameterMm is { } maxDia)
         {
-            double envelopeDia = Math.Max(cuttingDiameterMm, Math.Max(shankD, maxHolderDiameterMm ?? 0));
-            if (envelopeDia > maxDia)
+            double knownDia = Math.Max(cuttingDiameterMm, shankD);
+            if (maxHolderDiameterMm is { } holderDia)
+                knownDia = Math.Max(knownDia, holderDia);
+            if (knownDia > maxDia)
+            {
+                string part = maxHolderDiameterMm.HasValue ? "Assembly max diameter" : "Cutter or shank diameter";
                 checks.Add(("FAIL", "Magazine diameter",
-                    $"Assembly max diameter {Replies.Mm(envelopeDia)} mm exceeds machine max tool diameter {Replies.Mm(maxDia)} mm by {Replies.Mm(envelopeDia - maxDia)} mm."));
+                    $"{part} {Replies.Mm(knownDia)} mm exceeds machine max tool diameter {Replies.Mm(maxDia)} mm by {Replies.Mm(knownDia - maxDia)} mm."));
+            }
+            else if (maxHolderDiameterMm is null)
+                checks.Add(("WARN", "Magazine diameter",
+                    $"Cutter and shank fit within {Replies.Mm(maxDia)} mm. Provide maxHolderDiameterMm to verify the assembly diameter."));
             else
                 checks.Add(("PASS", "Magazine diameter",
-                    $"Assembly max diameter {Replies.Mm(envelopeDia)} mm fits within machine max tool diameter {Replies.Mm(maxDia)} mm."));
+                    $"Assembly max diameter {Replies.Mm(knownDia)} mm fits within machine max tool diameter {Replies.Mm(maxDia)} mm."));
         }
 
         string overall = checks.Any(c => c.Status == "FAIL") ? "FAIL"
@@ -302,25 +310,27 @@ public partial class EngineeringTools
         if (string.IsNullOrWhiteSpace(operation))
             return "ERROR: operation must be one of tapping, threadmilling, reaming, pocket, internal_turning";
         if (!IsPositive(diameterMm)) return "ERROR: diameterMm must be positive";
-        if (depthMm is { } dm && !IsPositive(dm)) return "ERROR: depthMm must be positive";
+        string op = operation.Trim().ToLowerInvariant();
+        double depth = depthMm ?? (op == "pocket" ? diameterMm : 2.0 * diameterMm);
+        if (!IsPositive(depth)) return "ERROR: depthMm must be positive and finite";
         if (pitchMm is { } pm && !IsPositive(pm)) return "ERROR: pitchMm must be positive";
         if (widthMm is { } wm && !IsPositive(wm)) return "ERROR: widthMm must be positive";
         if (!string.IsNullOrWhiteSpace(tolerance) && !TolerancePattern().IsMatch(tolerance.Trim()))
             return "ERROR: tolerance must be 1–32 alphanumeric/space/hyphen characters (e.g. H7)";
 
-        string op = operation.Trim().ToLowerInvariant();
         return op switch
         {
-            "tapping" => PlanThreading(isThreadMill: false, diameterMm, depthMm, pitchMm, throughHole),
-            "threadmilling" => PlanThreading(isThreadMill: true, diameterMm, depthMm, pitchMm, throughHole),
-            "reaming" => PlanReaming(diameterMm, depthMm, throughHole, tolerance),
-            "pocket" => PlanPocket(diameterMm, depthMm, widthMm),
-            "internal_turning" => PlanInternalTurning(diameterMm, depthMm, throughHole),
+            "tapping" or "threadmilling" => PlanThreading(op == "threadmilling", diameterMm, depth,
+                pitchMm, throughHole, defaultedDepth: depthMm is null),
+            "reaming" => PlanReaming(diameterMm, depth, throughHole, tolerance),
+            "pocket" => PlanPocket(diameterMm, depth, widthMm),
+            "internal_turning" => PlanInternalTurning(diameterMm, depth, throughHole),
             _ => "ERROR: unsupported operation — use tapping, threadmilling, reaming, pocket, or internal_turning",
         };
     }
 
-    private static string PlanThreading(bool isThreadMill, double diameterMm, double? depthMm, double? pitchMm, bool throughHole)
+    private static string PlanThreading(bool isThreadMill, double diameterMm, double depth,
+        double? pitchMm, bool throughHole, bool defaultedDepth)
     {
         double pitch;
         bool inferredPitch = false;
@@ -340,8 +350,6 @@ public partial class EngineeringTools
             return $"ERROR: specify pitchMm for Ø{Replies.Mm(diameterMm)} mm (ISO coarse pitch auto-inference covers standard M3–M24 sizes)";
         }
 
-        double depth = depthMm ?? Math.Round(2.0 * diameterMm, 2);
-        bool defaultedDepth = depthMm == null;
         double pilotD = Math.Round(diameterMm - pitch, 2);
         if (pilotD <= 0)
             return "ERROR: pitchMm is too large relative to diameterMm (core drill diameter must be positive)";
@@ -409,10 +417,9 @@ public partial class EngineeringTools
         return sb.ToString().TrimEnd();
     }
 
-    private static string PlanReaming(double diameterMm, double? depthMm, bool throughHole, string? tolerance)
+    private static string PlanReaming(double diameterMm, double depth, bool throughHole, string? tolerance)
     {
         string tol = string.IsNullOrWhiteSpace(tolerance) ? "H7" : tolerance.Trim();
-        double depth = depthMm ?? Math.Round(2.0 * diameterMm, 2);
         double stock = diameterMm switch
         {
             <= 3.0 => 0.1,
@@ -464,15 +471,13 @@ public partial class EngineeringTools
         return sb.ToString().TrimEnd();
     }
 
-    private static string PlanPocket(double diameterMm, double? depthMm, double? widthMm)
+    private static string PlanPocket(double diameterMm, double depth, double? widthMm)
     {
         double pocketWidth = widthMm ?? diameterMm;
         double cornerDiameter = widthMm is { } w && w > diameterMm ? diameterMm : Math.Round(pocketWidth * 0.5, 2);
         double innerRadius = Math.Round(cornerDiameter / 2.0, 2);
-        double depth = depthMm ?? Math.Round(pocketWidth, 2);
         double roughWidth = pocketWidth;
-        double roughPassDepth = Math.Min(depth, Math.Round(Math.Min(depth, Math.Max(0.1, roughWidth * 0.25)), 2));
-        if (roughPassDepth <= 0) roughPassDepth = depth;
+        double roughPassDepth = Math.Min(depth, Math.Round(Math.Max(0.1, roughWidth * 0.25), 2));
         bool needsCornerClean = widthMm is { } wVal && wVal > diameterMm * 1.4;
 
         var sb = new StringBuilder();
@@ -506,12 +511,11 @@ public partial class EngineeringTools
         return sb.ToString().TrimEnd();
     }
 
-    private static string PlanInternalTurning(double diameterMm, double? depthMm, bool throughHole)
+    private static string PlanInternalTurning(double diameterMm, double depth, bool throughHole)
     {
         if (diameterMm < 1.0)
             return "ERROR: diameterMm must be at least 1.0 mm for internal_turning";
 
-        double depth = depthMm ?? Math.Round(2.0 * diameterMm, 2);
         double pilotD = diameterMm switch
         {
             <= 12.0 => Math.Round(diameterMm * 0.75, diameterMm < 4.0 ? 2 : 1),

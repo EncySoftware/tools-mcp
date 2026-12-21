@@ -13,17 +13,19 @@ namespace ToolsMcp;
 public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 {
     internal const int MaxBulkArticles = 200;
-    internal const int MaxPage = 10_000;
+    private const int MaxArticleLength = 120;
+    internal const int MaxPage = 100;
+    private const double MaxToleranceMm = 2;
 
     [McpServerTool(Name = "find_component_analogs", ReadOnly = true), Description(
         "Finds cross-brand (or same-brand) geometric and functional analogs for a catalogue component. " +
         "Returns the source tool, ranked candidates with matchScore%, maker, diameter/length, key differences, " +
-        "and component IDs ready for assemble_to_spindle or add_to_library.")]
+        "and component IDs. Only pullable items can be added to a library.")]
     public Task<string> FindComponentAnalogs(
         [Description("The source component's id, from find_components")] string id,
-        [Description("Allowed cutting diameter tolerance in mm (default 0.2)")] double diameterToleranceMm = 0.2,
+        [Description("Allowed cutting diameter tolerance in mm (default 0.2, capped at 2)")] double diameterToleranceMm = 0.2,
         [Description("Only return analogs from a different maker (default true)")] bool differentMaker = true,
-        [Description("Page number, from 0")] int page = 0,
+        [Description("Page index, 0 to 100")] int page = 0,
         [Description("Rows per page, 1 to 50 (default 20)")] int size = 20) =>
         Replies.WithToken(tokens, async token =>
         {
@@ -32,9 +34,17 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 return "ERROR: diameterToleranceMm must be non-negative";
             if (page < 0 || page > MaxPage) return $"ERROR: page must be between 0 and {MaxPage}";
             int clampedSize = Math.Clamp(size, 1, SearchTools.MaxPageSize);
+            double tolerance = Math.Min(diameterToleranceMm, MaxToleranceMm);
 
-            var data = await api.GetComponentAnalogs(cid, diameterToleranceMm, differentMaker, page, clampedSize, token);
+            var data = await api.GetComponentAnalogs(cid, tolerance, differentMaker, page, clampedSize, token);
             if (data == null) return NoComponent(cid);
+
+            // Older replies omit the paging fields. When supplied, the server's actual
+            // page and page size determine both the displayed ranks and the next request.
+            long current = Long(data, "page") ?? page;
+            long pageSize = Long(data, "size") ?? clampedSize;
+            if (current is < 0 or > MaxPage || pageSize is < 1 or > SearchTools.MaxPageSize)
+                return "ERROR: invalid analog page or size in the catalogue response";
 
             var reply = new StringBuilder();
             var source = Obj(data, "source", "component");
@@ -43,25 +53,36 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             else
                 reply.AppendLine($"Source: [id {cid}]");
 
-            var candidates = Arr(data, "items", "analogs", "candidates");
-            long total = Long(data, "total") ?? candidates?.Count ?? 0;
+            if (tolerance != diameterToleranceMm)
+                reply.AppendLine($"The catalogue limits diameterToleranceMm to {MaxToleranceMm} mm.");
+            string toleranceText = tolerance.ToString(CultureInfo.InvariantCulture);
+            var candidates = Arr(data, "candidates", "items", "analogs");
+            long? total = Long(data, "total");
+            long pages = total is > 0 ? 1 + (total.Value - 1) / pageSize : 0;
+            bool hasMore = Flag(data, "hasMore") ?? (current + 1 < pages);
 
             if (candidates == null || candidates.Count == 0)
             {
+                if (total is > 0 || (total == null && current > 0))
+                {
+                    reply.Append($"Page {current + 1} is empty. Repeat find_component_analogs with page=0.");
+                    return reply.ToString();
+                }
                 reply.Append("No analogs found within ±")
-                    .Append(Replies.Mm(diameterToleranceMm))
+                    .Append(toleranceText)
                     .Append(" mm")
                     .Append(differentMaker ? " from other makers" : "")
-                    .Append(". Try widening diameterToleranceMm")
-                    .Append(differentMaker ? " or setting differentMaker=false." : ".");
+                    .Append('.');
+                if (tolerance < MaxToleranceMm) reply.Append(" Try widening diameterToleranceMm.");
+                if (differentMaker) reply.Append(" Try setting differentMaker=false.");
                 return reply.ToString();
             }
 
-            long pages = Math.Max(1L, (total + clampedSize - 1) / clampedSize);
-            reply.AppendLine($"Analogs: {total} found, page {(long)page + 1} of {pages} (±{Replies.Mm(diameterToleranceMm)} mm"
+            string summary = pages > 0 ? $"{total} found, page {current + 1} of {pages}" : $"page {current + 1}";
+            reply.AppendLine($"Analogs: {summary} (±{toleranceText} mm"
                 + (differentMaker ? ", different maker" : "") + "):");
 
-            long rank = (long)page * clampedSize;
+            long rank = current * pageSize;
             foreach (var node in candidates)
             {
                 if (node is not JsonObject item) continue;
@@ -80,18 +101,19 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 reply.AppendLine();
             }
 
-            if ((long)page + 1 < pages && page < MaxPage)
-                reply.Append($"Next page: repeat find_component_analogs with page={page + 1}. ");
-            reply.Append("Use assemble_to_spindle(id) for a holder chain or add_to_library(libraryId, componentIds) to save.");
+            if (hasMore && current < MaxPage)
+                reply.Append($"Next page: repeat find_component_analogs with page={current + 1} and size={pageSize}. ");
+            else if (hasMore)
+                reply.Append($"The catalogue limits the page index to {MaxPage}. ");
+            reply.Append("Use assemble_to_spindle(id) for a holder chain or add_to_library(id, componentIds) to save pullable items.");
             return reply.ToString();
         });
 
     [McpServerTool(Name = "bulk_lookup_articles", ReadOnly = true), Description(
-        "Looks up up to 200 manufacturer article/part numbers in a single request (accepts an array of article strings, " +
-        "or comma/newline-separated lists inside entries). Returns exact matches with component IDs, ambiguous/partial " +
-        "matches, and unmatched articles so an entire shop tool list can be added to a library in two calls.")]
+        "Looks up up to 200 distinct manufacturer article numbers, ignoring case. Returns exact, ambiguous/partial " +
+        "and unmatched articles and lists the exact component IDs eligible for add_to_library.")]
     public Task<string> BulkLookupArticles(
-        [Description("Article numbers to look up (up to 200; entries may also be comma/newline/semicolon-separated)")]
+        [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list.")]
         string[] articles) =>
         Replies.WithToken(tokens, async token =>
         {
@@ -100,6 +122,9 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 return "ERROR: provide at least one article number";
             if (normalized.Count > MaxBulkArticles)
                 return $"ERROR: bulk_lookup_articles takes at most {MaxBulkArticles} articles per call (got more than {MaxBulkArticles}); split into batches of {MaxBulkArticles}";
+            // The catalogue truncates longer articles, which could resolve to a different part.
+            if (normalized.Any(article => article.Length > MaxArticleLength))
+                return $"ERROR: each article number must be at most {MaxArticleLength} characters long";
 
             var data = await api.BulkLookupArticles(normalized, token);
             var exact = new List<(string Article, JsonObject Comp)>();
@@ -195,8 +220,9 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 reply.AppendLine("Unmatched: " + string.Join(", ", unmatched));
 
             var exactIds = exact
-                .Select(e => Str(e.Comp, "id", "componentId"))
-                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Where(e => CanAddToLibrary(e.Comp))
+                .Select(e => Ids.Of(Str(e.Comp, "id", "componentId")))
+                .OfType<string>()
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
             if (exactIds.Count > 0)
@@ -267,7 +293,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
     internal static List<string> NormalizeArticles(IEnumerable<string>? raw)
     {
         var list = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (raw == null) return list;
 
         var entries = raw as IReadOnlyCollection<string> ?? raw.ToList();
@@ -413,6 +439,15 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         return pct.ToString("0.#", CultureInfo.InvariantCulture) + "%";
     }
 
+    private static bool? Flag(JsonObject obj, string key) =>
+        bool.TryParse(Str(obj, key), out bool value) ? value : null;
+
+    // Older catalogues omit pullable. An ENCY 2 row can be pulled into its own file
+    // but cannot be saved as a component in an online library.
+    private static bool CanAddToLibrary(JsonObject component) =>
+        Long(component, "encyVersion") != 2 &&
+        (!component.ContainsKey("pullable") || Flag(component, "pullable") == true);
+
     private static string FormatComponentBrief(JsonObject c, string fallbackId)
     {
         string id = Str(c, "id", "componentId") ?? fallbackId;
@@ -422,6 +457,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         if (Str(c, "section", "classCode") is { } section) details.Add(section);
         if (Dbl(c, "diameterMm", "diameter") is { } d) details.Add("Ø" + Replies.Mm(d) + " mm");
         if (Dbl(c, "lengthMm", "length", "overallLengthMm") is { } l) details.Add("L " + Replies.Mm(l) + " mm");
+        if (!CanAddToLibrary(c)) details.Add("cannot be added to a library");
         string idTag = !string.IsNullOrWhiteSpace(id) ? $" [id {id}]" : "";
         return details.Count > 0
             ? $"{name}{idTag} — {string.Join(", ", details)}"

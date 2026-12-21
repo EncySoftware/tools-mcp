@@ -23,6 +23,30 @@ internal static partial class EncyIpc
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate IntPtr CreateHelper();
 
+    private static string? Installation(Microsoft.Win32.SafeHandles.SafeProcessHandle handle)
+    {
+        int length = 32768;
+        var name = new StringBuilder(length);
+        if (handle.IsInvalid || !QueryFullProcessImageNameW(handle, 0, name, ref length))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot read the ENCY process path. Run MCP under the same Windows account as ENCY.");
+        return EncyInstallation.Check(name.ToString(), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetEnvironmentVariable(EncyInstallation.TrustedExeSetting));
+    }
+
+    internal static bool CanConnect(int pid)
+    {
+        try
+        {
+            using var handle = OpenProcess(0x1000, false, pid);
+            return Installation(handle) != null;
+        }
+        // A process can exit or be inaccessible while the other instances are still usable.
+        catch (Exception e) when (e is Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     internal static int Execute(string[] args)
     {
         try
@@ -32,17 +56,8 @@ internal static partial class EncyIpc
                 throw new ArgumentException("Invalid local ENCY command.");
             using var process = Process.GetProcessById(pid);
             using var handle = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-            int length = 32768;
-            var name = new StringBuilder(length);
-            if (handle.IsInvalid || !QueryFullProcessImageNameW(handle, 0, name, ref length))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot read the ENCY process path. Run MCP under the same Windows account as ENCY.");
-            var exe = name.ToString();
-            var bin = Path.GetDirectoryName(exe)!;
-            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ENCY Software");
-            if (!string.Equals(Path.GetFileName(exe), "ency.exe", StringComparison.OrdinalIgnoreCase)
-                || !bin.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(Path.GetFileName(bin), "Bin64", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Select a running ENCY installation in Program Files/ENCY Software.");
+            // Recheck even explicit PIDs in the worker immediately before loading the native library.
+            var bin = Installation(handle) ?? throw new ArgumentException(EncyInstallation.Unavailable);
             var file = Path.Combine(bin, "CAMIPC.Helper.Cam.dll");
             var lib = LoadLibraryExW(file, IntPtr.Zero, 0x100 | 0x1000);
             if (lib == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), $"Cannot load {file}.");

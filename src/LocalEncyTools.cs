@@ -254,9 +254,11 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                 try
                 {
                     if (instances.Length == 0) return "ERROR: open a project in ENCY first.";
-                    if (instances.Length != 1)
-                        return "ERROR: select an ENCY processId: " + string.Join(", ", instances.Select(p => $"{p.Id} {p.MainWindowTitle}"));
-                    pid = instances[0].Id;
+                    var available = instances.Where(p => EncyIpc.CanConnect(p.Id)).ToArray();
+                    if (available.Length == 0) return "ERROR: " + EncyInstallation.Unavailable;
+                    if (available.Length > 1)
+                        return "ERROR: select an ENCY processId: " + string.Join(", ", available.Select(p => $"{p.Id} {p.MainWindowTitle}"));
+                    pid = available[0].Id;
                 }
                 finally { foreach (var p in instances) p.Dispose(); }
             }

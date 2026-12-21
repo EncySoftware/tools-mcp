@@ -172,12 +172,13 @@ public class AdvancedAndEngineeringToolsTests
         }
         """)!.AsObject();
 
-        string reply = await Advanced().FindComponentAnalogs(srcId, page: 10_000, size: 50);
-        Assert.Contains("page 10001 of 12000", reply);
-        Assert.Contains("500001. [1%] LOW-MATCH", reply);
+        string reply = await Advanced().FindComponentAnalogs(srcId, page: 100, size: 50);
+        Assert.Contains("page 101 of 12000", reply);
+        Assert.Contains("5001. [1%] LOW-MATCH", reply);
         Assert.DoesNotContain("[100%] LOW-MATCH", reply);
-        Assert.Contains("500002. [100%] EXACT-MATCH", reply);
-        Assert.DoesNotContain("page=10001", reply); // capped at MaxPage
+        Assert.Contains("5002. [100%] EXACT-MATCH", reply);
+        Assert.DoesNotContain("Next page", reply);
+        Assert.StartsWith("ERROR:", await Advanced().FindComponentAnalogs(srcId, page: 101));
     }
 
     [Fact]
