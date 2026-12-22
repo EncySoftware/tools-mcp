@@ -52,7 +52,7 @@ internal static partial class EncyIpc
         try
         {
             if (args.Length < 2 || !int.TryParse(args[1], out int pid) ||
-                !(args is ["list", _] or ["import", _, _, _, _] or ["operations", _, _, _] or ["cutting", _, _, _, _, _, _, _, _] or ["cutting-preview", _, _, _, _, _, _, _, _] or ["cutting-context", _, _, _, _] or ["tool-plan", _, _] or ["assembly-simulation", _] or ["audit", _, _] or ["planning-audit", _, _] or ["selected-hole-features", _, _] or ["operation-context", _, _] or ["drill-context", _, _] or ["drill-assign", _, _, _, _] or ["mill-assign", _, _, _, _] or ["mill-context", _, _] or ["machine-fit", _, _, _, _, _, _, _] or ["machine-assign", _, _, _, _, _, _, _, _, _, _, _]))
+                !(args is ["list", _] or ["import", _, _, _, _] or ["operations", _, _, _] or ["cutting", _, _, _, _, _, _, _, _] or ["cutting-preview", _, _, _, _, _, _, _, _] or ["cutting-context", _, _, _, _] or ["tool-plan", _, _] or ["read-again", _, _, _, ..] or ["assembly-simulation", _] or ["audit", _, _] or ["planning-audit", _, _] or ["selected-hole-features", _, _] or ["operation-context", _, _] or ["drill-context", _, _] or ["drill-assign", _, _, _, _] or ["mill-assign", _, _, _, _] or ["mill-context", _, _] or ["machine-fit", _, _, _, _, _, _, _] or ["machine-assign", _, _, _, _, _, _, _, _, _, _, _]))
                 throw new ArgumentException("Invalid local ENCY command.");
             using var process = Process.GetProcessById(pid);
             using var handle = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
@@ -78,6 +78,7 @@ internal static partial class EncyIpc
             var path = project.Text("GetFilePath");
             var desk = new WorkerDesk(Console.In, Console.Out, Console.Error, ApprovalWords.OfThisWindows, LiveProjectChangeTools.ConfirmOnDesktop);
             if (Writes(args)) return WriteCommand(args, pid, app, project, assemblies, desk);
+            if (args[0] == "read-again") return ReadAgain(args, pid, app, project, assemblies, desk);
             if (args[0] == "tool-plan") return ToolPlanCommand(app, project, assemblies, pid, path, args[2], desk);
             if (args[0] == "assembly-simulation") return AssemblySimulation(helper, app, project, assemblies, path);
             if (args[0] is "audit" or "planning-audit")

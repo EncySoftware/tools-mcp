@@ -25,9 +25,8 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Directory.Delete(_folder, recursive: true);
     }
 
-    private WorkerDesk Desk(string input, TextWriter output, Func<bool>? answer = null, bool goAhead = true, bool russian = false) =>
-        new(new StringReader(goAhead ? $"{input}\n{LiveBatchWorker.Proceed}" : input), output, TextWriter.Null, new ApprovalWords(russian),
-            (_, text, _) => { _window = text; return answer!(); });
+    private WorkerDesk Desk(TextReader input, TextWriter output, Func<bool>? answer = null, bool russian = false, TextWriter? progress = null) =>
+        new(input, output, progress ?? TextWriter.Null, new ApprovalWords(russian), (_, text, _) => { _window = text; return answer!(); });
 
     /** The arguments the server gives the worker, and the line it sends it. */
     private (string[] Args, string Input) Command(string name)
@@ -49,12 +48,12 @@ public sealed class LiveWriteApprovalTests : IDisposable
     }
 
     /** A plan as the agent sends it once it has seen the preview. */
-    private ToolPlanRequest Confirmed()
+    private ToolPlanRequest Confirmed(params string[] operations)
     {
-        var request = new ToolPlanRequest(FakeEncy.ProjectPath, "metric",
-            [new(FakeEncy.Slot, "42", "guid-42", "slot", 12, 20, NoInsideCorner: true)]);
+        var request = new ToolPlanRequest(FakeEncy.ProjectPath, "metric", operations.DefaultIfEmpty(FakeEncy.Slot)
+            .Select(id => new ProjectToolChange(id, "42", "guid-42", "slot", 12, 20, NoInsideCorner: true)).ToArray());
         using var output = new StringWriter();
-        _ency.Run(["tool-plan", "7", "preview"], Desk(JsonSerializer.Serialize(request, AuditOutput.Json), output, goAhead: false));
+        _ency.Run(["tool-plan", "7", "preview"], Desk(new StringReader(JsonSerializer.Serialize(request, AuditOutput.Json)), output));
         var preview = JsonNode.Parse(output.ToString())!;
         Assert.Equal("ready", (string?)preview["status"]);
         return request with { PreviewId = (string?)preview["previewId"], Confirmed = true };
@@ -64,7 +63,9 @@ public sealed class LiveWriteApprovalTests : IDisposable
     {
         var (args, input) = Command(command);
         using var output = new StringWriter();
-        _ency.Run(args, Desk(input, output, answer, goAhead, russian));
+        using var server = new ServerLine(goAhead ? [input, LiveBatchWorker.Proceed] : [input]);
+        if (!goAhead) server.HangUp();
+        _ency.Run(args, Desk(server, output, answer, russian));
         return output.ToString().Trim();
     }
 
@@ -142,7 +143,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     {
         var (args, input) = Command(command);
         Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, null);
-        Assert.Throws<InvalidOperationException>(() => _ency.Run(args, Desk(input, TextWriter.Null, () => true)));
+        Assert.Throws<InvalidOperationException>(() => _ency.Run(args, Desk(new StringReader(input), TextWriter.Null, () => true)));
         Assert.Null(_window);
         Assert.Empty(_ency.Writes);
     }
@@ -277,4 +278,118 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal("appliedWithWarning", (string?)reply["status"]);
         Assert.Equal("ENCY reported an error.", (string?)reply["outcomes"]![0]!["detail"]);
     }
+
+    [Fact]
+    public void AnImportThatEndsWithAnErrorNamesTheToolsThatAreThere()
+    {
+        _ency.OnWrite = _ => { _ency.Installed.Add(new(7, "MC326-12")); throw new InvalidOperationException("Time is out."); };
+        var reply = JsonNode.Parse(Run("import", () => true))!;
+        Assert.Equal("appliedWithWarning", (string?)reply["status"]);
+        Assert.Equal("Time is out.", (string?)reply["outcomes"]![0]!["detail"]);
+        Assert.EndsWith("New in the magazines: Turret T#7 — MC326-12", (string?)reply["detail"]);
+    }
+
+    // ------------------------------------------------------------------ when the call ends or ENCY is late
+
+    /** The server hangs up between the yes and the write: the person asked for nothing any more. */
+    [Theory, MemberData(nameof(Commands))]
+    public void ACallThatEndsAfterTheYesWritesNothing(string command)
+    {
+        var (args, input) = Command(command);
+        using var output = new StringWriter();
+        using var server = new ServerLine(input, LiveBatchWorker.Proceed);
+        _ency.Run(args, Desk(server, output, () => {
+            _ency.OnRead = server.WaitUntilHeard; // while the project is read once more before the write
+            server.HangUp();
+            return true;
+        }));
+        Assert.Empty(_ency.Writes);
+        var outcome = JsonNode.Parse(output.ToString())!["outcomes"]![0]!;
+        Assert.Equal("notApplied", (string?)outcome["status"]);
+        Assert.Equal("The call ended before this was written.", (string?)outcome["detail"]);
+    }
+
+    [Fact]
+    public void ACallThatEndsStopsTheNextChangeOfAPlan()
+    {
+        string input = JsonSerializer.Serialize(Confirmed(FakeEncy.Slot, FakeEncy.Side), AuditOutput.Json);
+        using var output = new StringWriter();
+        using var server = new ServerLine(input, LiveBatchWorker.Proceed);
+        _ency.OnWrite = _ => { server.HangUp(); server.WaitUntilHeard(); };
+        _ency.Run(["tool-plan", "7", "apply"], Desk(server, output, () => true));
+        Assert.Single(_ency.Writes);
+        var reply = JsonNode.Parse(output.ToString())!;
+        Assert.Equal("partial", (string?)reply["status"]);
+        Assert.Equal(["applied", "notApplied"], reply["outcomes"]!.AsArray().Select(o => (string)o!["status"]!));
+    }
+
+    /** The worker makes its change; all that is left of it is the line that says it began. A second reading has to tell the rest. */
+    private JsonNode ReadAgain(string command, Action? meanwhile = null)
+    {
+        var (args, input) = Command(command);
+        using var progress = new StringWriter();
+        using (var server = new ServerLine(input, LiveBatchWorker.Proceed))
+            _ency.Run(args, Desk(server, TextWriter.Null, () => true, progress: progress));
+        string started = progress.ToString().Split('\n').Single(l => l.Contains("\"starting\""))[ApprovedWrites.Checkpoint.Length..].Trim();
+        int written = _ency.Writes.Count;
+        meanwhile?.Invoke();
+        using var output = new StringWriter();
+        _ency.Run(["read-again", "7", args[0], .. args[2..]], Desk(new StringReader($"{input}\n[{started}]\n"), output));
+        Assert.Equal(written, _ency.Writes.Count);
+        return Assert.Single(JsonNode.Parse(output.ToString())!.AsArray())!;
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void ASecondReadingFindsAChangeThatWasMade(string command)
+    {
+        // the person goes on working meanwhile: another operation is selected
+        var outcome = ReadAgain(command, () => _ency.Selected = command == "drill-assign" ? FakeEncy.Slot : FakeEncy.Holes);
+        Assert.Equal("applied", (string?)outcome["status"]);
+        if (command == "import") Assert.Equal("New in the magazines: Turret T#1 — MC326-12; Turret T#2 — DC150-06", (string?)outcome["detail"]);
+        else Assert.Equal(command == "drill-assign" ? "Bolt holes" : "Slot roughing", (string?)outcome["operation"]);
+        Assert.Null(outcome["before"]);
+    }
+
+    /** There is little time for it, so the operations that nobody had come to are left alone. */
+    [Fact]
+    public void ASecondReadingReadsOnlyWhatHadBegun()
+    {
+        string plan = JsonSerializer.Serialize(Confirmed(FakeEncy.Slot, FakeEncy.Side), AuditOutput.Json);
+        _ency.Operations.RemoveAll(o => o.GetId() == FakeEncy.Side);
+        _ency.Operations[0].ToolId = "42";
+        string begun = JsonSerializer.Serialize(new[] { new ChangeOutcome(FakeEncy.Slot, "starting") { Before = "old" } }, AuditOutput.Json);
+        int readings = 0;
+        _ency.OnRead = () => readings++;
+        using var output = new StringWriter();
+        _ency.Run(["read-again", "7", "tool-plan", "apply"], Desk(new StringReader($"{plan}\n{begun}\n"), output));
+        Assert.Equal("applied", (string?)JsonNode.Parse(output.ToString())![0]!["status"]);
+        Assert.Equal(2, readings); // the project, and the one operation
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void ASecondReadingFindsThatNothingWasMade(string command)
+    {
+        _ency.Ignores = true;
+        Assert.Equal("notApplied", (string?)ReadAgain(command)["status"]);
+    }
+
+    [Theory]
+    [InlineData("machine-assign")]
+    [InlineData("mill-assign")]
+    [InlineData("tool-plan")]
+    [InlineData("cutting")]
+    public void WhatIsNeitherOldNorRequestedStaysUnknown(string command)
+    {
+        var outcome = ReadAgain(command, () => {
+            _ency.Operations[0].ToolId = "43";
+            _ency.Operations[0].Values["ConditionsSection.Spindle.Speed.RPM"] = 1234d;
+        });
+        Assert.Equal("stateUnknown", (string?)outcome["status"]);
+        Assert.Contains("neither", (string?)outcome["detail"]);
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void AnotherProjectSaysNothingAboutTheWrite(string command) =>
+        Assert.Contains("project changed", Assert.ThrowsAny<Exception>(() =>
+            ReadAgain(command, () => _ency.ActivePath = Path.GetFullPath("/parts/other.stcp"))).Message);
 }

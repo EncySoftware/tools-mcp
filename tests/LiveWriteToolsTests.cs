@@ -16,15 +16,16 @@ using static TestIds;
 [SupportedOSPlatform("windows")]
 public sealed class LiveWriteToolsTests : IDisposable
 {
-    private const string Answer = "TOOLS_MCP_TEST_ANSWER", Log = "TOOLS_MCP_TEST_LOG";
+    private const string Answer = "TOOLS_MCP_TEST_ANSWER", Later = "TOOLS_MCP_TEST_LATER", Folder = "TOOLS_MCP_TEST_FOLDER";
     private static readonly string Cutter = G("cutter"), Shelf = G("shelf");
 
     public static readonly TheoryData<string> Tools = new() { "import_project_gtc", "install_shelf_in_project", "apply_operation_cutting",
         "assign_installed_operation_tool", "assign_operation_mill", "assign_operation_drill", "apply_project_tool_changes" };
 
     private readonly Dictionary<string, string?> _environment =
-        new[] { Answer, Log, LiveProjectChangeTools.Setting }.ToDictionary(n => n, Environment.GetEnvironmentVariable);
+        new[] { Answer, Later, Folder, LiveProjectChangeTools.Setting }.ToDictionary(n => n, Environment.GetEnvironmentVariable);
     private readonly Func<System.Diagnostics.ProcessStartInfo> _program = LocalEncyTools.Program;
+    private readonly LiveBatchWorker.Limits _limits = LiveBatchWorker.Limits.Usual;
     private readonly string _folder = Directory.CreateTempSubdirectory("tools-mcp-writes").FullName;
     private readonly bool _downloads = Directory.Exists(SavedFiles.DefaultFolder);
     private readonly string _shelfName = "tools-mcp-test-" + Guid.NewGuid().ToString("N");
@@ -36,7 +37,7 @@ public sealed class LiveWriteToolsTests : IDisposable
     public LiveWriteToolsTests()
     {
         Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, "1");
-        Environment.SetEnvironmentVariable(Log, Path.Combine(_folder, "worker.json"));
+        Environment.SetEnvironmentVariable(Folder, _folder);
         LocalEncyTools.Program = () => LiveBatchWorkerTests.Helper();
         // a name of its own, so that the copy the tool keeps belongs to this test alone
         _toolFile = File.ReadAllBytes(FakeEncy.ToolFile(_folder, "Walter " + _shelfName));
@@ -56,6 +57,7 @@ public sealed class LiveWriteToolsTests : IDisposable
     {
         foreach (var (name, value) in _environment) Environment.SetEnvironmentVariable(name, value);
         LocalEncyTools.Program = _program;
+        LiveBatchWorker.Limits.Usual = _limits;
         File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EncyToolsCatalog", "drill-files",
             Convert.ToHexString(SHA256.HashData(_toolFile)) + ".sc12tool"));
         if (Directory.Exists(SavedFiles.DefaultFolder))
@@ -99,39 +101,67 @@ public sealed class LiveWriteToolsTests : IDisposable
     internal static int Worker(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        string folder = Environment.GetEnvironmentVariable(Folder)!, answer = Environment.GetEnvironmentVariable(Answer) ?? "";
+        void Signal() => File.WriteAllText(Path.Combine(folder, "signal"), "");
         var ency = new FakeEncy { Pid = int.Parse(args[1], CultureInfo.InvariantCulture) };
-        if (args[0] == "drill-assign") ency.Selected = FakeEncy.Holes;
+        if (args.Contains("drill-assign")) ency.Selected = FakeEncy.Holes;
+        if (answer == "yes, but ENCY is stuck") ency.OnWrite = _ => { Signal(); Thread.Sleep(Timeout.Infinite); };
+        if (answer == "yes, but ENCY is slow") ency.OnWrite = _ => { Signal(); Thread.Sleep(500); };
         string? window = null;
         int before = 0;
-        var desk = new WorkerDesk(Console.In, Console.Out, Console.Error, new ApprovalWords(false), (_, text, _) => {
+        bool closed = false;
+        var desk = new WorkerDesk(Console.In, Console.Out, Console.Error, new ApprovalWords(false), (_, text, disconnected) => {
             (window, before) = (text.Body, ency.Writes.Count);
-            string? answer = Environment.GetEnvironmentVariable(Answer);
             if (answer == "nowhere to ask") throw new InvalidOperationException("The confirmation window cannot open here.");
-            return answer == "yes";
+            if (answer != "none yet") return answer.StartsWith("yes", StringComparison.Ordinal);
+            Signal();
+            closed = SpinWait.SpinUntil(disconnected, TimeSpan.FromSeconds(20));
+            return false;
         });
-        try { return ency.Run(args, desk); }
+        try
+        {
+            if (args[0] == "read-again") desk = desk with { In = new StringReader(Meanwhile(ency, args, Console.In.ReadToEnd())) };
+            return ency.Run(args, desk);
+        }
         catch (Exception e)
         {
             Console.Error.WriteLine(e.GetBaseException().Message);
             return 1;
         }
-        finally { File.WriteAllText(Environment.GetEnvironmentVariable(Log)!, JsonSerializer.Serialize(new { window, before, writes = ency.Writes })); }
+        finally { File.WriteAllText(Path.Combine(folder, "worker.json"), JsonSerializer.Serialize(new { window, before, closed, writes = ency.Writes })); }
     }
 
-    private async Task<string> Call(string tool)
+    /** What became of the write in ENCY after its worker was stopped. The worker that reads again has an ENCY of its own, so it is done over there. */
+    private static string Meanwhile(FakeEncy ency, string[] args, string input)
+    {
+        ency.OnWrite = null;
+        if (Environment.GetEnvironmentVariable(Later) == "busy") Thread.Sleep(Timeout.Infinite);
+        if (Environment.GetEnvironmentVariable(Later) == "made")
+        {
+            using var server = new ServerLine(input.Split('\n')[0], LiveBatchWorker.Proceed);
+            ency.Run([args[2], args[1], .. args[3..]], new WorkerDesk(server, TextWriter.Null, TextWriter.Null, new ApprovalWords(false), (_, _, _) => true));
+            ency.Writes.Clear();
+        }
+        return input;
+    }
+
+    private async Task<string> Call(string tool, CancellationToken cancel = default)
     {
         string path = FakeEncy.ProjectPath;
         ProjectToolChange[] changes = [new(FakeEncy.Slot, "42", "guid-42", "slot", 12, 20, NoInsideCorner: true)];
         return await (tool switch
         {
-            "import_project_gtc" => _tools.ImportProjectGtc(_pid, path, FakeEncy.Package(_folder, "MC326-12")),
-            "install_shelf_in_project" => _tools.InstallShelfInProject(Shelf, _pid, path),
-            "apply_operation_cutting" => _tools.ApplyOperationCutting(Cutter, 1, "maximum", "rpm", "mm/min", _pid, path, FakeEncy.Slot, "metric"),
-            "assign_installed_operation_tool" => _tools.AssignInstalledOperationTool(_pid, path, FakeEncy.Slot, "42", "guid-42", "metric", "slot", 12, 20),
-            "assign_operation_mill" => _tools.AssignOperationMill(_pid, path, FakeEncy.Slot, Cutter),
-            "assign_operation_drill" => _tools.AssignOperationDrill(_pid, path, FakeEncy.Holes, Cutter),
+            "import_project_gtc" => _tools.ImportProjectGtc(_pid, path, FakeEncy.Package(_folder, "MC326-12"), cancellationToken: cancel),
+            "install_shelf_in_project" => _tools.InstallShelfInProject(Shelf, _pid, path, cancellationToken: cancel),
+            "apply_operation_cutting" => _tools.ApplyOperationCutting(Cutter, 1, "maximum", "rpm", "mm/min", _pid, path, FakeEncy.Slot, "metric",
+                cancellationToken: cancel),
+            "assign_installed_operation_tool" => _tools.AssignInstalledOperationTool(_pid, path, FakeEncy.Slot, "42", "guid-42", "metric", "slot", 12, 20,
+                cancellationToken: cancel),
+            "assign_operation_mill" => _tools.AssignOperationMill(_pid, path, FakeEncy.Slot, Cutter, cancellationToken: cancel),
+            "assign_operation_drill" => _tools.AssignOperationDrill(_pid, path, FakeEncy.Holes, Cutter, cancellationToken: cancel),
             "apply_project_tool_changes" => new LiveProjectChangeTools().ApplyProjectToolChanges(_pid, path, "metric", changes,
-                (string)JsonNode.Parse(await _tools.PreviewProjectToolChanges(_pid, path, "metric", changes))!["previewId"]!, confirmed: true),
+                (string)JsonNode.Parse(await _tools.PreviewProjectToolChanges(_pid, path, "metric", changes))!["previewId"]!, confirmed: true,
+                cancellationToken: cancel),
             _ => throw new ArgumentException(tool)
         });
     }
@@ -161,6 +191,56 @@ public sealed class LiveWriteToolsTests : IDisposable
         Assert.Single(worked["writes"]!.AsArray());
         Assert.DoesNotContain("ERROR", reply);
         Assert.DoesNotContain("declined", reply);
+    }
+
+    // ------------------------------------------------------------------ a call that is cancelled
+
+    /** Cancels the call once the worker has got as far as the test needs it. */
+    private async Task<string> Cancelled(string tool, string answer)
+    {
+        Environment.SetEnvironmentVariable(Answer, answer);
+        using var call = new CancellationTokenSource();
+        var reply = Call(tool, call.Token);
+        for (var end = DateTime.UtcNow.AddSeconds(20); !File.Exists(Path.Combine(_folder, "signal")) && DateTime.UtcNow < end;) await Task.Delay(20);
+        await Task.Delay(300); // the server hears of the window a moment after the test does
+        await call.CancelAsync();
+        return await reply;
+    }
+
+    [Theory, MemberData(nameof(Tools))]
+    public async Task CancellingTheCallClosesTheWindow(string tool)
+    {
+        var reply = JsonNode.Parse((await Cancelled(tool, "none yet")).Split('\n')[0])!;
+        var worked = Worked();
+        Assert.True((bool)worked["closed"]!);
+        Assert.Empty(worked["writes"]!.AsArray());
+        Assert.Equal("notApplied", (string?)reply["status"]);
+        Assert.Equal("The call was cancelled. Nothing was written.", (string?)reply["detail"]);
+    }
+
+    /** ENCY goes on with a write it has begun, whatever becomes of the worker: only the project can tell how it ended. */
+    [Theory]
+    [InlineData("made", "interrupted", "applied")]
+    [InlineData("not made", "notApplied", "notApplied")]
+    [InlineData("busy", "interrupted", "stateUnknown")]
+    public async Task AStoppedWriteIsReadAgain(string later, string status, string outcome)
+    {
+        Environment.SetEnvironmentVariable(Later, later);
+        LiveBatchWorker.Limits.Usual = _limits with { Finish = TimeSpan.FromMilliseconds(200), ReadAgain = TimeSpan.FromSeconds(later == "busy" ? 1 : 20) };
+        var reply = JsonNode.Parse(await Cancelled("assign_operation_mill", "yes, but ENCY is stuck"))!;
+        Assert.Equal(status, (string?)reply["status"]);
+        Assert.StartsWith("The call was cancelled.", (string?)reply["detail"]);
+        var one = Assert.Single(reply["outcomes"]!.AsArray())!;
+        Assert.Equal(outcome, (string?)one["status"]);
+        Assert.Equal("Slot roughing", (string?)one["operation"]);
+        Assert.Null(one["before"]);
+    }
+
+    [Fact]
+    public async Task ACancelledCallLetsABegunWriteFinish()
+    {
+        string reply = await Cancelled("assign_operation_mill", "yes, but ENCY is slow");
+        Assert.StartsWith("Assigned project tool 103 to Slot roughing", reply);
     }
 
     [Fact]

@@ -26,6 +26,7 @@ internal sealed record WorkerDesk(TextReader In, TextWriter Out, TextWriter Erro
 internal static class ApprovedWrites
 {
     internal const string Checkpoint = "MCP_TOOL_OUTCOME ";
+    internal const string Ended = "The call ended before this was written.";
     internal const string Declined = "The person did not confirm this in the window. Nothing was written. Ask them before repeating it.";
 
     /// <summary>
@@ -34,14 +35,16 @@ internal static class ApprovedWrites
     /// </summary>
     /// <param name="write">Makes the change and names the state it leaves, or null when it has checked that itself.</param>
     /// <param name="arrived">Whether a later reading shows the change: yes, no, or something else altogether.</param>
+    /// <param name="ended">Whether the call has ended. From then on nothing more is begun.</param>
     internal static (string Status, List<ChangeOutcome> Outcomes) Run(IReadOnlyList<PlannedWrite> rows,
         Func<PlannedWrite, PlannedWrite> reread, Func<PlannedWrite, string?> write,
-        Func<PlannedWrite, string, bool?>? arrived = null, Action<ChangeOutcome>? report = null)
+        Func<PlannedWrite, string, bool?>? arrived = null, Action<ChangeOutcome>? report = null, Func<bool>? ended = null)
     {
         var results = new List<ChangeOutcome>();
         void Record(ChangeOutcome outcome) { results.Add(outcome); report?.Invoke(outcome); }
-        bool stop = false, changed = false;
+        bool stop = false, changed = false, cut = false;
         foreach (var row in rows) {
+            if (cut) { Record(row.Outcome("notApplied", Ended)); continue; }
             if (stop) { Record(row.Outcome("skipped")); continue; }
             string? before = null;
             try {
@@ -51,7 +54,9 @@ internal static class ApprovedWrites
                     stop = true; continue;
                 }
                 if (current.Now == current.Wanted) { Record(row.Outcome("unchanged")); continue; }
-                report?.Invoke(row.Outcome("starting"));
+                cut = ended?.Invoke() == true;
+                if (cut) { Record(row.Outcome("notApplied", Ended)); continue; }
+                report?.Invoke(row.Outcome("starting") with { Before = current.Now });
                 before = current.Now;
                 if (write(current) is { } wanted) {
                     var actual = reread(row);
@@ -72,7 +77,7 @@ internal static class ApprovedWrites
                 Record(row.Outcome(status, LiveBatchWorker.Reason(e.GetBaseException().Message))); stop = true;
             }
         }
-        if (!stop) return ("complete", results);
+        if (!stop && !cut) return ("complete", results);
         bool partial = changed || results.Any(r => r.Status is "stateUnknown" or "changedUnexpectedly");
         return (partial ? "partial" : "stopped", results);
     }
@@ -81,29 +86,53 @@ internal static class ApprovedWrites
 
     private static bool? Arrived(PlannedWrite now, string before) => now.Now == now.Wanted ? true : now.Now == before ? false : null;
 
-    /// <summary>The reply for a worker that ended without one, from what it had reported until then.</summary>
+    private static string Key(ChangeOutcome outcome) => outcome.OperationId ?? outcome.Package ?? "";
+
+    /// <summary>What the worker last said of each change, for a worker that ended without a reply.</summary>
     /// <param name="targets">What the command was to change, for a worker that never came to name it.</param>
-    internal static string Interrupted(IReadOnlyList<ChangeOutcome> targets, string stderr, string reason, string status = "notApplied")
+    internal static List<ChangeOutcome> LastKnown(IReadOnlyList<ChangeOutcome> targets, string stderr)
     {
-        static string Key(ChangeOutcome outcome) => outcome.OperationId ?? outcome.Package ?? "";
         var states = targets.ToDictionary(Key, t => t);
         foreach (string line in stderr.Split('\n')) {
             if (!line.StartsWith(Checkpoint, StringComparison.Ordinal)) continue;
             try {
-                var item = JsonSerializer.Deserialize<ChangeOutcome>(line[Checkpoint.Length..], AuditOutput.Json);
-                if (item != null) states[Key(item)] = item.Status == "starting" ? item with { Status = "stateUnknown" } : item;
+                if (JsonSerializer.Deserialize<ChangeOutcome>(line[Checkpoint.Length..], AuditOutput.Json) is { } item) states[Key(item)] = item;
             } catch (JsonException) { /* The worker may stop partway through its last checkpoint. */ }
         }
-        var outcomes = targets.Select(t => states[Key(t)]).ToList();
+        return targets.Select(t => states[Key(t)]).ToList();
+    }
+
+    /// <summary>Puts what a second reading found in the place of the writes that had begun.</summary>
+    internal static List<ChangeOutcome> Settled(IReadOnlyList<ChangeOutcome> outcomes, IReadOnlyList<ChangeOutcome> read) =>
+        outcomes.Select(o => o.Status != "starting" ? o : read.FirstOrDefault(r => Key(r) == Key(o)) ?? Unknown(o)).ToList();
+
+    internal static ChangeOutcome Unknown(ChangeOutcome begun, string? why = null) => begun with { Status = "stateUnknown", Detail = why, Before = null };
+
+    /// <summary>What a later reading says of a write that had begun.</summary>
+    /// <param name="found">What to add about a change that is there, given the state before it.</param>
+    internal static ChangeOutcome Settle(PlannedWrite now, ChangeOutcome begun, Func<PlannedWrite, string, bool?>? arrived = null, Func<string, string?>? found = null)
+    {
+        if (begun.Before == null || Unreadable(now)) return Unknown(begun, now.Problem);
+        return (arrived ?? Arrived)(now, begun.Before) switch
+        {
+            true => begun with { Status = "applied", Detail = found?.Invoke(begun.Before), Before = null },
+            false => begun with { Status = "notApplied", Detail = null, Before = null },
+            null => Unknown(begun, "It is neither as it was before nor as requested.")
+        };
+    }
+
+    /// <summary>The reply for a worker that ended without one.</summary>
+    internal static string Interrupted(IReadOnlyList<ChangeOutcome> outcomes, string reason, string status = "notApplied")
+    {
         bool untouched = outcomes.All(o => o.Status == "notApplied");
-        string advice = untouched ? "Nothing was written." : "Read the project again before repeating what is left.";
         return JsonSerializer.Serialize(new { status = untouched ? status : "interrupted", outcomes,
-            detail = reason.Length == 0 ? advice : reason + " " + advice }, AuditOutput.Json);
+            detail = reason + " " + (untouched ? "Nothing was written." : "Read the project again before repeating what is left.") }, AuditOutput.Json);
     }
 
     /// <summary>What to make of a single change that was not simply made.</summary>
     internal static string? Advice(string status) => status switch
     {
+        "notApplied" => "Nothing was written.",
         "stale" => "Nothing was written. Read the project again before repeating this.",
         "failed" => "ENCY did not make the change.",
         "appliedWithWarning" => "The change is in the project, but ENCY reported a problem with it.",

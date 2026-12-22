@@ -90,8 +90,9 @@ public class ProjectToolChangePlanTests
         var rows=new[]{Row(Change()),Row(Change()),Row(Change())};
         string Line(int i,string status)=>ApprovedWrites.Checkpoint+
             System.Text.Json.JsonSerializer.Serialize(new ChangeOutcome(rows[i].Change.OperationId,status),AuditOutput.Json);
-        var result=System.Text.Json.Nodes.JsonNode.Parse(ApprovedWrites.Interrupted(ProjectToolChangePlan.NotApplied(Request(rows)),
-            string.Join("\n",Line(0,"applied"),Line(1,"starting"),"native error"),"native error"))!;
+        var known=ApprovedWrites.LastKnown(ProjectToolChangePlan.NotApplied(Request(rows)),
+            string.Join("\n",Line(0,"applied"),Line(1,"starting"),"native error"));
+        var result=System.Text.Json.Nodes.JsonNode.Parse(ApprovedWrites.Interrupted(ApprovedWrites.Settled(known,[]),"native error"))!;
         Assert.Equal("interrupted",(string?)result["status"]);
         Assert.Equal(new[]{"applied","stateUnknown","notApplied"},result["outcomes"]!.AsArray().Select(n=>(string?)n!["status"]));
     }

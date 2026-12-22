@@ -17,6 +17,8 @@ internal static partial class EncyIpc
         public Func<string?> Effects { get; init; } = () => null;
         /// <summary>What a failed write can leave in the project all the same.</summary>
         public string? Remains { get; init; }
+        /// <summary>What a later reading adds about a change it finds, given the state before the write.</summary>
+        public Func<string, string?>? Found { get; init; }
     }
 
     internal static bool Writes(string[] args) =>
@@ -27,16 +29,7 @@ internal static partial class EncyIpc
         if (!LiveProjectChangeTools.Enabled) throw new InvalidOperationException("Writing to the open ENCY project is disabled.");
         string path = project.Text("GetFilePath");
         if (args[0] == "tool-plan") return ToolPlanCommand(app, project, runtime, pid, path, args[2], desk);
-        // The server sends what the site says about the request; the arguments come from the agent.
-        string input = desk.In.ReadLine() ?? "";
-        var write = args[0] switch
-        {
-            "import" => PackageWrite(args, app, project, path, desk.Words),
-            "cutting" => CuttingWrite(args, app, project, runtime, path, desk.Words,
-                input.Length == 0 ? null : JsonSerializer.Deserialize<CuttingSource>(input, AuditOutput.Json)),
-            "machine-assign" => InstalledToolWrite(args, app, project, runtime, path, desk.Words),
-            _ => ToolFileWrite(args, app, project, runtime, path, desk.Words)
-        };
+        var write = SingleWrite(args, app, project, runtime, path, desk.Words, desk.In.ReadLine() ?? "");
         var row = write.Read();
         if (row.Problem != null) throw new InvalidOperationException(row.Problem);
         if (row.Now == row.Wanted)
@@ -45,28 +38,68 @@ internal static partial class EncyIpc
             return 0;
         }
         // No ENCY lock is held while the person decides.
-        if (!Approved(desk, pid, path, [row], write.Effects()))
+        if (Approved(desk, pid, path, [row], write.Effects()) is not { } ended)
         {
             desk.Out.WriteLine(ApprovedWrites.Reply("declined", row.Outcome("notApplied"), ApprovedWrites.Declined));
             return 0;
         }
         using (new SoleWriter(pid))
         {
-            var outcome = ApprovedWrites.Run([row], _ => ReadNow(write, row), _ => write.Write(), write.Arrived, desk.Report).Outcomes[0];
+            var outcome = ApprovedWrites.Run([row], _ => ReadNow(write, row), _ => write.Write(), write.Arrived, desk.Report, ended).Outcomes[0];
             string? advice = ApprovedWrites.Advice(outcome.Status);
             if (outcome.Status == "failed" && write.Remains != null) advice += " " + write.Remains;
+            if (outcome.Status == "appliedWithWarning" && write.Found != null) advice += " " + write.Found(row.Now);
             desk.Out.WriteLine(outcome.Status == "applied" ? write.Done() : ApprovedWrites.Reply(outcome.Status, outcome, advice));
         }
         return 0;
     }
 
+    // The server sends what the site says about the request; the arguments come from the agent.
+    private static ProjectWrite SingleWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words, string input) =>
+        args[0] switch
+        {
+            "import" => PackageWrite(args, app, project, path, words),
+            "cutting" => CuttingWrite(args, app, project, runtime, path, words, input.Length == 0 ? null : JsonSerializer.Deserialize<CuttingSource>(input, AuditOutput.Json)),
+            "machine-assign" => InstalledToolWrite(args, app, project, runtime, path, words),
+            _ => ToolFileWrite(args, app, project, runtime, path, words)
+        };
+
+    /// <summary>
+    /// Tells by the project what became of the writes a stopped worker had begun. It writes nothing. ENCY takes calls in their
+    /// order, so the project answers here only after it has finished with what that worker had asked.
+    /// </summary>
+    /// <param name="args">read-again, the process, and the command with its arguments.</param>
+    internal static int ReadAgain(string[] args, int pid, Handle app, Handle project, AssemblyLoadContext runtime, WorkerDesk desk)
+    {
+        string[] command = [args[2], args[1], .. args[3..]];
+        string path = project.Text("GetFilePath"), input = desk.In.ReadLine() ?? "";
+        var begun = JsonSerializer.Deserialize<ChangeOutcome[]>(desk.In.ReadLine() ?? "", AuditOutput.Json) ?? [];
+        IEnumerable<ChangeOutcome> outcomes;
+        if (command[0] == "tool-plan")
+        {
+            var request = JsonSerializer.Deserialize<ToolPlanRequest>(input, AuditOutput.Json) ?? throw new ArgumentException("Missing plan.");
+            var changes = request.Changes.Where(c => begun.Any(b => b.OperationId == c.OperationId)).ToArray();
+            var rows = RunToolPlan(app, project, runtime, pid, path, "preview", request with { Changes = changes }).Rows;
+            outcomes = begun.Select(b => ApprovedWrites.Settle(ProjectToolChangePlan.Planned(rows.First(r => r.Change.OperationId == b.OperationId)), b));
+        }
+        else
+        {
+            var write = SingleWrite(command, app, project, runtime, path, desk.Words, input);
+            var now = write.Read();
+            outcomes = begun.Select(b => ApprovedWrites.Settle(now, b, write.Arrived, write.Found));
+        }
+        desk.Out.WriteLine(JsonSerializer.Serialize(outcomes, AuditOutput.Json));
+        return 0;
+    }
+
     /// <summary>The one door to a write in an open project: the person's yes in the window, while the call is still alive.</summary>
-    private static bool Approved(WorkerDesk desk, int pid, string path, IReadOnlyList<PlannedWrite> rows, string? effects)
+    /// <returns>Null for a no. After a yes, whether the call has ended since.</returns>
+    private static Func<bool>? Approved(WorkerDesk desk, int pid, string path, IReadOnlyList<PlannedWrite> rows, string? effects)
     {
         // From here on the server can name what was asked, whatever becomes of this worker.
         foreach (var row in rows) desk.Report(row.Outcome("notApplied"));
         var text = desk.Words.Window(path, rows, effects);
-        return LiveBatchWorker.RequestConsent(desk.In, desk.Error, disconnected => desk.Ask(pid, text, disconnected));
+        return LiveBatchWorker.RequestConsent(desk.In, desk.Error, disconnected => desk.Ask(pid, text, disconnected)) ? LiveBatchWorker.Ended(desk.In) : null;
     }
 
     // What cannot be read any more is not what the window showed.
@@ -219,7 +252,7 @@ internal static partial class EncyIpc
             var after = choice == null ? null : Binding(choice);
             bool selected = IsSelected(project, id), suitable = SuitableCycle(xml, search.Mill);
             return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, before, after }),
-                before == null ? "" : ProjectToolChangePlan.Digest(before), after == null ? null : ProjectToolChangePlan.Digest(after),
+                before == null ? "none" : ProjectToolChangePlan.Digest(before), after == null ? null : ProjectToolChangePlan.Digest(after),
                 ProjectToolChangePlan.Digest(after), words.ToolChange(operation, id, before, after),
                 !selected ? NotSelected : !suitable ? "Selected operation does not match the search." : after == null ? "Installed tool or geometry changed." : null);
         }
@@ -311,19 +344,26 @@ internal static partial class EncyIpc
         if (!Path.IsPathFullyQualified(zip) || !File.Exists(zip) || !Path.GetExtension(zip).Equals(".zip", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Pass the absolute path to a local GTC .zip file.");
         var products = ImportedFiles.Products(zip);
+        var nodes = new Dictionary<int, Handle>();
+        List<int> Added(string before) => nodes.Keys.Except(before.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(id => int.Parse(id, CultureInfo.InvariantCulture))).Order().ToList();
 
         PlannedWrite Read()
         {
             if (!string.Equals(app.Object("GetActiveProject").Text("GetFilePath"), path, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Active project changed.");
             var tools = project.Object("get_MachineTools");
-            var nodes = new List<int>();
+            nodes.Clear();
             for (int i = 0, magazines = tools.Count("GetMagazinesCount"); i < magazines; i++)
             {
                 var place = tools.Object("GetMagazine", i);
-                for (int j = 0, count = place.Count("GetToolsCount"); j < count; j++) nodes.Add(place.Object("GetTool", j).Count("get_NodeID"));
+                for (int j = 0, count = place.Count("GetToolsCount"); j < count; j++)
+                {
+                    var node = place.Object("GetTool", j);
+                    nodes[node.Count("get_NodeID")] = node;
+                }
             }
-            string installed = string.Join(',', nodes.Order()), hash = Sha256(zip);
+            string installed = string.Join(',', nodes.Keys.Order()), hash = Sha256(zip);
             return new(null, Path.GetFileName(zip), ProjectToolChangePlan.Digest(new { path, installed, magazine, hash }), installed, null, hash,
                 words.Package(zip, magazine, products));
         }
@@ -343,7 +383,12 @@ internal static partial class EncyIpc
             return null; // ENCY's own list of what it installed is the read-back
         }
 
-        return new(Read, Write, () => reply) { Arrived = (now, before) => now.Now != before };
+        return new(Read, Write, () => reply)
+        {
+            Arrived = (now, before) => now.Now == before ? false : Added(before).Count > 0 ? true : null,
+            Found = before => "New in the magazines: " + string.Join("; ", Added(before).Take(50).Select(id => Tool(nodes[id])))
+                + (Added(before).Count > 50 ? $"; and {Added(before).Count - 50} more" : "")
+        };
     }
 
     private static string Sha256(string file)

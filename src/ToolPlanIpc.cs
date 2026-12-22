@@ -75,8 +75,8 @@ internal static partial class EncyIpc
                 // This preview has released its ENCY mutex. No owner HWND, setter or write lock exists during the wait.
                 var rows = report.Rows.Select(r => ProjectToolChangePlan.Planned(r,
                     desk.Words.ToolChange(r.OperationName,r.Change.OperationId,r.Before,r.After))).ToList();
-                report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source)))
-                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,desk:desk)
+                report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source))) is { } ended
+                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,report:desk.Report,ended:ended)
                     : report with {Status="declined", Outcomes=rows.Select(r => r.Outcome("notApplied")).ToList(), Detail=ApprovedWrites.Declined};
             }
         }
@@ -85,7 +85,8 @@ internal static partial class EncyIpc
     }
 
     private static NativePlanReport RunToolPlan(Handle app,Handle project,AssemblyLoadContext runtime,int pid,string path,
-        string command,ToolPlanRequest request,bool isolatedCopy=false,string? approvedPreview=null,WorkerDesk? desk=null)
+        string command,ToolPlanRequest request,bool isolatedCopy=false,string? approvedPreview=null,
+        Action<ChangeOutcome>? report=null,Func<bool>? ended=null)
     {
         if (ProjectToolChangePlan.Validate(request) is string invalid) throw new ArgumentException(invalid);
         using (new SoleWriter(pid)) {
@@ -132,8 +133,8 @@ internal static partial class EncyIpc
                         var after=row.After!;
                         var op=Operation(row.Change.OperationId);
                         SetInstalled(project,runtime,op,row.Change.OperationId,after.Id,after.Source=="machineMagazine");
-                    }, isolatedCopy?null:desk!.Report,
-                    approve: isolatedCopy ? null : () => LiveProjectChangeTools.Enabled && approvedPreview != null && approvedPreview == request.PreviewId);
+                    }, report,
+                    approve: isolatedCopy ? null : () => LiveProjectChangeTools.Enabled && approvedPreview != null && approvedPreview == request.PreviewId, ended);
                 return new(result.Status,pid,path,request.PreviewId,rows,
                     result.Outcomes.Count == 0 ? ProjectToolChangePlan.NotApplied(request) : result.Outcomes);
             }

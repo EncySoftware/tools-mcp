@@ -22,6 +22,8 @@ internal sealed record ChangeOutcome([property: JsonIgnore(Condition = JsonIgnor
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Operation { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Package { get; init; }
+    /// <summary>The state before a write that has begun. It goes from worker to worker, never into a reply.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Before { get; init; }
 }
 
 internal static class ProjectToolChangePlan
@@ -82,7 +84,7 @@ internal static class ProjectToolChangePlan
         Digest(new {pid, request.ProjectPath, request.OperationUnits, rows});
 
     internal static (string Status, List<ChangeOutcome> Outcomes) Apply(ToolPlanRequest request, int pid,
-        IReadOnlyList<ToolChangeRow> rows, Func<ProjectToolChange,ToolChangeRow> reread, Action<ToolChangeRow> assign, Action<ChangeOutcome>? checkpoint=null, Func<bool>? approve=null)
+        IReadOnlyList<ToolChangeRow> rows, Func<ProjectToolChange,ToolChangeRow> reread, Action<ToolChangeRow> assign, Action<ChangeOutcome>? checkpoint=null, Func<bool>? approve=null, Func<bool>? ended=null)
     {
         if (!request.Confirmed || string.IsNullOrWhiteSpace(request.PreviewId)) return ("confirmationRequired", []);
         if (rows.Any(r=>r.Problem!=null) || Fingerprint(pid,request,rows) != request.PreviewId) return ("stalePreview", []);
@@ -92,7 +94,7 @@ internal static class ProjectToolChangePlan
         return ApprovedWrites.Run(rows.Select(r => Planned(r)).ToList(), planned => {
             current = reread(rows.First(r => r.Change.OperationId == planned.OperationId).Change);
             return Planned(current);
-        }, planned => { assign(current); return planned.Wanted; }, report: checkpoint);
+        }, planned => { assign(current); return planned.Wanted; }, report: checkpoint, ended: ended);
     }
 
     /// <summary>A row of the plan as a change to ask about and to write.</summary>

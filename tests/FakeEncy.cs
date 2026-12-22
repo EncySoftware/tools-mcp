@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
 using System.Runtime.Loader;
 using System.Runtime.Versioning;
 using ToolsMcp;
+using Xunit;
 
 /** ENCY's own list of strings. The worker implements it to hand over a file name. */
 public interface IEncyStrings
@@ -15,7 +17,8 @@ public interface IEncyStrings
 [SupportedOSPlatform("windows")]
 public sealed class FakeEncy
 {
-    public const string Slot = "0f8fad5b-d9cb-469f-a165-70867728950e", Holes = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    public const string Slot = "0f8fad5b-d9cb-469f-a165-70867728950e", Holes = "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        Side = "550e8400-e29b-41d4-a716-446655440000";
     public const string OldMill = "End mill 8 old", NewMill = "End mill 12 new";
     public static readonly string ProjectPath = Path.GetFullPath("/parts/bracket.stcp");
 
@@ -25,6 +28,8 @@ public sealed class FakeEncy
     public List<string> Writes { get; } = [];
     /** What ENCY does in the middle of a write, when a test sets it. */
     public Action<string>? OnWrite { get; set; }
+    /** What happens before each reading, when a test sets it. */
+    public Action? OnRead { get; set; }
     /** The project that is active now; another one can be opened while the window is waiting. */
     public string ActivePath { get; set; } = ProjectPath;
     public string Selected { get; set; } = Slot;
@@ -41,7 +46,8 @@ public sealed class FakeEncy
         Operations = [new(this, Slot, "Slot roughing", "TST2DContouringOp", "41") { Values = {
                 ["ConditionsSection.Spindle.Speed.Mode"] = 0, ["ConditionsSection.Spindle.Speed.RPM"] = 3000d,
                 ["ConditionsSection.Feeds.WorkFeed.Measurement"] = 0, ["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"] = 400d } },
-            new(this, Holes, "Bolt holes", "TSTHoleMachiningOp", "43") { Values = { ["DrillingType"] = 0 } }];
+            new(this, Holes, "Bolt holes", "TSTHoleMachiningOp", "43") { Values = { ["DrillingType"] = 0 } },
+            new(this, Side, "Side finishing", "TST2DContouringOp", "41")];
     }
 
     internal EncyIpc.Handle App => new(new Application(this), typeof(Application));
@@ -49,8 +55,9 @@ public sealed class FakeEncy
     internal EncyIpc.Handle Project(string command) => command == "import"
         ? new(new AdvancedProject(this), typeof(AdvancedProject)) : new(new OpenProject(this), typeof(OpenProject));
 
-    internal int Run(string[] args, WorkerDesk desk) => EncyIpc.Writes(args)
-        ? EncyIpc.WriteCommand(args, Pid, App, Project(args[0]), AssemblyLoadContext.Default, desk)
+    internal int Run(string[] args, WorkerDesk desk) =>
+        EncyIpc.Writes(args) ? EncyIpc.WriteCommand(args, Pid, App, Project(args[0]), AssemblyLoadContext.Default, desk)
+        : args[0] == "read-again" ? EncyIpc.ReadAgain(args, Pid, App, Project(args[2]), AssemblyLoadContext.Default, desk)
         : EncyIpc.ToolPlanCommand(App, Project(args[0]), AssemblyLoadContext.Default, Pid, ProjectPath, args[2], desk);
 
     private void Wrote(string call, Action change)
@@ -88,7 +95,11 @@ public sealed class FakeEncy
 #pragma warning disable IDE1006
     public sealed class Application(FakeEncy ency)
     {
-        public OpenProject GetActiveProject() => new(ency) { Path = ency.ActivePath };
+        public OpenProject GetActiveProject()
+        {
+            ency.OnRead?.Invoke();
+            return new(ency) { Path = ency.ActivePath };
+        }
 
         public Strings ImportToolsFromFile(IEncyStrings files, string operationId)
         {
@@ -232,4 +243,26 @@ public sealed class FakeEncy
         public string Get(int index) => items[index];
     }
 #pragma warning restore IDE1006
+}
+
+/** The server's end of a worker's input: what it has said so far, and an open line until it hangs up. */
+internal sealed class ServerLine : TextReader
+{
+    private readonly BlockingCollection<string> _said = [];
+    private readonly ManualResetEventSlim _heard = new();
+    public ServerLine(params string[] lines) { foreach (string line in lines) _said.Add(line); }
+    public void HangUp() => _said.CompleteAdding();
+    public override string? ReadLine()
+    {
+        if (_said.TryTake(out var line, Timeout.Infinite)) return line;
+        _heard.Set();
+        return null;
+    }
+    /** Waits until the worker has noticed that nobody is there any more. */
+    public void WaitUntilHeard()
+    {
+        Assert.True(_heard.Wait(TimeSpan.FromSeconds(20)));
+        Thread.Sleep(50); // its thread has the answer and hands it on
+    }
+    protected override void Dispose(bool disposing) { HangUp(); base.Dispose(disposing); }
 }
