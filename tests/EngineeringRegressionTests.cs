@@ -59,10 +59,11 @@ public class EngineeringRegressionTests
     [Fact]
     public void PocketDepthDefaultsToItsDiameterForEveryStep()
     {
+        const string isDefault = " (default 1×diameterMm)";
         string plan = _tools.PlanLinkedOperations("pocket", diameterMm: 10, widthMm: 40, innerRadiusMm: 5);
 
-        Assert.Equal(_tools.PlanLinkedOperations("pocket", 10, depthMm: 10, widthMm: 40, innerRadiusMm: 5), plan);
-        Assert.Contains("width 40 mm, depth 10 mm", plan);
+        Assert.Contains("width 40 mm, depth 10 mm" + isDefault + ", inner corner radius R5 mm", plan);
+        Assert.Equal(_tools.PlanLinkedOperations("pocket", 10, depthMm: 10, widthMm: 40, innerRadiusMm: 5), plan.Replace(isDefault, ""));
         Assert.Contains("operation=\"pocket\", width=40, depth=10, bottomRadius=0, noInsideCorner=true, passDepth=10", plan);
         Assert.Contains("operation=\"pocket\", width=10, depth=10, innerRadius=5", plan);
         Assert.Contains("operation=\"shoulder\", width=10, depth=10, innerRadius=5", plan);
@@ -88,6 +89,32 @@ public class EngineeringRegressionTests
         string plan = _tools.PlanLinkedOperations(operation, diameter, throughHole: true);
 
         Assert.Contains(expected, plan);
+    }
+
+    /** A depth or a tolerance nobody gave read as the drawing's: the plan says which of its values are its own. */
+    [Theory]
+    [InlineData("tapping", "thread depth 20 mm (default 2×D)")]
+    [InlineData("threadmilling", "thread depth 20 mm (default 2×D)")]
+    [InlineData("reaming", "Ø10 H7 (default), through, depth 20 mm (default 2×D)")]
+    [InlineData("internal_turning", "finished bore Ø10 mm, through, depth 20 mm (default 2×D)")]
+    [InlineData("pocket", "width 10 mm, depth 10 mm (default 1×diameterMm)")]
+    public void ThePlanSaysWhichValuesNobodyGave(string operation, string expected)
+    {
+        Assert.Contains(expected, _tools.PlanLinkedOperations(operation, 10, throughHole: true).Split(Environment.NewLine)[0]);
+
+        string given = _tools.PlanLinkedOperations(operation, 10, depthMm: 20, pitchMm: 1.5, throughHole: true, tolerance: "H7");
+        Assert.DoesNotContain("default", given);
+    }
+
+    /** What goes into the next call is the value alone. */
+    [Fact]
+    public void ADefaultToleranceGoesToTheSearchAsItIs()
+    {
+        string plan = _tools.PlanLinkedOperations("reaming", 10);
+
+        Assert.Contains("tolerance=\"H7\", depth=20,", plan);
+        Assert.Contains("Step 3 — Ream: Ø10 H7, blind, depth 20 mm", plan);
+        Assert.Contains("Ø10 H8, blind, depth 20 mm (default 2×D)", _tools.PlanLinkedOperations("reaming", 10, tolerance: " H8 "));
     }
 
     /** The drills a machinist takes, by DIN 336: makers publish these as a tap's pilot, not nominal minus pitch. */

@@ -324,7 +324,7 @@ public partial class EngineeringTools
         double? pitchMm = null,
         [Description("True for a through hole/bore, false for blind (default false)")] bool throughHole = false,
         [Description("Pocket width, mm (optional, for pocket operation)")] double? widthMm = null,
-        [Description("Finished hole tolerance class, e.g. H7 (optional, for reaming)")] string? tolerance = null,
+        [Description("Finished hole tolerance class, e.g. H8 (optional, for reaming; H7 where left out)")] string? tolerance = null,
         [Description("Pocket's smallest inner corner radius in plan, mm; a round pocket's is half its width. Ask the person where the drawing does not say: it is never assumed")]
         double? innerRadiusMm = null)
     {
@@ -333,6 +333,8 @@ public partial class EngineeringTools
         if (!IsPositive(diameterMm)) return "ERROR: diameterMm must be positive";
         string op = operation.Trim().ToLowerInvariant();
         double depth = depthMm ?? (op == "pocket" ? diameterMm : 2.0 * diameterMm);
+        // a value nobody gave is said to be a default: printed bare, it reads as the drawing's
+        string depthNote = depthMm is not null ? "" : op == "pocket" ? " (default 1×diameterMm)" : " (default 2×D)";
         if (!IsPositive(depth)) return "ERROR: depthMm must be positive and finite";
         if (pitchMm is { } pm && !IsPositive(pm)) return "ERROR: pitchMm must be positive";
         if (widthMm is { } wm && !IsPositive(wm)) return "ERROR: widthMm must be positive";
@@ -343,16 +345,16 @@ public partial class EngineeringTools
         return op switch
         {
             "tapping" or "threadmilling" => PlanThreading(op == "threadmilling", diameterMm, depth,
-                pitchMm, throughHole, defaultedDepth: depthMm is null),
-            "reaming" => PlanReaming(diameterMm, depth, throughHole, tolerance),
-            "pocket" => PlanPocket(widthMm ?? diameterMm, depth, innerRadiusMm),
-            "internal_turning" => PlanInternalTurning(diameterMm, depth, throughHole),
+                pitchMm, throughHole, depthNote),
+            "reaming" => PlanReaming(diameterMm, depth, throughHole, tolerance, depthNote),
+            "pocket" => PlanPocket(widthMm ?? diameterMm, depth, innerRadiusMm, depthNote),
+            "internal_turning" => PlanInternalTurning(diameterMm, depth, throughHole, depthNote),
             _ => "ERROR: unsupported operation — use tapping, threadmilling, reaming, pocket, or internal_turning",
         };
     }
 
     private static string PlanThreading(bool isThreadMill, double diameterMm, double depth,
-        double? pitchMm, bool throughHole, bool defaultedDepth)
+        double? pitchMm, bool throughHole, string depthNote)
     {
         double pitch;
         bool inferredPitch = false;
@@ -385,9 +387,7 @@ public partial class EngineeringTools
         string label = isThreadMill ? "Thread milling" : "Tapping";
         sb.Append($"{label} plan: M{Replies.Mm(diameterMm)}×{Replies.Mm(pitch)}");
         if (inferredPitch) sb.Append(" (ISO coarse pitch inferred)");
-        sb.Append($", {bottom}, thread depth {Replies.Mm(depth)} mm");
-        if (defaultedDepth) sb.Append(" (default 2×D)");
-        sb.AppendLine();
+        sb.AppendLine($", {bottom}, thread depth {Replies.Mm(depth)} mm{depthNote}");
 
         // Step 1: Core drill
         sb.Append($"Step 1 — Core drill: Ø{Replies.Mm(pilotD)} mm to {Replies.Mm(pilotDepth)} mm {drillBottom} depth");
@@ -439,9 +439,10 @@ public partial class EngineeringTools
         return sb.ToString().TrimEnd();
     }
 
-    private static string PlanReaming(double diameterMm, double depth, bool throughHole, string? tolerance)
+    private static string PlanReaming(double diameterMm, double depth, bool throughHole, string? tolerance, string depthNote)
     {
-        string tol = string.IsNullOrWhiteSpace(tolerance) ? "H7" : tolerance.Trim();
+        bool defaultTolerance = string.IsNullOrWhiteSpace(tolerance);
+        string tol = defaultTolerance ? "H7" : tolerance!.Trim();
         // 0.2 mm from 4 to 20 mm is what makers publish; the site compares a reamer's published pilot exactly
         double stock = diameterMm switch
         {
@@ -465,8 +466,9 @@ public partial class EngineeringTools
         string drillBottom = throughHole ? "through" : "cylinder";
 
         var sb = new StringBuilder();
-        sb.AppendLine($"Reaming plan: Ø{Replies.Mm(diameterMm)} {tol}, {bottom}, depth {Replies.Mm(depth)} mm "
-                      + $"(reaming allowance {Replies.Mm(stock)} mm on the diameter - check it against the reamer maker's)");
+        sb.AppendLine($"Reaming plan: Ø{Replies.Mm(diameterMm)} {tol}{(defaultTolerance ? " (default)" : "")}, {bottom}, "
+                      + $"depth {Replies.Mm(depth)} mm{depthNote}; "
+                      + $"reaming allowance {Replies.Mm(stock)} mm on the diameter - check it against the reamer maker's");
 
         sb.AppendLine($"Step 1 — Pre-drill: Ø{Replies.Mm(pilotD)} mm to {Replies.Mm(pilotDepth)} mm {drillBottom} depth");
         sb.Append("  -> find_tools_for_operation(operation=\"drilling\", diameter=")
@@ -495,14 +497,14 @@ public partial class EngineeringTools
         return sb.ToString().TrimEnd();
     }
 
-    private static string PlanPocket(double pocketWidth, double depth, double? innerRadiusMm)
+    private static string PlanPocket(double pocketWidth, double depth, double? innerRadiusMm, string depthNote)
     {
         if (innerRadiusMm > pocketWidth / 2.0 + 1e-9)
             return $"ERROR: innerRadiusMm cannot be larger than half the pocket's width ({Replies.Mm(pocketWidth / 2.0)} mm)";
         double roughPassDepth = Math.Min(depth, Math.Round(Math.Max(0.1, pocketWidth * 0.25), 2));
 
         var sb = new StringBuilder();
-        sb.AppendLine($"Pocket milling plan: width {Replies.Mm(pocketWidth)} mm, depth {Replies.Mm(depth)} mm, inner corner radius "
+        sb.AppendLine($"Pocket milling plan: width {Replies.Mm(pocketWidth)} mm, depth {Replies.Mm(depth)} mm{depthNote}, inner corner radius "
                       + (innerRadiusMm is { } given ? $"R{Replies.Mm(given)} mm" : "not given") + ", square floor corner assumed");
 
         int step = 1;
@@ -540,7 +542,7 @@ public partial class EngineeringTools
         return sb.ToString().TrimEnd();
     }
 
-    private static string PlanInternalTurning(double diameterMm, double depth, bool throughHole)
+    private static string PlanInternalTurning(double diameterMm, double depth, bool throughHole, string depthNote)
     {
         if (diameterMm < 1.0)
             return "ERROR: diameterMm must be at least 1.0 mm for internal_turning";
@@ -565,7 +567,7 @@ public partial class EngineeringTools
         string drillBottom = throughHole ? "through" : "cylinder";
 
         var sb = new StringBuilder();
-        sb.AppendLine($"Internal turning plan: finished bore Ø{Replies.Mm(diameterMm)} mm, {(throughHole ? "through" : "blind")}, depth {Replies.Mm(depth)} mm");
+        sb.AppendLine($"Internal turning plan: finished bore Ø{Replies.Mm(diameterMm)} mm, {(throughHole ? "through" : "blind")}, depth {Replies.Mm(depth)} mm{depthNote}");
 
         sb.AppendLine($"Step 1 — Pre-drill bore: Ø{Replies.Mm(pilotD)} mm to {Replies.Mm(drillDepth)} mm {drillBottom} depth"
                       + (diameterMm - 6.0 > LargestDrillMm ? $" (the drill search is planned up to Ø{Replies.Mm(LargestDrillMm)} mm: the boring bar opens the rest in passes)" : ""));
