@@ -69,7 +69,7 @@ internal static class ProjectToolChangePlan
     internal static List<ChangeOutcome> NotApplied(ToolPlanRequest request) =>
         request.Changes.Select(c => new ChangeOutcome(c.OperationId,"notApplied")).ToList();
 
-    internal static string Interrupted(ToolPlanRequest request,string stderr)
+    internal static string Interrupted(ToolPlanRequest request,string stderr,string reason="")
     {
         var states=new Dictionary<string,ChangeOutcome>();
         foreach (string line in stderr.Split('\n')) {
@@ -80,8 +80,9 @@ internal static class ProjectToolChangePlan
             } catch(JsonException) { /* The worker may stop partway through its last checkpoint. */ }
         }
         var outcomes=request.Changes.Select(c=>states.GetValueOrDefault(c.OperationId) ?? new(c.OperationId,"notApplied"));
+        string advice=states.Count == 0 ? "No tool assignment started." : "Re-read the project and preview remaining changes before retrying.";
         return JsonSerializer.Serialize(new{status=states.Count == 0 ? "notApplied" : "interrupted",outcomes,
-            detail=states.Count == 0 ? "No tool assignment started." : "Re-read the project and preview remaining changes before retrying."},AuditOutput.Json);
+            detail=reason.Length == 0 ? advice : reason+" "+advice},AuditOutput.Json);
     }
 
     internal static string Digest<T>(T value) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, AuditOutput.Json)));

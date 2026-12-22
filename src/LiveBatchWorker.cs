@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ToolsMcp;
 
@@ -86,6 +87,40 @@ internal static class LiveBatchWorker
         await Task.WhenAll(write,progress);
         string reply = (await stdout).Trim();
         if (worker.ExitCode == 0 && reply.Length > 0) return reply;
-        return ProjectToolChangePlan.Interrupted(request, released ? diagnostics.ToString() : string.Empty);
+        string said = diagnostics.ToString();
+        return ProjectToolChangePlan.Interrupted(request, released ? said : string.Empty, Reason(said));
+    }
+
+    private const int ReasonLength = 300;
+    private static readonly Regex InProfile = ProfilePaths();
+
+    private static Regex ProfilePaths()
+    {
+        const string name = @"[^\\/:*?""<>|\r\n]";
+        // Anyone's folder under Users: a longer path first, then the folder alone.
+        string folder = $@"[a-z]:[\\/]users[\\/]{name}+(?=[\\/])", alone = @"[a-z]:[\\/]users[\\/][^\\/:*?""<>|\s]+";
+        // This person's own folder can be anywhere, and its name can hold spaces.
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (home.Length > 3)
+        {
+            home = Regex.Escape(home);
+            folder = $@"{home}(?=[\\/])|{folder}|{home}(?=[\s.,;:)""'\]]|$)";
+        }
+        // The rest of the path ends where the next one starts: "a.stcp to C:\..." is two of them.
+        return new($@"(?:{folder}|{alone})(?<rest>(?:[\\/](?:(?![a-z]:[\\/]){name})*)*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    /// <summary>What the worker said before it stopped: one short line, with only the file's name left of a path in a person's profile.</summary>
+    internal static string Reason(string stderr)
+    {
+        var lines = stderr.Split('\n').Where(l => !l.StartsWith(ProjectToolChangePlan.CheckpointPrefix, StringComparison.Ordinal));
+        string text = InProfile.Replace(string.Join('\n', lines), path =>
+        {
+            string rest = path.Groups["rest"].Value;
+            string file = rest[(rest.LastIndexOfAny(['\\', '/']) + 1)..];
+            return file.Length == 0 || char.IsWhiteSpace(file[0]) ? "~" + file : file;
+        });
+        text = Regex.Replace(text, @"\s+", " ").Trim();
+        return text.Length <= ReasonLength ? text : text[..ReasonLength].TrimEnd() + "…";
     }
 }
