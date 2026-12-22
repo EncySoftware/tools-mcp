@@ -196,34 +196,68 @@ public class SearchToolsTests
         Assert.Equal("taegutec-catalogue", _api.LastQuery!.Kit);
     }
 
-    /** The site leaves a filter out of its own list, so that the other choices show. Such a count is not the search's. */
+    /** On the site a class decides over a family, and a family over the machine: every insert passed for the inserts of a mill. */
+    [Theory]
+    [InlineData(null, "ISO insert", "mill", "NOTE: machineType was not applied: the site goes by family instead.")]
+    [InlineData("MIL", null, "lathe", "NOTE: machineType was not applied: the site goes by classCode instead.")]
+    [InlineData("MIL", "Drill", null, "NOTE: family was not applied: the site goes by classCode instead.")]
+    [InlineData("MIL", "Drill", "milling", "NOTE: family and machineType were not applied: the site goes by classCode instead.")]
+    [InlineData("MIL", " ", " ", null)]
+    [InlineData(null, "Drill", null, null)]
+    [InlineData(null, null, "mill", null)]
+    public async Task FindComponentsNamesTheFiltersTheSitePassedOver(string? classCode, string? family, string? machine, string? note)
+    {
+        _api.Page = new ComponentsPage(1, 0, 20, [Mill(G("c1"))]);
+
+        string[] reply = (await Tools().FindComponents(classCode: classCode, family: family, machineType: machine))
+            .Split(Environment.NewLine);
+
+        Assert.Equal("1 found, page 1 of 1", reply[0]);
+        if (note == null) Assert.DoesNotContain(reply, line => line.StartsWith("NOTE"));
+        else Assert.Equal(note, reply[1]);
+    }
+
+    /**
+     * The site leaves a filter out of its own list, so that the other choices show, and out of every list where another
+     * decides over it. Such a count is not the search's. The families take no class, and keep to the machine whatever is given.
+     */
     [Fact]
     public async Task SearchOptionsNamesTheFiltersThatDoNotNarrowAList()
     {
         SectionCount[] one = [new("X", 1, null, false, null)];
         _api.Filters = new FilterValues(one, one, one, one, one, new SizeRange(1, 20), one);
 
-        string all = await Tools().SearchOptions(classCode: "MIL", family: "Milling cutter", maker: "Iscar", coating: "TiAlN",
-            coolant: "true", shank: "cyl", minDiameterMm: 6, maxDiameterMm: 12);
+        async Task Headings(Task<string> reply, params string[] expected) =>
+            Assert.Equal(expected, (await reply).Split(Environment.NewLine).Where(line => !line.StartsWith("  ")));
 
-        foreach (string line in new[]
-                 {
-                     "Classes (classCode) - not narrowed by classCode:",
-                     "Families (family) - not narrowed by classCode or family:",
-                     "Makers (maker) - not narrowed by maker:",
-                     "Coatings (coating) - not narrowed by coating:",
-                     "Coolant through the tool (coolant) - not narrowed by coolant:",
-                     "Shanks (shank) - not narrowed by shank:",
-                     "Diameters: Ø 1–20 mm - not narrowed by minDiameterMm or maxDiameterMm",
-                 })
-            Assert.Contains(line, all.Split(Environment.NewLine));
-
-        string[] some = (await Tools().SearchOptions(query: "q", kit: "k", machineType: "mill", family: "Drill", maxDiameterMm: 12,
-            minDiameterMm: 0)).Split(Environment.NewLine);
-        Assert.Contains("Classes (classCode):", some);
-        Assert.Contains("Families (family) - not narrowed by family:", some);
-        Assert.Contains("Makers (maker):", some);
-        Assert.Contains("Diameters: Ø 1–20 mm - not narrowed by maxDiameterMm", some);
+        await Headings(Tools().SearchOptions(classCode: "MIL", family: "Milling cutter", machineType: "mill", maker: "Iscar",
+                coating: "TiAlN", coolant: "true", shank: "cyl", minDiameterMm: 6, maxDiameterMm: 12),
+            "Classes (classCode) - not narrowed by classCode or machineType:",
+            "Families (family) - not narrowed by classCode or family:",
+            "Makers (maker) - not narrowed by maker, family or machineType:",
+            "Coatings (coating) - not narrowed by coating, family or machineType:",
+            "Coolant through the tool (coolant) - not narrowed by coolant, family or machineType:",
+            "Shanks (shank) - not narrowed by shank, family or machineType:",
+            "Diameters: Ø 1–20 mm - not narrowed by minDiameterMm, maxDiameterMm, family or machineType");
+        await Headings(Tools().SearchOptions(query: "q", kit: "k", machineType: "mill", family: "Drill", maxDiameterMm: 12, minDiameterMm: 0),
+            "Classes (classCode) - not narrowed by machineType:",
+            "Families (family) - not narrowed by family:",
+            "Makers (maker) - not narrowed by machineType:",
+            "Coatings (coating) - not narrowed by machineType:",
+            "Coolant through the tool (coolant) - not narrowed by machineType:",
+            "Shanks (shank) - not narrowed by machineType:",
+            "Diameters: Ø 1–20 mm - not narrowed by maxDiameterMm or machineType");
+        await Headings(Tools().SearchOptions(classCode: "MIL", machineType: "mill"),
+            "Classes (classCode) - not narrowed by classCode:",
+            "Families (family) - not narrowed by classCode:",
+            "Makers (maker) - not narrowed by machineType:",
+            "Coatings (coating) - not narrowed by machineType:",
+            "Coolant through the tool (coolant) - not narrowed by machineType:",
+            "Shanks (shank) - not narrowed by machineType:",
+            "Diameters: Ø 1–20 mm - not narrowed by machineType");
+        await Headings(Tools().SearchOptions(query: "q", kit: "k", machineType: "mill", buildableOnly: true),
+            "Classes (classCode):", "Families (family):", "Makers (maker):", "Coatings (coating):",
+            "Coolant through the tool (coolant):", "Shanks (shank):", "Diameters: Ø 1–20 mm");
     }
 
     /** The facet routes ignore "fits": offered as what fits X, they were the facets of the whole search. */

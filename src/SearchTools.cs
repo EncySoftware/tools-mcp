@@ -97,8 +97,10 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
                      "the parts that cut it")] string? query = null,
         [Description("Only in this kit or catalogue (its slug, from list_kits)")] string? kit = null,
         [Description("A class code, e.g. INSI, MIL, TRNGEI - search_options lists them")] string? classCode = null,
-        [Description("A family, e.g. Milling cutter, Drill - search_options lists them")] string? family = null,
-        [Description("What the machine is: mill (or milling), lathe (or turning)")] string? machineType = null,
+        [Description("A family, e.g. Milling cutter, Drill - search_options lists them. Not applied where classCode is given")]
+        string? family = null,
+        [Description("What the machine is: mill (or milling), lathe (or turning). Not applied where classCode or family is given")]
+        string? machineType = null,
         [Description("Who makes it, e.g. Sandvik Coromant; Generic for our own kits")] string? maker = null,
         [Description("A coating, as search_options names it")] string? coating = null,
         [Description("Coolant through the tool: true or false")] string? coolant = null,
@@ -174,6 +176,10 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
             var reply = new StringBuilder($"{found.Total} found, page {found.Page + 1} of {pages}");
             if (size != pageSize) reply.Append($" (a page holds at most {MaxPageSize} rows: showing {size})");
             reply.AppendLine();
+            var unused = PassedOver(classCode, family, machine).Where(f => f.Given).Select(f => f.Filter).ToList();
+            if (unused.Count > 0)
+                reply.AppendLine($"NOTE: {string.Join(" and ", unused)} {(unused.Count == 1 ? "was" : "were")} not applied: "
+                                 + $"the site goes by {(IsGiven(classCode) ? "classCode" : "family")} instead.");
             foreach (var c in found.Items)
             {
                 reply.Append(Replies.Line(c));
@@ -203,8 +209,9 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
     [McpServerTool(Name = "search_options"), Description(
         "What the search filters can take for a search: the classes with their codes, families, makers, coatings, " +
         "coolant, the diameter range and the shanks, each with how many components it holds. Call it before " +
-        "guessing a class code or a maker's name for find_components. A list is not narrowed by its own filter, so that " +
-        "the other choices show: its heading says so.")]
+        "guessing a class code or a maker's name for find_components. A heading names the given filters that do not " +
+        "narrow its list: the list's own, so that the other choices show, and those the site passes over - it goes by " +
+        "classCode before family, and by family before machineType.")]
     public Task<string> SearchOptions(
         [Description("Words or a designation")] string? query = null,
         [Description("Only in this kit or catalogue (its slug)")] string? kit = null,
@@ -234,27 +241,47 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
                 coating, coolant, shank, minDiameterMm, maxDiameterMm, null, buildableOnly ? true : null,
                 encyVersion), token);
             var reply = new StringBuilder();
+            // the classes and the families take no class; the families keep to the machine whatever is given
             var byClass = ("classCode", IsGiven(classCode));
-            List("Classes (classCode)" + NotNarrowedBy(byClass), values.Classes, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
+            var passedOver = PassedOver(classCode, family, machine);
+            List("Classes (classCode)" + NotNarrowedBy([byClass, .. PassedOver(null, family, machine)]), values.Classes, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
             List("Families (family)" + NotNarrowedBy(byClass, ("family", IsGiven(family))), values.Families, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
-            List("Makers (maker)" + NotNarrowedBy(("maker", IsGiven(maker))), values.Makers, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
-            List("Coatings (coating)" + NotNarrowedBy(("coating", IsGiven(coating))), values.Coatings, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
-            List("Coolant through the tool (coolant)" + NotNarrowedBy(("coolant", IsGiven(coolant))), values.Coolant, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
-            List("Shanks (shank)" + NotNarrowedBy(("shank", IsGiven(shank))), values.Shanks, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
+            List("Makers (maker)" + NotNarrowedBy([("maker", IsGiven(maker)), .. passedOver]), values.Makers, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
+            List("Coatings (coating)" + NotNarrowedBy([("coating", IsGiven(coating)), .. passedOver]), values.Coatings, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
+            List("Coolant through the tool (coolant)" + NotNarrowedBy([("coolant", IsGiven(coolant)), .. passedOver]), values.Coolant, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
+            List("Shanks (shank)" + NotNarrowedBy([("shank", IsGiven(shank)), .. passedOver]), values.Shanks, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
             if (values.Diameters.Min is { } min && values.Diameters.Max is { } max)
                 reply.AppendLine($"Diameters: Ø {Replies.Mm(min)}–{Replies.Mm(max)} mm"
-                    + NotNarrowedBy(("minDiameterMm", minDiameterMm > 0), ("maxDiameterMm", maxDiameterMm > 0)));
+                    + NotNarrowedBy([("minDiameterMm", minDiameterMm > 0), ("maxDiameterMm", maxDiameterMm > 0), .. passedOver]));
             if (reply.Length == 0) return await NoSuchKit(kit, token) ?? "Nothing matches these filters.";
             return reply.ToString().TrimEnd();
         });
 
     private static bool IsGiven(string? filter) => !string.IsNullOrWhiteSpace(filter);
 
-    /** The site leaves a filter out of its own list, for the other choices to show. Given one, the heading says the list is wider. */
-    private static string NotNarrowedBy(params (string Filter, bool Given)[] own)
+    /**
+     * The filters the site passes over: it goes by the class alone where one is given, else by the family, else by the
+     * machine (KitController.classesFor). Unsaid, a list of every insert passed for the inserts of a mill.
+     */
+    private static (string Filter, bool Given)[] PassedOver(string? classCode, string? family, string? machine) =>
+    [
+        ("family", IsGiven(family) && IsGiven(classCode)),
+        ("machineType", machine != null && (IsGiven(classCode) || IsGiven(family))),
+    ];
+
+    /**
+     * The site leaves a filter out of its own list, for the other choices to show, and out of others where another decides.
+     * Given one, the heading says the list is wider.
+     */
+    private static string NotNarrowedBy(params (string Filter, bool Given)[] filters)
     {
-        string given = string.Join(" or ", own.Where(f => f.Given).Select(f => f.Filter));
-        return given.Length == 0 ? "" : " - not narrowed by " + given;
+        string[] given = filters.Where(f => f.Given).Select(f => f.Filter).ToArray();
+        return given.Length switch
+        {
+            0 => "",
+            1 => " - not narrowed by " + given[0],
+            _ => $" - not narrowed by {string.Join(", ", given[..^1])} or {given[^1]}",
+        };
     }
 
     private static void List(string title, IReadOnlyList<SectionCount> values, Func<SectionCount, string> line, StringBuilder reply)
