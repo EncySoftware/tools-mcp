@@ -197,7 +197,8 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
     [McpServerTool(Name = "search_options"), Description(
         "What the search filters can take for a search: the classes with their codes, families, makers, coatings, " +
         "coolant, the diameter range and the shanks, each with how many components it holds. Call it before " +
-        "guessing a class code or a maker's name for find_components.")]
+        "guessing a class code or a maker's name for find_components. A list is not narrowed by its own filter, so that " +
+        "the other choices show: its heading says so.")]
     public Task<string> SearchOptions(
         [Description("Words or a designation")] string? query = null,
         [Description("Only in this kit or catalogue (its slug)")] string? kit = null,
@@ -227,17 +228,28 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
                 coating, coolant, shank, minDiameterMm, maxDiameterMm, null, buildableOnly ? true : null,
                 encyVersion), token);
             var reply = new StringBuilder();
-            List("Classes (classCode)", values.Classes, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
-            List("Families (family)", values.Families, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
-            List("Makers (maker)", values.Makers, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
-            List("Coatings (coating)", values.Coatings, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
-            List("Coolant through the tool (coolant)", values.Coolant, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
-            List("Shanks (shank)", values.Shanks, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
+            var byClass = ("classCode", IsGiven(classCode));
+            List("Classes (classCode)" + NotNarrowedBy(byClass), values.Classes, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
+            List("Families (family)" + NotNarrowedBy(byClass, ("family", IsGiven(family))), values.Families, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
+            List("Makers (maker)" + NotNarrowedBy(("maker", IsGiven(maker))), values.Makers, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
+            List("Coatings (coating)" + NotNarrowedBy(("coating", IsGiven(coating))), values.Coatings, s => $"{s.Title ?? s.Section}: {s.Count}", reply);
+            List("Coolant through the tool (coolant)" + NotNarrowedBy(("coolant", IsGiven(coolant))), values.Coolant, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
+            List("Shanks (shank)" + NotNarrowedBy(("shank", IsGiven(shank))), values.Shanks, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
             if (values.Diameters.Min is { } min && values.Diameters.Max is { } max)
-                reply.AppendLine($"Diameters: Ø {Replies.Mm(min)}–{Replies.Mm(max)} mm");
+                reply.AppendLine($"Diameters: Ø {Replies.Mm(min)}–{Replies.Mm(max)} mm"
+                    + NotNarrowedBy(("minDiameterMm", minDiameterMm > 0), ("maxDiameterMm", maxDiameterMm > 0)));
             if (reply.Length == 0) return await NoSuchKit(kit, token) ?? "Nothing matches these filters.";
             return reply.ToString().TrimEnd();
         });
+
+    private static bool IsGiven(string? filter) => !string.IsNullOrWhiteSpace(filter);
+
+    /** The site leaves a filter out of its own list, for the other choices to show. Given one, the heading says the list is wider. */
+    private static string NotNarrowedBy(params (string Filter, bool Given)[] own)
+    {
+        string given = string.Join(" or ", own.Where(f => f.Given).Select(f => f.Filter));
+        return given.Length == 0 ? "" : " - not narrowed by " + given;
+    }
 
     private static void List(string title, IReadOnlyList<SectionCount> values, Func<SectionCount, string> line, StringBuilder reply)
     {

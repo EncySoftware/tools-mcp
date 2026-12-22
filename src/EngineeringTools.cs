@@ -163,7 +163,8 @@ public partial class EngineeringTools
         sb.AppendLine($"Mean chip thickness hm: {Fmt(hm, 4)} mm (kc = {Fmt(kc, 0)} N/mm²)");
         sb.AppendLine($"Cutting power Pc: {Fmt(pcKw, 2)} kW (motor input at {Fmt(efficiency * 100, 0)}% eff: {Fmt(motorKw, 2)} kW)");
         sb.AppendLine($"Spindle torque Mc: {Fmt(mcNm, 2)} N·m");
-        sb.AppendLine($"Rigidity (L/D): {Fmt(ld, 2)} ({Replies.Mm(overhang)} / {Replies.Mm(diameterMm)} mm) — {rigidity}");
+        sb.AppendLine($"Rigidity (L/D): {Fmt(ld, 2)} ({Replies.Mm(overhang)} / {Replies.Mm(diameterMm)} mm) — {rigidity}"
+            + (overhangMm == null ? " if the overhang is 3 × D: overhangMm was not given" : ""));
 
         if (warnings.Count > 0)
         {

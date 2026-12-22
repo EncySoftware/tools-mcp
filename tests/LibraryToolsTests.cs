@@ -322,6 +322,37 @@ public class LibraryToolsTests : IDisposable
         Assert.Contains("Not in the library: " + G("c2"), reply);
     }
 
+    /**
+     * The site takes a tap named without its pitch for the coarse one. With a fine one on the shelf it finds nothing to
+     * take out and answers 200 all the same: "Removed 0.", and not a word of the tap that is there.
+     */
+    [Fact]
+    public async Task ARemovalThatMatchedNothingNamesTheToolsItMayHaveMeant()
+    {
+        LibraryItem Custom(CustomTool t) => new(null, null, null, true, t.Family, "Custom", t.DiameterMm, t.LengthMm, t);
+        var shelf = Lib(G("shelf"), "Kept",
+            Custom(new CustomTool("tap", 10, 70, PitchMm: 1.25)), Custom(new CustomTool("tap", 10.2, 75, PitchMm: 1)),
+            Custom(new CustomTool("tap", 12, 80, PitchMm: 1.75)), Custom(new CustomTool("drill", 10, 70)));
+
+        string tap = await RemovalWithResponses(shelf, shelf).RemoveFromLibrary(shelf.Id, customTools: [new CustomToolInput("tap", 10, 70)]);
+        Assert.StartsWith("Removed 0. Not in the library: custom tap Ø10 L 70 mm (near it: custom tap Ø10 L 70 mm, pitch 1.25 mm; "
+                          + "custom tap Ø10.2 L 75 mm, pitch 1 mm - give all the numbers of the one that is meant).", tap);
+
+        string drill = await RemovalWithResponses(shelf, shelf).RemoveFromLibrary(shelf.Id, customTools: [new CustomToolInput("drill", 6.8, 70)]);
+        Assert.StartsWith("Removed 0. Not in the library: custom drill Ø6.8 L 70 mm.", drill);
+    }
+
+    /** A part of an assembly is no item of its own, and show_library gives such parts by name, without their ids. */
+    [Fact]
+    public async Task ARemovalOfAPartInAnAssemblyNamesTheAssembly()
+    {
+        _api.Libraries[G("L1")] = Lib(G("L1"), "Kept", Built("a1", Item(G("c1"), "Chuck", true)));
+
+        string reply = await Tools().RemoveFromLibrary(G("L1"), componentIds: [G("c1")]);
+
+        Assert.StartsWith($"Removed 0. Not in the library: {G("c1")} (a part of assembly id {G("a1")}, which comes out whole).", reply);
+    }
+
     /** The shank was never shown, and a custom tool is told apart by it. */
     [Fact]
     public async Task ShowLibraryPrintsACustomToolsShank()

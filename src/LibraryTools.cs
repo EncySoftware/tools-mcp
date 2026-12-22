@@ -218,8 +218,10 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             if (before == null) return NoLibrary(lid);
             if (OnlyToRead(before)) return ReadNotChange;
             var after = await api.RemoveFromLibrary(lid, entries, token);
-            // what was named but not there: a remove that found nothing said nothing, and read as done (final review)
-            var absent = entries.Where(e => !before.Items.Any(i => Holds(i, e))).Select(Describe).ToList();
+            // what was named but not there: a remove that found nothing said nothing, and read as done (final review).
+            // The site has the last word: a tap named without its pitch is the coarse one to it, and a fine one stays.
+            int Held(Library shelf, LibraryEntry entry) => shelf.Items.Count(item => Holds(item, entry));
+            var absent = entries.Where(e => Held(after, e) >= Held(before, e)).Select(e => Describe(e) + Near(before, e)).ToList();
             // Unrelated additions and removals can happen at the same time on a shared shelf.
             int Matches(Library shelf) => shelf.Items.Count(item => entries.Any(e => Holds(item, e)));
             var reply = new StringBuilder($"Removed {Math.Max(0, Matches(before) - Matches(after))}.");
@@ -448,6 +450,21 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
                && (n.CornerRadiusMm == null || n.CornerRadiusMm == s.CornerRadiusMm)
                && (n.AngleDeg == null || n.AngleDeg == s.AngleDeg)
                && (n.PitchMm == null || n.PitchMm == s.PitchMm);
+    }
+
+    /** What on the shelf may have been meant by a name that took nothing out, so that the next call can name it. */
+    private static string Near(Library library, LibraryEntry named)
+    {
+        if (named.Component is { } part)
+        {
+            var built = library.Items.Where(i => i.Assembly?.Parts.Any(p => p.Component == part) == true).Select(i => i.Assembly!.Id).ToList();
+            return built.Count == 0 ? "" : $" (a part of assembly id {string.Join(", ", built)}, which comes out whole)";
+        }
+        if (named.Custom is not { } n) return "";
+        var near = library.Items.Select(i => i.Custom).OfType<CustomTool>()
+            .Where(t => t.Family == n.Family && Math.Abs(t.DiameterMm - n.DiameterMm) <= 0.5)
+            .OrderBy(t => Math.Abs(t.DiameterMm - n.DiameterMm)).Take(5).Select(Custom).ToList();
+        return near.Count == 0 ? "" : $" (near it: {string.Join("; ", near)} - give all the numbers of the one that is meant)";
     }
 
     private static string Describe(LibraryEntry entry) =>

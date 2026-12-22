@@ -465,6 +465,18 @@ public class AdvancedAndEngineeringToolsTests
         Assert.Contains("moderate", comp);
     }
 
+    /** Three diameters is what the calculator takes for an overhang nobody gave, and three diameters is always "rigid". */
+    [Fact]
+    public void CalculateCuttingSaysWhenItAssumedTheOverhang()
+    {
+        Assert.Contains("Rigidity (L/D): 3.00 (36 / 12 mm) — rigid if the overhang is 3 × D: overhangMm was not given",
+            Engineering().CalculateCutting(12, 4, 150, 0.05, 5, 5));
+
+        string measured = Engineering().CalculateCutting(12, 4, 150, 0.05, 5, 5, overhangMm: 36);
+        Assert.Contains("Rigidity (L/D): 3.00 (36 / 12 mm) — rigid", measured);
+        Assert.DoesNotContain("not given", measured);
+    }
+
     [Fact]
     public void CalculateCuttingWarnsOnMaxRpmClampPowerOverloadAndHighOverhang()
     {

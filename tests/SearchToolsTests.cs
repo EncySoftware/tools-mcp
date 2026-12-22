@@ -180,6 +180,36 @@ public class SearchToolsTests
         Assert.Equal("taegutec-catalogue", _api.LastQuery!.Kit);
     }
 
+    /** The site leaves a filter out of its own list, so that the other choices show. Such a count is not the search's. */
+    [Fact]
+    public async Task SearchOptionsNamesTheFiltersThatDoNotNarrowAList()
+    {
+        SectionCount[] one = [new("X", 1, null, false, null)];
+        _api.Filters = new FilterValues(one, one, one, one, one, new SizeRange(1, 20), one);
+
+        string all = await Tools().SearchOptions(classCode: "MIL", family: "Milling cutter", maker: "Iscar", coating: "TiAlN",
+            coolant: "true", shank: "cyl", minDiameterMm: 6, maxDiameterMm: 12);
+
+        foreach (string line in new[]
+                 {
+                     "Classes (classCode) - not narrowed by classCode:",
+                     "Families (family) - not narrowed by classCode or family:",
+                     "Makers (maker) - not narrowed by maker:",
+                     "Coatings (coating) - not narrowed by coating:",
+                     "Coolant through the tool (coolant) - not narrowed by coolant:",
+                     "Shanks (shank) - not narrowed by shank:",
+                     "Diameters: Ø 1–20 mm - not narrowed by minDiameterMm or maxDiameterMm",
+                 })
+            Assert.Contains(line, all.Split(Environment.NewLine));
+
+        string[] some = (await Tools().SearchOptions(query: "q", kit: "k", machineType: "mill", family: "Drill", maxDiameterMm: 12,
+            minDiameterMm: 0)).Split(Environment.NewLine);
+        Assert.Contains("Classes (classCode):", some);
+        Assert.Contains("Families (family) - not narrowed by family:", some);
+        Assert.Contains("Makers (maker):", some);
+        Assert.Contains("Diameters: Ø 1–20 mm - not narrowed by maxDiameterMm", some);
+    }
+
     /** The facet routes ignore "fits": offered as what fits X, they were the facets of the whole search. */
     [Fact]
     public void SearchOptionsTakesNoFitsFilter()
