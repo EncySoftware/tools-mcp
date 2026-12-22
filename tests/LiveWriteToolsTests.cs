@@ -272,8 +272,11 @@ public sealed class LiveWriteToolsTests : IDisposable
         var one = Assert.Single(reply["outcomes"]!.AsArray())!;
         Assert.Equal(outcome, (string?)one["status"]);
         if (said == null) Assert.Null(one["detail"]); else Assert.Contains(said, (string?)one["detail"]);
+        // ENCY has overwritten them or is about to, and then nobody can read them any more
+        if (outcome is "applied" or "stateUnknown") Assert.Contains("speed, feed and coolant were 3000 rpm · 400 mm/min · coolant 3 (Tool).", (string?)one["detail"]);
         Assert.Equal("Slot roughing", (string?)one["operation"]);
         Assert.Null(one["before"]);
+        Assert.Null(one["speeds"]);
     }
 
     [Fact]

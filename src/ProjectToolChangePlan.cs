@@ -14,7 +14,11 @@ internal sealed record ToolBinding(string Id, string Identity, string Source, st
     double? DiameterMm, double? ReachMm, double? PointAngle, IReadOnlyList<string>? Adapters);
 
 internal sealed record ToolChangeRow(ProjectToolChange Change, string OperationName, string GeometryStamp,
-    ToolBinding? Before, ToolBinding? After, string? Problem);
+    ToolBinding? Before, ToolBinding? After, string? Problem)
+{
+    /// <summary>What ENCY overwrites in the operation. It is for the reply: neither the preview nor its ID has it.</summary>
+    [JsonIgnore] public OperationSpeeds? Speeds { get; init; }
+}
 
 /// <summary>What became of one change: of an operation, or of a package that was to be imported.</summary>
 internal sealed record ChangeOutcome([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OperationId,
@@ -24,6 +28,8 @@ internal sealed record ChangeOutcome([property: JsonIgnore(Condition = JsonIgnor
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Package { get; init; }
     /// <summary>The state before a write that has begun. It goes from worker to worker, never into a reply.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Before { get; init; }
+    /// <summary>The operation's speeds before it, where the write overwrites them. They go the same way; a reply has them in its detail.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public OperationSpeeds? Speeds { get; init; }
 }
 
 internal static class ProjectToolChangePlan
@@ -102,5 +108,5 @@ internal static class ProjectToolChangePlan
 
     /// <summary>A row of the plan as a change to ask about and to write.</summary>
     internal static PlannedWrite Planned(ToolChangeRow row, string text = "") => new(row.Change.OperationId, row.OperationName, Digest(row),
-        row.Before == null ? "" : Digest(row.Before), row.After == null ? null : Digest(row.After), row.Problem == null ? Digest(row.After) : "", text, row.Problem);
+        row.Before == null ? "" : Digest(row.Before), row.After == null ? null : Digest(row.After), row.Problem == null ? Digest(row.After) : "", text, row.Problem) { Speeds = row.Speeds };
 }

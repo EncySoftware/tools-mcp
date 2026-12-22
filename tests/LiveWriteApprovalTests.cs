@@ -538,7 +538,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
         _ency.OnWrite = _ => { _ency.Operations[0].ToolId = "42"; throw new InvalidOperationException("ENCY reported an error."); };
         var reply = JsonNode.Parse(Run("machine-assign", () => true))!;
         Assert.Equal("appliedWithWarning", (string?)reply["status"]);
-        Assert.Equal("ENCY reported an error.", (string?)reply["outcomes"]![0]!["detail"]);
+        Assert.StartsWith("ENCY reported an error.", (string?)reply["outcomes"]![0]!["detail"]);
     }
 
     [Fact]
@@ -695,7 +695,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
         _ency.OnWrite = _ => _ency.Occupied = true;
         var outcome = ReadAgain(command);
         Assert.Equal("stateUnknown", (string?)outcome["status"]);
-        Assert.Equal(Waits, (string?)outcome["detail"]);
+        Assert.EndsWith(Waits, (string?)outcome["detail"]);
         Assert.Equal("stateUnknown", (string?)ReadAgain(command, () => _ency.CannotTellWhetherItIsBusy = true)["status"]);
     }
 
@@ -711,13 +711,58 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal(status, (string?)ReadAgain(command, () => _ency.OnAsked = _ency.CatchUp)["status"]);
     }
 
+    /** What a change overwrites in an operation. A machine kit and a package leave the speeds alone. */
+    public static readonly TheoryData<string> Overwriting = new() { "cutting", "machine-assign", "mill-assign", "drill-assign", "tool-plan" };
+
+    private static string OldSpeeds(string command) => command switch
+    {
+        "cutting" => "The operation's speed and feed were 3000 rpm · 400 mm/min.",
+        "drill-assign" => "The operation's speed, feed and coolant were 1500 rpm · 150 mm/min · coolant 1 (Flood).",
+        _ => "The operation's speed, feed and coolant were 3000 rpm · 400 mm/min · coolant 3 (Tool)."
+    };
+
+    /** Once ENCY has overwritten them nobody can read them there, so they are named as long as nobody knows that they are still there. */
+    [Theory, MemberData(nameof(Overwriting))]
+    public void TheOldSpeedsAreNamedWhereTheOutcomeIsOpen(string command)
+    {
+        _ency.OnWrite = _ => _ency.Occupied = true;
+        Assert.Contains(OldSpeeds(command), (string?)ReadAgain(command)["detail"]);
+        _ency.Occupied = false;
+        _ency.OnWrite = _ => _ency.Occupied = true;
+        Assert.Contains(OldSpeeds(command), (string?)Outcome(command)["detail"]);
+        _ency.Occupied = false;
+        _ency.OnWrite = _ => { _ency.ActivePath = Path.GetFullPath("/parts/other.stcp"); throw new InvalidOperationException("Time is out."); };
+        var outcome = Outcome(command); // another project is open, and nothing can be read in this one
+        Assert.Equal("stateUnknown", (string?)outcome["status"]);
+        Assert.StartsWith(command == "cutting" ? "Check the operation" : "Time is out. The", (string?)outcome["detail"]);
+        Assert.EndsWith(OldSpeeds(command), (string?)outcome["detail"]);
+    }
+
+    [Theory]
+    [InlineData("machine-assign")]
+    [InlineData("tool-plan")]
+    public void AnInstalledToolFoundInTheOperationAfterAStopComesWithBothSpeeds(string command)
+    {
+        const string now = " They are now 200 rpm · 200 mm/min · coolant 1 (Flood).";
+        Assert.Equal(OldSpeeds(command) + now, (string?)ReadAgain(command)["detail"]);
+        _ency.Operations[0].ToolId = "41";
+        _ency.Operations[0].Set("ConditionsSection.Spindle.Speed.RPM", 5000d);
+        _ency.OnWrite = _ => { _ency.OnWrite = null; _ency.Operations[0].ToolId = "42"; throw new InvalidOperationException("ENCY reported an error."); };
+        Assert.Equal("ENCY reported an error. The operation's speed, feed and coolant were 5000 rpm · 200 mm/min · coolant 1 (Flood). "
+            + "They are now 5000 rpm · 200 mm/min · coolant 1 (Flood).", (string?)Outcome(command)["detail"]);
+    }
+
+    /** The second worker may wait for ENCY first. What is left has to be enough for reading the project. */
+    [Fact]
+    public void TheSecondReadingHasTimeLeftAfterWaitingForEncy() => Assert.True(_limits.ReadAgain - _limits.Rest >= TimeSpan.FromSeconds(20));
+
     /** ENCY can have a long line: what is there already can still be changed by the next call in it. */
     [Fact]
     public void WhatIsThereCountsOnlyWhenEncyHasFinished()
     {
         var outcome = ReadAgain("machine-assign", () => _ency.CannotTellWhetherItIsBusy = true);
         Assert.Equal("stateUnknown", (string?)outcome["status"]);
-        Assert.Equal("It is there now, but ENCY may still be working on it.", (string?)outcome["detail"]);
+        Assert.EndsWith("It is there now, but ENCY may still be working on it.", (string?)outcome["detail"]);
     }
 
     /** The usual retry of an agent. The tool keeps its id, so only what else has changed can tell. */

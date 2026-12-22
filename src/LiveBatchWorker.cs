@@ -15,7 +15,7 @@ internal static class LiveBatchWorker
     internal sealed record Limits(TimeSpan Ency, TimeSpan Person, TimeSpan Finish, TimeSpan Rest, TimeSpan ReadAgain, TimeSpan Simulation)
     {
         internal static Limits Usual { get; set; } = new(TimeSpan.FromMinutes(4), OperatorLimit, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20),
-            TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(16));
+            TimeSpan.FromSeconds(45), TimeSpan.FromMinutes(16));
     }
 
     /// <summary>Hears each line of a worker once the server has taken it in. For the tests: nothing else shows them that moment.</summary>

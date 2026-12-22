@@ -38,8 +38,17 @@ internal sealed record CuttingSource(string? Maker, string? Article, int Conditi
 /// </summary>
 internal sealed record OperationSpeeds(CuttingSetting? Speed, CuttingSetting? Feed, int[]? Coolant, string? Units)
 {
+    internal const string HowToSet = "apply_operation_cutting sets a speed and feed from the cutting data of a cutter; the old ones, and the coolant, can be entered in ENCY.";
+
     internal static bool Same(OperationSpeeds a, OperationSpeeds b) =>
         a.Speed == b.Speed && a.Feed == b.Feed && (a.Coolant ?? []).SequenceEqual(b.Coolant ?? []);
+
+    /// <summary>What the operation had, for the reply: once ENCY has overwritten it, nobody can read it there any more.</summary>
+    internal string Were() => $"The operation's speed{(Coolant == null ? " and feed" : ", feed and coolant")} were {new ApprovalWords(false).Speeds(this)}.";
+
+    /// <param name="from">Where the present ones come from.</param>
+    internal string Overwritten(OperationSpeeds? now, string? from = null) => Were() + " " + (now == null ? "What they are now could not be read."
+        : $"They are now {new ApprovalWords(false).Speeds(now with { Units = Units })}{(from == null ? "." : $", {from}.")}");
 }
 
 internal sealed record OperationName(string Id, string Name);

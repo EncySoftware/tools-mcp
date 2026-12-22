@@ -102,7 +102,7 @@ internal static partial class EncyIpc
         {
             var request = JsonSerializer.Deserialize<ToolPlanRequest>(input, AuditOutput.Json) ?? throw new ArgumentException("Missing plan.");
             var changes = request.Changes.Where(c => begun.Any(b => b.OperationId == c.OperationId)).ToArray();
-            var rows = RunToolPlan(app, project, runtime, pid, path, "preview", request with { Changes = changes }).Rows;
+            var rows = RunToolPlan(app, project, runtime, pid, path, "preview", request with { Changes = changes }, speeds: xml => Speeds(xml, null)).Rows;
             outcomes = begun.Select(b => ApprovedWrites.Settle(ProjectToolChangePlan.Planned(rows.First(r => r.Change.OperationId == b.OperationId)), b, atRest));
         }
         else
@@ -280,7 +280,7 @@ internal static partial class EncyIpc
             // ENCY gives a new tool its id, so only the write can name the state it leaves.
             return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, held, state.Speeds, sameName, file }),
                 JsonSerializer.Serialize(state, AuditOutput.Json), null, file.Hash, words.ToolFromFile(operation, id, held, file, state.Speeds, sameName),
-                !selected ? NotSelected : suitable ? null : mill ? "Select a supported milling operation." : "Select a drilling operation first.");
+                !selected ? NotSelected : suitable ? null : mill ? "Select a supported milling operation." : "Select a drilling operation first.") { Speeds = state.Speeds };
         }
 
         string? Write()
@@ -301,7 +301,7 @@ internal static partial class EncyIpc
         string Changed(ImportState before)
         {
             bool known = before.List.ContainsKey(state!.Tool!);
-            string text = Overwritten(before.Speeds, state.Speeds, isNew: !known);
+            string text = before.Speeds.Overwritten(state.Speeds, known ? KeptWithTheTool : "ENCY's defaults: the tool's file has no cutting data") + " " + OperationSpeeds.HowToSet;
             if (!known) return text;
             var others = Optional(() => OperationsWith(project, state.Tool!))?.Where(o => o.Id != id).Select(o => $"{o.Name} [{o.Id}]").ToList();
             return text + " The project already had this tool: ENCY replaced it, with its overhang and holder"
@@ -317,7 +317,7 @@ internal static partial class EncyIpc
             if (Named(held) && (!same || different.Any(t => t.Tool.Id == state.Tool))) return new(true, Changed(before));
             string? Left(string what, bool known) => string.Join("; ", different.Where(t => before.List.ContainsKey(t.Tool.Id) == known)
                 .Select(t => new ApprovalWords(false).Tool(t.Tool))) is { Length: > 0 } tools ? $"{what} in the project's tool list: {tools}." : null;
-            string text = string.Join(' ', new[] { same ? null : $"{ApprovedWrites.Neither} {Were(before.Speeds)}", Left("New", false), Left("Changed", true) }.OfType<string>());
+            string text = string.Join(' ', new[] { same ? null : ApprovedWrites.Neither, Left("New", false), Left("Changed", true) }.OfType<string>());
             return new(same ? false : null, text.Length == 0 ? null : text);
         }
 
@@ -350,7 +350,7 @@ internal static partial class EncyIpc
                 before == null ? "none" : ProjectToolChangePlan.Digest(before), after == null ? null : ProjectToolChangePlan.Digest(after),
                 ProjectToolChangePlan.Digest(after), words.ToolChange(operation, id, before, after, speeds),
                 !selected ? NotSelected : OtherUnits(args[2], own) ?? (!suitable ? "Selected operation does not match the search."
-                    : after == null ? "Installed tool or geometry changed." : null));
+                    : after == null ? "Installed tool or geometry changed." : null)) { Speeds = speeds };
         }
 
         string? Write()
@@ -358,7 +358,8 @@ internal static partial class EncyIpc
             // SetInstalled reads the assignment back.
             var op = NamedOperation(app, project, path, args[8], id);
             SetInstalled(project, runtime, op, id, choice!.ID, choice.Node);
-            if (speeds is { } before) overwritten = ". " + Overwritten(before, Optional(() => Speeds(op.Object("get_XMLProp"), before.Units)), isNew: false);
+            if (speeds is { } before)
+                overwritten = $". {before.Overwritten(Optional(() => Speeds(op.Object("get_XMLProp"), before.Units)), KeptWithTheTool)} {OperationSpeeds.HowToSet}";
             return null;
         }
 
@@ -387,13 +388,7 @@ internal static partial class EncyIpc
         return new(speed, feed, tubes.Length == 0 ? null : Enumerable.Range(1, tubes.Length).Where(n => tubes[n - 1]).ToArray(), units);
     }
 
-    /// <summary>What the operation had, for the reply: once ENCY has overwritten it, nobody can read it there any more.</summary>
-    private static string Overwritten(OperationSpeeds before, OperationSpeeds? now, bool isNew) => Were(before) + " " +
-        (now == null ? "What they are now could not be read." : $"They are now {new ApprovalWords(false).Speeds(now with { Units = before.Units })}, "
-            + (isNew ? "ENCY's defaults: the tool's file has no cutting data." : "which ENCY keeps with this tool."))
-        + " apply_operation_cutting sets a speed and feed from the cutting data of a cutter; the old ones, and the coolant, can be entered in ENCY.";
-
-    private static string Were(OperationSpeeds before) => $"The operation's speed, feed and coolant were {new ApprovalWords(false).Speeds(before)}.";
+    private const string KeptWithTheTool = "which ENCY keeps with this tool";
 
     /// <summary>The speed and the feed of a request, which the operation has to know.</summary>
     private static List<CuttingSetting> RequestedCutting(string[] args, Handle xml)
@@ -441,7 +436,7 @@ internal static partial class EncyIpc
             return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), tool, state }),
                 there ? request : state, request, request, words.Cutting(operation, id, tool, now.Speed, now.Feed, wanted, imperial, source),
                 !CuttingSetting.IsPair(wanted) || !wanted.All(w => double.IsFinite(w.Value) && w.Value > 0) ? "Select one positive feed and one positive speed."
-                    : OtherUnits(args[4], own));
+                    : OtherUnits(args[4], own)) { Speeds = Speeds(xml, args[4]) with { Coolant = null } }; // the coolant stays
         }
 
         string? Write()

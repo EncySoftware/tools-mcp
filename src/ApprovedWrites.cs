@@ -10,6 +10,9 @@ namespace ToolsMcp;
 internal sealed record PlannedWrite(string? OperationId, string Name, string Stamp, string Now, string? Wanted, string Target,
     string Text, string? Problem = null)
 {
+    /// <summary>The operation's speed, feed and coolant as they are now, where the change overwrites them.</summary>
+    internal OperationSpeeds? Speeds { get; init; }
+
     internal ChangeOutcome Outcome(string status, string? detail = null) => OperationId == null
         ? new(null, status, detail) { Package = Name } : new(OperationId, status, detail) { Operation = Name };
 }
@@ -31,7 +34,7 @@ internal static class ApprovedWrites
     internal const string Checkpoint = "MCP_TOOL_OUTCOME ";
     internal const string Ended = "The call ended before this was written.";
     internal const string Declined = "The person did not confirm this in the window. Nothing was written. Ask them before repeating it.";
-    internal const string Neither = "It is neither as it was before nor as requested.";
+    internal const string Neither = "The project is neither as it was before nor as requested.";
     internal const string Already = "The project already has it. Nothing was written.";
     internal const string Unsaved = "A project that has never been saved has no path, and nothing tells it from another new one. Ask the person to save it in ENCY first.";
 
@@ -53,7 +56,7 @@ internal static class ApprovedWrites
         foreach (var row in rows) {
             if (cut) { Record(row.Outcome("notApplied", Ended)); continue; }
             if (stop) { Record(row.Outcome("skipped")); continue; }
-            string? before = null;
+            ChangeOutcome? begun = null;
             try {
                 var current = reread(row);
                 if (current.Problem != null || current.Stamp != row.Stamp) {
@@ -63,8 +66,8 @@ internal static class ApprovedWrites
                 if (current.Now == current.Wanted) { Record(row.Outcome("unchanged")); continue; }
                 cut = ended?.Invoke() == true;
                 if (cut) { Record(row.Outcome("notApplied", Ended)); continue; }
-                report?.Invoke(row.Outcome("starting") with { Before = current.Now });
-                before = current.Now;
+                begun = row.Outcome("starting") with { Before = current.Now, Speeds = current.Speeds };
+                report?.Invoke(begun);
                 if (write(current) is { } wanted) {
                     var actual = reread(row);
                     if (actual.Now != wanted || actual.Target != current.Target)
@@ -73,11 +76,11 @@ internal static class ApprovedWrites
                 Record(row.Outcome("applied")); changed = true;
             } catch (Exception e) {
                 var outcome = row.Outcome("failed", LiveBatchWorker.Reason(e.GetBaseException().Message));
-                if (before != null) {
+                if (begun != null) {
                     try {
                         bool quiet = atRest?.Invoke() == true; // asked before the reading, not after it
-                        outcome = Judged(reread(row), outcome, before, judge, quiet, outcome.Detail);
-                    } catch { outcome = outcome with { Status = "stateUnknown" }; }
+                        outcome = Judged(reread(row), begun, judge, quiet, outcome.Detail);
+                    } catch { outcome = Unknown(begun, outcome.Detail); }
                 }
                 changed |= outcome.Status == "appliedWithWarning";
                 Record(outcome); stop = true;
@@ -99,23 +102,30 @@ internal static class ApprovedWrites
     /// <summary>What became of a write that was not simply answered, by what the project shows after it.</summary>
     /// <param name="atRest">Whether ENCY had finished with its calls before the reading. If not, the change can still come.</param>
     /// <param name="error">What the write ended with; null when its worker was stopped.</param>
-    private static ChangeOutcome Judged(PlannedWrite now, ChangeOutcome begun, string before, Func<PlannedWrite, string, Finding>? judge, bool atRest, string? error)
+    private static ChangeOutcome Judged(PlannedWrite now, ChangeOutcome begun, Func<PlannedWrite, string, Finding>? judge, bool atRest, string? error)
     {
-        ChangeOutcome Is(string status, params string?[] said) => begun with { Status = status, Before = null,
-            Detail = string.Join(' ', said.Where(s => !string.IsNullOrEmpty(s))) is { Length: > 0 } text ? text : null };
-        if (Unreadable(now)) return Is("stateUnknown", error ?? Why(now));
-        var (made, detail) = (judge ?? ByState)(now, before);
-        if (!atRest) return Is("stateUnknown", error, detail, made switch {
+        if (Unreadable(now)) return Unknown(begun, error ?? Why(now));
+        var (made, detail) = (judge ?? ByState)(now, begun.Before!);
+        string? speeds = made switch {
+            true => detail == null ? begun.Speeds?.Overwritten(now.Speeds) : null, // a judge with something to say has spoken of them
+            false when atRest => null, // they are still there
+            _ => begun.Speeds?.Were() };
+        ChangeOutcome Is(string status, params string?[] said) => Reported(begun, status, [error, speeds, detail, .. said]);
+        if (!atRest) return Is("stateUnknown", made switch {
             true => "It is there now, but ENCY may still be working on it.",
             false => "It is not there now; ENCY may still be doing it.",
             null => "ENCY may still be working on it." });
         return made switch {
-            true => Is(error == null ? "applied" : "appliedWithWarning", error, detail),
+            true => Is(error == null ? "applied" : "appliedWithWarning"),
             // what a change that was not made has left behind is more than nothing
-            false => Is(error == null && detail == null ? "notApplied" : "failed", error, detail),
-            null => Is(error == null ? "stateUnknown" : "changedUnexpectedly", error, detail)
+            false => Is(error == null && detail == null ? "notApplied" : "failed"),
+            null => Is(error == null ? "stateUnknown" : "changedUnexpectedly")
         };
     }
+
+    /// <summary>A write that had begun, as the reply gives it: with a status of its own, and without what only the workers need.</summary>
+    private static ChangeOutcome Reported(ChangeOutcome begun, string status, params string?[] said) => begun with { Status = status, Before = null, Speeds = null,
+        Detail = string.Join(' ', said.Where(s => !string.IsNullOrEmpty(s))) is { Length: > 0 } text ? text : null };
 
     private static string Key(ChangeOutcome outcome) => outcome.OperationId ?? outcome.Package ?? "";
 
@@ -137,12 +147,12 @@ internal static class ApprovedWrites
     internal static List<ChangeOutcome> Settled(IReadOnlyList<ChangeOutcome> outcomes, IReadOnlyList<ChangeOutcome> read) =>
         outcomes.Select(o => o.Status != "starting" ? o : read.FirstOrDefault(r => Key(r) == Key(o)) ?? Unknown(o)).ToList();
 
-    internal static ChangeOutcome Unknown(ChangeOutcome begun, string? why = null) => begun with { Status = "stateUnknown", Detail = why, Before = null };
+    internal static ChangeOutcome Unknown(ChangeOutcome begun, string? why = null) => Reported(begun, "stateUnknown", why, begun.Speeds?.Were());
 
     /// <summary>What a later reading says of a write that had begun when its worker was stopped.</summary>
     /// <param name="atRest">Whether ENCY had finished with its calls before the reading.</param>
     internal static ChangeOutcome Settle(PlannedWrite now, ChangeOutcome begun, bool atRest, Func<PlannedWrite, string, Finding>? judge = null) =>
-        begun.Before is { } before ? Judged(now, begun, before, judge, atRest, null) : Unknown(begun, Why(now));
+        begun.Before != null ? Judged(now, begun, judge, atRest, null) : Unknown(begun, Why(now));
 
     /// <summary>The reply for a worker that ended without one.</summary>
     internal static string Interrupted(IReadOnlyList<ChangeOutcome> outcomes, string reason, string status = "notApplied")

@@ -80,7 +80,7 @@ internal static partial class EncyIpc
                 var rows = report.Rows.Select(r => ProjectToolChangePlan.Planned(r,
                     desk.Words.ToolChange(r.OperationName,r.Change.OperationId,r.Before,r.After))).ToList();
                 report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source)),own==null ? request.OperationUnits : null) is { } ended
-                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,report:desk.Report,ended:ended)
+                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,report:desk.Report,ended:ended,speeds:xml => Speeds(xml,own))
                     : report with {Status="declined", Outcomes=rows.Select(r => r.Outcome("notApplied")).ToList(), Detail=ApprovedWrites.Declined};
             }
         }
@@ -88,9 +88,10 @@ internal static partial class EncyIpc
         return 0;
     }
 
+    /// <param name="speeds">Reads the speeds of an operation, where the reply is to name them.</param>
     private static NativePlanReport RunToolPlan(Handle app,Handle project,AssemblyLoadContext runtime,int pid,string path,
         string command,ToolPlanRequest request,bool isolatedCopy=false,string? approvedPreview=null,
-        Action<ChangeOutcome>? report=null,Func<bool>? ended=null)
+        Action<ChangeOutcome>? report=null,Func<bool>? ended=null,Func<Handle,OperationSpeeds>? speeds=null)
     {
         if (ProjectToolChangePlan.Validate(request) is string invalid) throw new ArgumentException(invalid);
         using (new SoleWriter(pid)) {
@@ -121,7 +122,8 @@ internal static partial class EncyIpc
                     string? problem = !string.IsNullOrWhiteSpace(beforeId) && (before==null || string.IsNullOrWhiteSpace(before.Identity))
                         ? "Original tool identity could not be verified." : after==null
                         ? "Replacement tool identity is missing or ambiguous." : GeometryConflict(c,s,after);
-                    return new(c,s.Name,ProjectToolChangePlan.Digest(s),before,after,problem);
+                    return new(c,s.Name,ProjectToolChangePlan.Digest(s),before,after,problem) {
+                        Speeds = after?.Source == "projectToolList" && speeds != null ? Optional(() => speeds(op.Object("get_XMLProp"))) : null };
                 } catch(Exception e) when (ReadError(e)) {
                     return new(c,"","",null,null,e.GetBaseException().Message);
                 }
