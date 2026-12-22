@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.Loader;
@@ -12,13 +13,9 @@ internal static partial class EncyIpc
     /// <summary>A command that makes one change: what it would change as read just now, the change itself, and the reply once it is made.</summary>
     private sealed record ProjectWrite(Func<PlannedWrite> Read, Func<string?> Write, Func<string> Done)
     {
-        /// <summary>Whether a later reading shows the change, where comparing the two states does not tell.</summary>
-        public Func<PlannedWrite, string, bool?>? Arrived { get; init; }
+        /// <summary>What a later reading shows of the change, given the state before it, where comparing the two states is not enough.</summary>
+        public Func<PlannedWrite, string, Finding>? Judge { get; init; }
         public Func<string?> Effects { get; init; } = () => null;
-        /// <summary>What a failed write can leave in the project all the same.</summary>
-        public string? Remains { get; init; }
-        /// <summary>What a later reading adds about a change it finds, given the state before the write.</summary>
-        public Func<string, string?>? Found { get; init; }
     }
 
     internal static bool Writes(string[] args) =>
@@ -50,11 +47,8 @@ internal static partial class EncyIpc
         }
         using (new SoleWriter(pid))
         {
-            var outcome = ApprovedWrites.Run([row], _ => ReadNow(write, row), _ => write.Write(), write.Arrived, desk.Report, ended).Outcomes[0];
-            string? advice = ApprovedWrites.Advice(outcome.Status);
-            if (outcome.Status == "failed" && write.Remains != null) advice += " " + write.Remains;
-            if (outcome.Status == "appliedWithWarning" && write.Found != null) advice += " " + write.Found(row.Now);
-            desk.Out.WriteLine(outcome.Status == "applied" ? write.Done() : ApprovedWrites.Reply(outcome.Status, outcome, advice));
+            var outcome = ApprovedWrites.Run([row], _ => ReadNow(write, row), _ => write.Write(), write.Judge, desk.Report, ended, () => AtRest(app)).Outcomes[0];
+            desk.Out.WriteLine(outcome.Status == "applied" ? write.Done() : ApprovedWrites.Reply(outcome.Status, outcome, ApprovedWrites.Advice(outcome.Status)));
         }
         return 0;
     }
@@ -72,28 +66,45 @@ internal static partial class EncyIpc
         };
 
     /// <summary>
-    /// Tells by the project what became of the writes a stopped worker had begun. It writes nothing. ENCY takes calls in their
-    /// order, so the project answers here only after it has finished with what that worker had asked.
+    /// Waits until ENCY has finished with the calls it was given. A call that got no answer in time is not withdrawn: it waits for ENCY's
+    /// main window, while a reading is answered at once and overtakes it. So only after this is a reading the last word on a write.
     /// </summary>
+    /// <returns>False when ENCY is still busy after the time it has for that, or cannot be asked.</returns>
+    private static bool AtRest(Handle app)
+    {
+        var patience = LiveBatchWorker.Limits.Usual.Rest;
+        var clock = Stopwatch.StartNew();
+        for (bool free = false; ; Thread.Sleep(patience / 100))
+        {
+            // ENCY counts the calls in hand and in line, whoever has made them. One that is on its way is counted at the second question.
+            if (Optional(() => (object)Convert.ToBoolean(app.Call("get_IsBusy", []).Value)) is not bool busy) return false;
+            if (free && !busy) return true;
+            free = !busy;
+            if (busy && clock.Elapsed > patience) return false;
+        }
+    }
+
+    /// <summary>Tells by the project what became of the writes a stopped worker had begun. It writes nothing.</summary>
     /// <param name="args">read-again, the process, and the command with its arguments.</param>
     internal static int ReadAgain(string[] args, int pid, Handle app, Handle project, AssemblyLoadContext runtime, WorkerDesk desk)
     {
         string[] command = [args[2], args[1], .. args[3..]];
         string path = project.Text("GetFilePath"), input = desk.In.ReadLine() ?? "";
         var begun = JsonSerializer.Deserialize<ChangeOutcome[]>(desk.In.ReadLine() ?? "", AuditOutput.Json) ?? [];
+        bool atRest = AtRest(app); // before anything is read
         IEnumerable<ChangeOutcome> outcomes;
         if (command[0] == "tool-plan")
         {
             var request = JsonSerializer.Deserialize<ToolPlanRequest>(input, AuditOutput.Json) ?? throw new ArgumentException("Missing plan.");
             var changes = request.Changes.Where(c => begun.Any(b => b.OperationId == c.OperationId)).ToArray();
             var rows = RunToolPlan(app, project, runtime, pid, path, "preview", request with { Changes = changes }).Rows;
-            outcomes = begun.Select(b => ApprovedWrites.Settle(ProjectToolChangePlan.Planned(rows.First(r => r.Change.OperationId == b.OperationId)), b));
+            outcomes = begun.Select(b => ApprovedWrites.Settle(ProjectToolChangePlan.Planned(rows.First(r => r.Change.OperationId == b.OperationId)), b, atRest));
         }
         else
         {
             var write = SingleWrite(command, app, project, runtime, path, desk.Words, input, _ => null);
             var now = write.Read();
-            outcomes = begun.Select(b => ApprovedWrites.Settle(now, b, write.Arrived, write.Found));
+            outcomes = begun.Select(b => ApprovedWrites.Settle(now, b, atRest, write.Judge));
         }
         desk.Out.WriteLine(JsonSerializer.Serialize(outcomes, AuditOutput.Json));
         return 0;
@@ -228,6 +239,9 @@ internal static partial class EncyIpc
     private static ToolBinding Binding(Handle tool) => new(tool.Text("get_ToolID"), tool.Text("get_ToolGUID"), "projectToolList", tool.Text("get_ToolCaption"),
         tool.Text("get_ToolType"), tool.Count("get_MagazineNumber").ToString(CultureInfo.InvariantCulture), tool.Count("get_ToolNumber"), null, null, null, null);
 
+    /// <summary>What an import can change: the tool of the operation with its speed, feed and coolant, and every tool of the project's list, each by a digest.</summary>
+    private sealed record ImportState(string? Tool, OperationSpeeds Speeds, Dictionary<string, string> List);
+
     private static ProjectWrite ToolFileWrite(string[] args, Handle app, Handle project, string path, ApprovalWords words, Func<string, string?> units)
     {
         // ENCY would put the tool into the list there, give it to no operation and tell only its log.
@@ -242,8 +256,9 @@ internal static partial class EncyIpc
             ?? throw new NotSupportedException("Update ENCY to assign a tool from a file.");
         ToolBinding? held = null;
         ToolFile? file = null;
-        OperationSpeeds? speeds = null;
         List<ToolInList> list = [];
+        ImportState? state = null;
+        bool Named(ToolBinding? tool) => string.Equals(tool?.Caption.Trim(), file!.Name, StringComparison.OrdinalIgnoreCase);
 
         PlannedWrite Read()
         {
@@ -251,46 +266,56 @@ internal static partial class EncyIpc
             var xml = op.Object("get_XMLProp");
             operation = op.Text("GetName");
             file = ToolFile.Read(fileName);
-            string? listed = ListedTool(xml);
-            held = HeldTool(project, null, listed);
-            speeds = Speeds(xml, units(id));
             list = ToolList(project);
-            var sameName = list.Where(t => t.Tool.Caption.Trim().Equals(file.Name, StringComparison.OrdinalIgnoreCase))
-                .Select(t => t with { Operations = OperationsWith(project, t.Tool.Id) }).ToList();
+            state = new(ListedTool(xml), Speeds(xml, units(id)), list.DistinctBy(t => t.Tool.Id).ToDictionary(t => t.Tool.Id, t => t.Digest));
+            held = HeldTool(project, null, state.Tool);
+            var sameName = list.Where(t => Named(t.Tool)).Select(t => t with { Operations = OperationsWith(project, t.Tool.Id) }).ToList();
             bool selected = IsSelected(project, id), suitable = SuitableCycle(xml, mill);
             // ENCY gives a new tool its id, so only the write can name the state it leaves.
-            return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, held, speeds, sameName, file }),
-                listed ?? "", null, file.Hash, words.ToolFromFile(operation, id, held, file, speeds, sameName),
+            return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, held, state.Speeds, sameName, file }),
+                JsonSerializer.Serialize(state, AuditOutput.Json), null, file.Hash, words.ToolFromFile(operation, id, held, file, state.Speeds, sameName),
                 !selected ? NotSelected : suitable ? null : mill ? "Select a supported milling operation." : "Select a drilling operation first.");
         }
 
         string? Write()
         {
-            var before = speeds!;
+            var before = state!;
             var files = DispatchProxy.Create(listType, typeof(ToolFileList));
             ((ToolFileList)files).FileName = fileName;
             var tools = app.Strings("ImportToolsFromFile", files, id);
             if (tools.Count != 1 || string.IsNullOrWhiteSpace(tools[0])) throw new InvalidOperationException("ENCY did not report a single assigned tool.");
-            string imported = tools[0];
-            var xml = NamedOperation(app, project, path, args[2], id).Object("get_XMLProp");
-            if (!string.Equals(ListedTool(xml), imported, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"Tool {imported} was imported, but ENCY did not confirm the assignment to {id}.");
-            bool replaced = list.Any(t => t.Tool.Id == imported);
-            reply = $"Assigned project tool {imported} to {operation} [{id}]." + Overwritten(before, Optional(() => Speeds(xml, before.Units)), isNew: !replaced);
-            if (replaced)
-            {
-                var others = Optional(() => OperationsWith(project, imported))?.Where(o => o.Id != id).Select(o => $"{o.Name} [{o.Id}]").ToList();
-                reply += " The project already had this tool: ENCY replaced it, with its overhang and holder"
-                    + (others == null ? "; which other operations use it could not be read." : others.Count == 0 ? "." : $", also in {string.Join(", ", others)}.");
-            }
+            Read(); // the project as ENCY has left it
+            if (!string.Equals(state!.Tool, tools[0], StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Tool {tools[0]} was imported, but ENCY did not confirm the assignment to {id}.");
+            reply = $"Assigned project tool {tools[0]} to {operation} [{id}]. {Changed(before)}";
             return null;
         }
 
-        return new(Read, Write, () => reply)
+        // What the import has changed besides the tool of the operation, for the reply: in ENCY nobody can see any more what was there.
+        string Changed(ImportState before)
         {
-            Arrived = (now, before) => now.Now == before ? false : held?.Caption == file?.Name ? true : null,
-            Remains = "The tool may be in the project's tool list."
-        };
+            bool known = before.List.ContainsKey(state!.Tool!);
+            string text = Overwritten(before.Speeds, state.Speeds, isNew: !known);
+            if (!known) return text;
+            var others = Optional(() => OperationsWith(project, state.Tool!))?.Where(o => o.Id != id).Select(o => $"{o.Name} [{o.Id}]").ToList();
+            return text + " The project already had this tool: ENCY replaced it, with its overhang and holder"
+                + (others == null ? "; which other operations use it could not be read." : others.Count == 0 ? "." : $", also in {string.Join(", ", others)}.");
+        }
+
+        // The same tool once more keeps its id, so the id alone tells nothing.
+        Finding Judge(PlannedWrite now, string earlier)
+        {
+            var before = JsonSerializer.Deserialize<ImportState>(earlier, AuditOutput.Json)!;
+            var different = list.Where(t => !before.List.TryGetValue(t.Tool.Id, out var digest) || digest != t.Digest).ToList();
+            bool same = before.Tool == state!.Tool && OperationSpeeds.Same(before.Speeds, state.Speeds);
+            if (Named(held) && (!same || different.Any(t => t.Tool.Id == state.Tool))) return new(true, Changed(before));
+            string? Left(string what, bool known) => string.Join("; ", different.Where(t => before.List.ContainsKey(t.Tool.Id) == known)
+                .Select(t => new ApprovalWords(false).Tool(t.Tool))) is { Length: > 0 } tools ? $"{what} in the project's tool list: {tools}." : null;
+            string text = string.Join(' ', new[] { same ? null : $"{ApprovedWrites.Neither} {Were(before.Speeds)}", Left("New", false), Left("Changed", true) }.OfType<string>());
+            return new(same ? false : null, text.Length == 0 ? null : text);
+        }
+
+        return new(Read, Write, () => reply) { Judge = Judge };
     }
 
     private static ProjectWrite InstalledToolWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words,
@@ -325,7 +350,7 @@ internal static partial class EncyIpc
             // SetInstalled reads the assignment back.
             var op = NamedOperation(app, project, path, args[8], id);
             SetInstalled(project, runtime, op, id, choice!.ID, choice.Node);
-            if (speeds is { } before) overwritten = "." + Overwritten(before, Optional(() => Speeds(op.Object("get_XMLProp"), before.Units)), isNew: false);
+            if (speeds is { } before) overwritten = ". " + Overwritten(before, Optional(() => Speeds(op.Object("get_XMLProp"), before.Units)), isNew: false);
             return null;
         }
 
@@ -354,13 +379,12 @@ internal static partial class EncyIpc
     }
 
     /// <summary>What the operation had, for the reply: once ENCY has overwritten it, nobody can read it there any more.</summary>
-    private static string Overwritten(OperationSpeeds before, OperationSpeeds? now, bool isNew)
-    {
-        var english = new ApprovalWords(false);
-        return $" The operation's speed, feed and coolant were {english.Speeds(before)}. " + (now == null ? "What they are now could not be read."
-                : $"They are now {english.Speeds(now)}, {(isNew ? "ENCY's defaults: the tool's file has no cutting data" : "which ENCY keeps with this tool")}.")
-            + " apply_operation_cutting sets a speed and feed from the cutting data of a cutter; the old ones, and the coolant, can be entered in ENCY.";
-    }
+    private static string Overwritten(OperationSpeeds before, OperationSpeeds? now, bool isNew) => Were(before) + " " +
+        (now == null ? "What they are now could not be read." : $"They are now {new ApprovalWords(false).Speeds(now with { Units = before.Units })}, "
+            + (isNew ? "ENCY's defaults: the tool's file has no cutting data." : "which ENCY keeps with this tool."))
+        + " apply_operation_cutting sets a speed and feed from the cutting data of a cutter; the old ones, and the coolant, can be entered in ENCY.";
+
+    private static string Were(OperationSpeeds before) => $"The operation's speed, feed and coolant were {new ApprovalWords(false).Speeds(before)}.";
 
     /// <summary>The speed and the feed of a request, which the operation has to know.</summary>
     private static List<CuttingSetting> RequestedCutting(string[] args, Handle xml)
@@ -418,7 +442,13 @@ internal static partial class EncyIpc
             return ProjectToolChangePlan.Digest(wanted);
         }
 
-        return new(Read, Write, () => CuttingReport("applied", args, operation, before, wanted, now));
+        return new(Read, Write, () => CuttingReport("applied", args, operation, before, wanted, now))
+        {
+            // The values stand in the operation as soon as they are set. ENCY works with them only after a call of its own, and nobody can ask it about that.
+            Judge = (now, before) => now.Now == before ? new(false) : now.Now == now.Wanted
+                ? new(null, "The operation shows the new speed and feed, but ENCY may not have taken them over. Enter them once more in ENCY: a repeated request finds nothing to change.")
+                : new(null, ApprovedWrites.Neither)
+        };
     }
 
     private static ProjectWrite PackageWrite(string[] args, Handle app, Handle project, string path, ApprovalWords words)
@@ -470,9 +500,9 @@ internal static partial class EncyIpc
 
         return new(Read, Write, () => reply)
         {
-            Arrived = (now, before) => now.Now == before ? false : Added(before).Count > 0 ? true : null,
-            Found = before => "New in the magazines: " + string.Join("; ", Added(before).Take(50).Select(id => Tool(nodes[id])))
-                + (Added(before).Count > 50 ? $"; and {Added(before).Count - 50} more" : "")
+            Judge = (now, before) => Added(before) is { Count: > 0 } added
+                ? new(true, "New in the magazines: " + string.Join("; ", added.Take(50).Select(id => Tool(nodes[id]))) + (added.Count > 50 ? $"; and {added.Count - 50} more" : ""))
+                : now.Now == before ? new(false) : new(null, ApprovedWrites.Neither)
         };
     }
 

@@ -54,6 +54,8 @@ public sealed class FakeEncy
     public List<Node> Installed { get; } = [];
     /** ENCY takes the call, but the project stays as it was. */
     public bool Ignores { get; set; }
+    /** The operation cannot take the tool. ENCY tells only its log, and an imported tool stays in the list. */
+    public bool Refuses { get; set; }
     /** The person has started something long: a change waits in line, and whoever asked for it is told that the time is up. */
     public bool Occupied { get; set; }
     private readonly Queue<Action> _line = [];
@@ -117,7 +119,7 @@ public sealed class FakeEncy
     /** A tool of the list goes into an operation with its speeds. With a machine kit ENCY leaves the operation as it is and tells only its log. */
     private void Give(string operationId, string toolId)
     {
-        if (MachineKit) return;
+        if (MachineKit || Refuses) return;
         var operation = Find(operationId);
         operation.ToolId = toolId;
         foreach (var (name, value) in Tools.Single(t => t.get_ToolID() == toolId).Speeds) operation.Values[name] = value;

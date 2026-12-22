@@ -13,15 +13,21 @@ public sealed class LiveWriteApprovalTests : IDisposable
         new() { "import", "cutting", "machine-assign", "mill-assign", "drill-assign", "tool-plan" };
 
     private readonly string? _switch = Environment.GetEnvironmentVariable(LiveProjectChangeTools.Setting);
+    private readonly LiveBatchWorker.Limits _limits = LiveBatchWorker.Limits.Usual;
     private readonly string _folder = Directory.CreateTempSubdirectory("tools-mcp-writes").FullName;
     private readonly FakeEncy _ency = new();
     private ApprovalText? _window;
     private string _toolName = "Walter MC326 12";
 
-    public LiveWriteApprovalTests() => Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, "1");
+    public LiveWriteApprovalTests()
+    {
+        Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, "1");
+        LiveBatchWorker.Limits.Usual = _limits with { Rest = TimeSpan.FromMilliseconds(300) };
+    }
 
     public void Dispose()
     {
+        LiveBatchWorker.Limits.Usual = _limits;
         Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, _switch);
         Directory.Delete(_folder, recursive: true);
     }
@@ -379,8 +385,21 @@ public sealed class LiveWriteApprovalTests : IDisposable
         var reply = JsonNode.Parse(Run(command, () => true))!;
         Assert.Equal("failed", (string?)reply["status"]);
         Assert.Contains(reason, (string?)reply["outcomes"]![0]!["detail"]);
-        // ENCY keeps an imported tool in the project's list even when the operation did not take it
-        Assert.Equal(command == "mill-assign", ((string?)reply["detail"])!.Contains("tool list"));
+        Assert.DoesNotContain("tool list", reply.ToJsonString());
+    }
+
+    /** The operation did not take the tool, and ENCY keeps it in the list all the same. */
+    [Fact]
+    public void AToolThatStaysInTheListIsNamed()
+    {
+        _ency.Refuses = true;
+        var reply = JsonNode.Parse(Run("mill-assign", () => true))!;
+        Assert.Equal("failed", (string?)reply["status"]);
+        Assert.EndsWith("New in the project's tool list: Walter MC326 12 · T#8 · ID 103.", (string?)reply["outcomes"]![0]!["detail"]);
+        _toolName = "Walter MC326 12 long"; // the same cutter, renamed since: ENCY changes the tool that is there
+        var again = ReadAgain("mill-assign");
+        Assert.Equal("failed", (string?)again["status"]);
+        Assert.Equal("Changed in the project's tool list: Walter MC326 12 long · T#8 · ID 103.", (string?)again["detail"]);
     }
 
     [Fact]
@@ -398,8 +417,50 @@ public sealed class LiveWriteApprovalTests : IDisposable
         _ency.OnWrite = _ => { _ency.Installed.Add(new(7, "MC326-12")); throw new InvalidOperationException("Time is out."); };
         var reply = JsonNode.Parse(Run("import", () => true))!;
         Assert.Equal("appliedWithWarning", (string?)reply["status"]);
-        Assert.Equal("Time is out.", (string?)reply["outcomes"]![0]!["detail"]);
-        Assert.EndsWith("New in the magazines: Turret T#7 — MC326-12", (string?)reply["detail"]);
+        Assert.Equal("Time is out. New in the magazines: Turret T#7 — MC326-12", (string?)reply["outcomes"]![0]!["detail"]);
+    }
+
+    // ------------------------------------------------------------------ when ENCY still has the call
+
+    private const string Waits = "It is not there now; ENCY may still be doing it.";
+
+    private JsonNode Outcome(string command) => Assert.Single(JsonNode.Parse(Run(command, () => true))!["outcomes"]!.AsArray())!;
+
+    /** Someone has started something long in ENCY, so the call got no answer in time. It is not withdrawn: ENCY comes to it later. */
+    [Theory, MemberData(nameof(Commands))]
+    public void AWriteThatStillWaitsInEncyIsNotCalledFailed(string command)
+    {
+        _ency.OnWrite = _ => _ency.Occupied = true;
+        var outcome = Outcome(command);
+        Assert.Equal("stateUnknown", (string?)outcome["status"]);
+        Assert.EndsWith(Waits, (string?)outcome["detail"]);
+    }
+
+    [Theory]
+    [InlineData("import", "appliedWithWarning")]
+    [InlineData("machine-assign", "appliedWithWarning")]
+    [InlineData("mill-assign", "appliedWithWarning")]
+    [InlineData("tool-plan", "appliedWithWarning")]
+    [InlineData("cutting", "failed")] // what it set was set back
+    public void OnceEncyHasFinishedTheReadingCounts(string command, string status)
+    {
+        int asked = 0;
+        _ency.OnWrite = _ => _ency.Occupied = true;
+        _ency.OnAsked = () => { if (++asked == 3) _ency.CatchUp(); };
+        Assert.Equal(status, (string?)Outcome(command)["status"]);
+        Assert.True(asked > 3); // one more question: a call can be on its way
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void AnEncyThatCannotBeAskedLeavesItOpen(string command)
+    {
+        _ency.CannotTellWhetherItIsBusy = true;
+        _ency.OnWrite = _ => throw new InvalidOperationException("Time is out.");
+        var outcome = Outcome(command);
+        Assert.Equal("stateUnknown", (string?)outcome["status"]);
+        Assert.EndsWith(Waits, (string?)outcome["detail"]);
+        _ency.CannotTellWhetherItIsBusy = false;
+        Assert.Equal("failed", (string?)Outcome(command)["status"]);
     }
 
     // ------------------------------------------------------------------ when the call ends or ENCY is late
@@ -436,13 +497,23 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal(["applied", "notApplied"], reply["outcomes"]!.AsArray().Select(o => (string)o!["status"]!));
     }
 
-    /** The worker makes its change; all that is left of it is the line that says it began. A second reading has to tell the rest. */
-    private JsonNode ReadAgain(string command, Action? meanwhile = null)
+    /**
+     * The worker makes its change; all that is left of it is the line that says it began. A second reading has to tell the rest.
+     * A worker that is stopped does not come back from the call named in stopAt.
+     */
+    private JsonNode ReadAgain(string command, Action? meanwhile = null, string? stopAt = null)
     {
         var (args, input) = Command(command);
         using var progress = new StringWriter();
-        using (var server = new ServerLine(input, LiveBatchWorker.Proceed))
+        using var stopped = new ManualResetEventSlim();
+        if (stopAt != null) _ency.OnWrite = call => { if (call == stopAt) { stopped.Set(); Thread.Sleep(Timeout.Infinite); } };
+        var worker = new Thread(() => {
+            using var server = new ServerLine(input, LiveBatchWorker.Proceed);
             _ency.Run(args, Desk(server, TextWriter.Null, () => true, progress: progress));
+        }) { IsBackground = true };
+        worker.Start();
+        if (stopAt == null) worker.Join(); else Assert.True(stopped.Wait(TimeSpan.FromSeconds(20)));
+        _ency.OnWrite = null;
         string started = progress.ToString().Split('\n').Single(l => l.Contains("\"starting\""))[ApprovedWrites.Checkpoint.Length..].Trim();
         int written = _ency.Writes.Count;
         meanwhile?.Invoke();
@@ -457,7 +528,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     {
         // the person goes on working meanwhile: another operation is selected
         var outcome = ReadAgain(command, () => _ency.Selected = command == "drill-assign" ? FakeEncy.Slot : FakeEncy.Holes);
-        Assert.Equal("applied", (string?)outcome["status"]);
+        if (command != "cutting") Assert.Equal("applied", (string?)outcome["status"]); // speeds in an operation are no proof that it works with them
         if (command == "import") Assert.Equal("New in the magazines: Turret T#1 — MC326-12; Turret T#2 — DC150-06", (string?)outcome["detail"]);
         else Assert.Equal(command == "drill-assign" ? "Bolt holes" : "Slot roughing", (string?)outcome["operation"]);
         Assert.Null(outcome["before"]);
@@ -484,6 +555,68 @@ public sealed class LiveWriteApprovalTests : IDisposable
     {
         _ency.Ignores = true;
         Assert.Equal("notApplied", (string?)ReadAgain(command)["status"]);
+    }
+
+    /** The worker was stopped, and what it had asked for still waits in ENCY. */
+    [Theory, MemberData(nameof(Commands))]
+    public void ASecondReadingDoesNotCallAWaitingWriteUnmade(string command)
+    {
+        _ency.OnWrite = _ => _ency.Occupied = true;
+        var outcome = ReadAgain(command);
+        Assert.Equal("stateUnknown", (string?)outcome["status"]);
+        Assert.Equal(Waits, (string?)outcome["detail"]);
+        Assert.Equal("stateUnknown", (string?)ReadAgain(command, () => _ency.CannotTellWhetherItIsBusy = true)["status"]);
+    }
+
+    [Theory]
+    [InlineData("import", "applied")]
+    [InlineData("machine-assign", "applied")]
+    [InlineData("mill-assign", "applied")]
+    [InlineData("tool-plan", "applied")]
+    [InlineData("cutting", "notApplied")] // what it set was set back
+    public void ASecondReadingWaitsUntilEncyHasFinished(string command, string status)
+    {
+        _ency.OnWrite = _ => _ency.Occupied = true;
+        Assert.Equal(status, (string?)ReadAgain(command, () => _ency.OnAsked = _ency.CatchUp)["status"]);
+    }
+
+    /** ENCY can have a long line: what is there already can still be changed by the next call in it. */
+    [Fact]
+    public void WhatIsThereCountsOnlyWhenEncyHasFinished()
+    {
+        var outcome = ReadAgain("machine-assign", () => _ency.CannotTellWhetherItIsBusy = true);
+        Assert.Equal("stateUnknown", (string?)outcome["status"]);
+        Assert.Equal("It is there now, but ENCY may still be working on it.", (string?)outcome["detail"]);
+    }
+
+    /** The usual retry of an agent. The tool keeps its id, so only what else has changed can tell. */
+    [Theory]
+    [InlineData("tool")]
+    [InlineData("speeds")]
+    public void TheSameToolOnceMoreIsKnownByWhatItChanged(string what)
+    {
+        ImportBefore();
+        if (what == "speeds")
+        {
+            _ency.Tools[^1].Overhang = 100;
+            _ency.Operations[0].Values["ConditionsSection.Spindle.Speed.RPM"] = 5000d;
+        }
+        var outcome = ReadAgain("mill-assign");
+        Assert.Equal("applied", (string?)outcome["status"]);
+        Assert.Contains($"speed, feed and coolant were {(what == "speeds" ? 5000 : 200)} rpm · 200 mm/min · coolant 1 (Flood). They are now 200 rpm", (string?)outcome["detail"]);
+        Assert.Contains($"also in Side finishing [{FakeEncy.Side}]", (string?)outcome["detail"]);
+    }
+
+    /** ENCY takes the speeds over in a call of their own, after they were set. Until then the operation works with the old ones. */
+    [Theory]
+    [InlineData("LoadFromXmlProp", "may not have taken them over")]
+    [InlineData("SetInteger", "")]
+    public void SpeedsThatOnlyStandThereAreNotCalledApplied(string stopAt, string why)
+    {
+        var outcome = ReadAgain("cutting", stopAt: stopAt);
+        Assert.Equal(3000d, _ency.Operations[0].Used["ConditionsSection.Spindle.Speed.RPM"]);
+        Assert.Equal(why == "" ? "notApplied" : "stateUnknown", (string?)outcome["status"]);
+        Assert.Contains(why, (string?)outcome["detail"] ?? "");
     }
 
     [Theory]

@@ -134,7 +134,8 @@ internal static partial class EncyIpc
                         var op=Operation(row.Change.OperationId);
                         SetInstalled(project,runtime,op,row.Change.OperationId,after.Id,after.Source=="machineMagazine");
                     }, report,
-                    approve: isolatedCopy ? null : () => LiveProjectChangeTools.Enabled && approvedPreview != null && approvedPreview == request.PreviewId, ended);
+                    approve: isolatedCopy ? null : () => LiveProjectChangeTools.Enabled && approvedPreview != null && approvedPreview == request.PreviewId, ended,
+                    atRest: () => AtRest(app));
                 return new(result.Status,pid,path,request.PreviewId,rows,
                     result.Outcomes.Count == 0 ? ProjectToolChangePlan.NotApplied(request) : result.Outcomes);
             }

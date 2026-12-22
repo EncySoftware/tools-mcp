@@ -86,7 +86,7 @@ internal static class ProjectToolChangePlan
         Digest(new {pid, request.ProjectPath, request.OperationUnits, rows});
 
     internal static (string Status, List<ChangeOutcome> Outcomes) Apply(ToolPlanRequest request, int pid,
-        IReadOnlyList<ToolChangeRow> rows, Func<ProjectToolChange,ToolChangeRow> reread, Action<ToolChangeRow> assign, Action<ChangeOutcome>? checkpoint=null, Func<bool>? approve=null, Func<bool>? ended=null)
+        IReadOnlyList<ToolChangeRow> rows, Func<ProjectToolChange,ToolChangeRow> reread, Action<ToolChangeRow> assign, Action<ChangeOutcome>? checkpoint=null, Func<bool>? approve=null, Func<bool>? ended=null, Func<bool>? atRest=null)
     {
         if (!request.Confirmed || string.IsNullOrWhiteSpace(request.PreviewId)) return ("confirmationRequired", []);
         if (rows.Any(r=>r.Problem!=null) || Fingerprint(pid,request,rows) != request.PreviewId) return ("stalePreview", []);
@@ -96,7 +96,7 @@ internal static class ProjectToolChangePlan
         return ApprovedWrites.Run(rows.Select(r => Planned(r)).ToList(), planned => {
             current = reread(rows.First(r => r.Change.OperationId == planned.OperationId).Change);
             return Planned(current);
-        }, planned => { assign(current); return planned.Wanted; }, report: checkpoint, ended: ended);
+        }, planned => { assign(current); return planned.Wanted; }, report: checkpoint, ended: ended, atRest: atRest);
     }
 
     /// <summary>A row of the plan as a change to ask about and to write.</summary>

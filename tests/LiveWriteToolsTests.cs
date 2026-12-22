@@ -101,6 +101,7 @@ public sealed class LiveWriteToolsTests : IDisposable
     internal static int Worker(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        LiveBatchWorker.Limits.Usual = LiveBatchWorker.Limits.Usual with { Rest = TimeSpan.FromMilliseconds(300) };
         string folder = Environment.GetEnvironmentVariable(Folder)!, answer = Environment.GetEnvironmentVariable(Answer) ?? "";
         void Signal() => File.WriteAllText(Path.Combine(folder, "signal"), "");
         var ency = new FakeEncy { Pid = int.Parse(args[1], CultureInfo.InvariantCulture) };
@@ -135,8 +136,11 @@ public sealed class LiveWriteToolsTests : IDisposable
     private static string Meanwhile(FakeEncy ency, string[] args, string input)
     {
         ency.OnWrite = null;
-        if (Environment.GetEnvironmentVariable(Later) == "busy") Thread.Sleep(Timeout.Infinite);
-        if (Environment.GetEnvironmentVariable(Later) == "made")
+        string? later = Environment.GetEnvironmentVariable(Later);
+        if (later == "busy") Thread.Sleep(Timeout.Infinite);
+        ency.Occupied = later == "still in line";
+        ency.Refuses = later == "made in the list only";
+        if (later != "not made")
         {
             using var server = new ServerLine(input.Split('\n')[0], LiveBatchWorker.Proceed);
             ency.Run([args[2], args[1], .. args[3..]], new WorkerDesk(server, TextWriter.Null, TextWriter.Null, new ApprovalWords(false), (_, _, _) => true));
@@ -223,18 +227,22 @@ public sealed class LiveWriteToolsTests : IDisposable
 
     /** ENCY goes on with a write it has begun, whatever becomes of the worker: only the project can tell how it ended. */
     [Theory]
-    [InlineData("made", "interrupted", "applied")]
-    [InlineData("not made", "notApplied", "notApplied")]
-    [InlineData("busy", "interrupted", "stateUnknown")]
-    public async Task AStoppedWriteIsReadAgain(string later, string status, string outcome)
+    [InlineData("made", "interrupted", "applied", "speed, feed and coolant were 3000 rpm")]
+    [InlineData("made in the list only", "interrupted", "failed", "New in the project's tool list: Walter")]
+    [InlineData("still in line", "interrupted", "stateUnknown", "It is not there now; ENCY may still be doing it.")]
+    [InlineData("not made", "notApplied", "notApplied", null)]
+    [InlineData("busy", "interrupted", "stateUnknown", "ENCY did not reply in time.")]
+    public async Task AStoppedWriteIsReadAgain(string later, string status, string outcome, string? said)
     {
         Environment.SetEnvironmentVariable(Later, later);
         LiveBatchWorker.Limits.Usual = _limits with { Finish = TimeSpan.FromMilliseconds(200), ReadAgain = TimeSpan.FromSeconds(later == "busy" ? 1 : 20) };
         var reply = JsonNode.Parse(await Cancelled("assign_operation_mill", "yes, but ENCY is stuck"))!;
         Assert.Equal(status, (string?)reply["status"]);
         Assert.StartsWith("The call was cancelled.", (string?)reply["detail"]);
+        Assert.Equal(later == "not made", ((string?)reply["detail"])!.EndsWith("Nothing was written."));
         var one = Assert.Single(reply["outcomes"]!.AsArray())!;
         Assert.Equal(outcome, (string?)one["status"]);
+        if (said == null) Assert.Null(one["detail"]); else Assert.Contains(said, (string?)one["detail"]);
         Assert.Equal("Slot roughing", (string?)one["operation"]);
         Assert.Null(one["before"]);
     }

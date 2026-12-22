@@ -47,7 +47,7 @@ public class ProjectToolChangePlanTests
             choice=>current[choice.OperationId], row=>{
                 if(row==b)throw new InvalidOperationException("tool changed");
                 current[row.Change.OperationId]=row with {Before=row.After};
-            });
+            },atRest:()=>true);
         Assert.Equal("partial",result.Status);
         Assert.Equal(new[]{"applied","failed","skipped"},result.Outcomes.Select(o=>o.Status));
     }
@@ -71,8 +71,15 @@ public class ProjectToolChangePlanTests
         var row=Row(Change());var current=row;
         var result=ProjectToolChangePlan.Apply(Confirm(Request(row),row),1,[row],_=>current,r=>{
             current=r with {Before=r.After};throw new InvalidOperationException("late native error");
-        });
+        },atRest:()=>true);
         Assert.Equal("appliedWithWarning",Assert.Single(result.Outcomes).Status);
+        Assert.Equal("partial",result.Status);
+    }
+
+    [Fact] public void WithoutAWordFromEncyAFailedWriteStaysOpen() {
+        var row=Row(Change());
+        var result=ProjectToolChangePlan.Apply(Confirm(Request(row),row),1,[row],_=>row,_=>throw new InvalidOperationException("no answer"));
+        Assert.Equal("stateUnknown",Assert.Single(result.Outcomes).Status);
         Assert.Equal("partial",result.Status);
     }
 

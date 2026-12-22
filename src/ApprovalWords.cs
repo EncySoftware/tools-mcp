@@ -36,7 +36,11 @@ internal sealed record CuttingSource(string? Maker, string? Article, int Conditi
 /// The speed, the feed and the open coolant tubes of an operation, as far as it has them. The numbers are the operation's own:
 /// they are in the project's units, metric or imperial, or null where ENCY does not tell which.
 /// </summary>
-internal sealed record OperationSpeeds(CuttingSetting? Speed, CuttingSetting? Feed, int[]? Coolant, string? Units);
+internal sealed record OperationSpeeds(CuttingSetting? Speed, CuttingSetting? Feed, int[]? Coolant, string? Units)
+{
+    internal static bool Same(OperationSpeeds a, OperationSpeeds b) =>
+        a.Speed == b.Speed && a.Feed == b.Feed && (a.Coolant ?? []).SequenceEqual(b.Coolant ?? []);
+}
 
 internal sealed record OperationName(string Id, string Name);
 
