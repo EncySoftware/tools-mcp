@@ -715,6 +715,18 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains($"also in Side finishing [{FakeEncy.Side}]", (string?)outcome["detail"]);
     }
 
+    /** The operation had a tool of this name before, so the name is no sign that the import was made. */
+    [Fact]
+    public void AnImportThatChangedNothingIsNotTakenForMade()
+    {
+        ImportBefore();
+        _ency.OnWrite = _ => throw new InvalidOperationException("Time is out.");
+        Assert.Equal("failed", (string?)Outcome("mill-assign")["status"]);
+        _ency.OnWrite = null;
+        _ency.Ignores = true;
+        Assert.Equal("notApplied", (string?)ReadAgain("mill-assign")["status"]);
+    }
+
     /** ENCY takes the speeds over in a call of their own, after they were set. Until then the operation works with the old ones. */
     [Theory]
     [InlineData("LoadFromXmlProp", "may not have taken them over")]
