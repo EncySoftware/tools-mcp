@@ -129,4 +129,25 @@ public class EngineeringRegressionTests
         Assert.StartsWith("ERROR:", plan);
         Assert.DoesNotContain("find_tools_for_operation", plan);
     }
+
+    /** Makers publish 3.8, 5.8, 15.8 and 19.8 as a reamer's pilot: two tenths on the diameter from 4 to 20 mm. */
+    [Theory]
+    [InlineData(3.0, "2.9", "0.1")]
+    [InlineData(3.5, "3.35", "0.15")]
+    [InlineData(4.0, "3.8", "0.2")]
+    [InlineData(6.0, "5.8", "0.2")]
+    [InlineData(10.0, "9.8", "0.2")]
+    [InlineData(16.0, "15.8", "0.2")]
+    [InlineData(20.0, "19.8", "0.2")]
+    [InlineData(22.0, "21.7", "0.3")]
+    [InlineData(30.0, "29.6", "0.4")]
+    public void AReamerLeavesTheAllowanceMakersPublish(double diameter, string pilot, string allowance)
+    {
+        string plan = _tools.PlanLinkedOperations("reaming", diameter, depthMm: 25, throughHole: true, tolerance: "H7");
+
+        Assert.Contains($"operation=\"drilling\", diameter={pilot}, depth=25,", plan);
+        Assert.Contains($", pilotDiameter={pilot}, includedAngle=90)", plan);
+        Assert.Contains($", bottom=\"through\", pilotDiameter={pilot})", plan);
+        Assert.Contains($"reaming allowance {allowance} mm on the diameter - check it against the reamer maker's", plan);
+    }
 }

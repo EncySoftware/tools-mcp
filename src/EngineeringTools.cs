@@ -432,11 +432,12 @@ public partial class EngineeringTools
     private static string PlanReaming(double diameterMm, double depth, bool throughHole, string? tolerance)
     {
         string tol = string.IsNullOrWhiteSpace(tolerance) ? "H7" : tolerance.Trim();
+        // 0.2 mm from 4 to 20 mm is what makers publish; the site compares a reamer's published pilot exactly
         double stock = diameterMm switch
         {
             <= 3.0 => 0.1,
-            <= 6.0 => 0.15,
-            <= 12.0 => 0.2,
+            < 4.0 => 0.15,
+            <= 20.0 => 0.2,
             <= 25.0 => 0.3,
             _ => 0.4,
         };
@@ -454,7 +455,8 @@ public partial class EngineeringTools
         string drillBottom = throughHole ? "through" : "cylinder";
 
         var sb = new StringBuilder();
-        sb.AppendLine($"Reaming plan: Ø{Replies.Mm(diameterMm)} {tol}, {bottom}, depth {Replies.Mm(depth)} mm (reaming allowance {Replies.Mm(stock)} mm)");
+        sb.AppendLine($"Reaming plan: Ø{Replies.Mm(diameterMm)} {tol}, {bottom}, depth {Replies.Mm(depth)} mm "
+                      + $"(reaming allowance {Replies.Mm(stock)} mm on the diameter - check it against the reamer maker's)");
 
         sb.AppendLine($"Step 1 — Pre-drill: Ø{Replies.Mm(pilotD)} mm to {Replies.Mm(pilotDepth)} mm {drillBottom} depth");
         sb.Append("  -> find_tools_for_operation(operation=\"drilling\", diameter=")
