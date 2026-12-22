@@ -363,3 +363,9 @@ internal sealed class FakeTokens(string? token = "t1") : TokenProvider
 {
     public override Task<string?> GetAccessToken() => Task.FromResult(token);
 }
+
+/** A sign-in nobody can say anything of: getting a token ends in an error. */
+internal sealed class FailingTokens(Exception error) : TokenProvider
+{
+    public override Task<string?> GetAccessToken() => Task.FromException<string?>(error);
+}

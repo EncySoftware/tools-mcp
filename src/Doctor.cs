@@ -20,10 +20,13 @@ public static class Doctor
         Ok($".NET {Environment.Version}, {Brand.Cli} {VersionCheck.Current}");
 
         string? token = null;
-        try { token = await tokens.GetAccessToken(); }
-        catch (Exception e) { Fail("the ENCY sign-in server did not answer: " + e.Message); }
-        if (token == null) Fail($"not signed in, or the sign-in has expired - run `{Brand.Cli} login`");
-        else Ok("signed in (" + TokenProvider.AuthFilePath + ")");
+        try
+        {
+            token = await tokens.GetAccessToken();
+            if (token == null) Fail($"not signed in, or the sign-in has expired - run `{Brand.Cli} login`");
+            else Ok("signed in (" + TokenProvider.AuthFilePath + ")");
+        }
+        catch (Exception e) { Fail(Replies.NoToken(e)); }
 
         if (token != null)
         {

@@ -15,7 +15,7 @@ public class DoctorTests : IDisposable
     public void Dispose() { try { Directory.Delete(_dir, true); } catch { } }
 
     private async Task<(int Code, string Out)> Run(FakeToolsApi api, string? token = "tok",
-        FakeProcessRunner? proc = null, bool cursorConfigured = true, string? codexConfig = null)
+        FakeProcessRunner? proc = null, bool cursorConfigured = true, string? codexConfig = null, TokenProvider? tokens = null)
     {
         if (cursorConfigured)
             File.WriteAllText(CursorConfig, """{"mcpServers":{"ency-tools":{"command":"tools-mcp"}}}""");
@@ -25,7 +25,7 @@ public class DoctorTests : IDisposable
             File.WriteAllText(Path.Combine(CodexHome, "config.toml"), codexConfig);
         }
         var lines = new List<string>();
-        int code = await Doctor.Run(api, new FakeTokens(token),
+        int code = await Doctor.Run(api, tokens ?? new FakeTokens(token),
             proc ?? new FakeProcessRunner().On("claude --version", stdout: "1.0")
                 .On("claude mcp list", stdout: "ency-tools: tools-mcp - ✔ Connected"),
             CursorConfig, CodexHome, lines.Add);
@@ -49,6 +49,17 @@ public class DoctorTests : IDisposable
 
         Assert.Equal(1, code);
         Assert.Contains("tools-mcp login", output);
+    }
+
+    /** A sign-in service that is down is no reason to sign in again. */
+    [Fact]
+    public async Task ASilentSignInServiceIsNotAMissingSignIn()
+    {
+        var (code, output) = await Run(new FakeToolsApi(), tokens: new FailingTokens(new HttpRequestException("HTTP 503")));
+
+        Assert.Equal(1, code);
+        Assert.Contains("✗ the ENCY sign-in service did not answer: HTTP 503. The stored sign-in is kept - try again in a few minutes", output);
+        Assert.DoesNotContain("login", output);
     }
 
     [Fact]

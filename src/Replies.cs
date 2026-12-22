@@ -16,7 +16,7 @@ internal static class Replies
     {
         string? token;
         try { token = await tokens.GetAccessToken(); }
-        catch (Exception e) { return "ERROR: the ENCY sign-in server did not answer: " + e.Message; }
+        catch (Exception e) { return "ERROR: " + NoToken(e); }
         if (token == null) return "ERROR: not signed in - " + tokens.SignInFix;
         try { return await body(token); }
         catch (ToolsHttpException e) { return Explain(e, tokens.SignInFix); }
@@ -30,6 +30,15 @@ internal static class Replies
         }
         catch (Exception e) { return "ERROR: " + e.Message; }
     }
+
+    /// <summary>
+    /// Why there is no token, when nobody refused the sign-in: the service that renews it is busy or out of reach, and
+    /// signing in again would not help, or the file it is kept in cannot be used.
+    /// </summary>
+    public static string NoToken(Exception e) => e is IOException or UnauthorizedAccessException
+        ? "could not read or save the stored sign-in: " + e.Message
+        : $"the ENCY sign-in service did not answer: {(e is JsonException ? "its answer holds no token" : e.Message.TrimEnd('.'))}. "
+          + "The stored sign-in is kept - try again in a few minutes";
 
     /// <summary>A refusal in words: 401 is a sign-in to renew (signInFix says how); anything else is the server's own reason.</summary>
     public static string Explain(ToolsHttpException e, string signInFix)

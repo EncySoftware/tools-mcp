@@ -102,13 +102,47 @@ public class TokenProviderTests
     }
 
     /** A revoked or expired sign-in is the same to the person as none: sign in again. */
-    [Fact]
-    public async Task ARefusedRefreshMeansNotSignedIn()
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task ARefusedRefreshMeansNotSignedIn(HttpStatusCode refusal)
     {
         using var auth = new AuthFile("""{"refresh_token":"r1","client_id":"tools-encycam"}""");
-        var keycloak = new FakeKeycloak { Status = HttpStatusCode.BadRequest, Body = """{"error":"invalid_grant"}""" };
+        var keycloak = new FakeKeycloak { Status = refusal, Body = """{"error":"invalid_grant"}""" };
 
         Assert.Null(await new TokenProvider { Client = new HttpClient(keycloak) }.GetAccessToken());
+    }
+
+    /** Busy or broken, the sign-in service says nothing of the sign-in: a person told to sign in again does it for nothing. */
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, "HTTP 429")]
+    [InlineData(HttpStatusCode.InternalServerError, "HTTP 500")]
+    [InlineData(HttpStatusCode.BadGateway, "HTTP 502")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "HTTP 503")]
+    [InlineData(HttpStatusCode.OK, "its answer holds no token")]
+    public async Task ABusySignInServiceIsNoRefusalAndTheSignInIsKept(HttpStatusCode status, string reason)
+    {
+        using var auth = new AuthFile("""{"refresh_token":"r1","client_id":"tools-encycam"}""");
+        var keycloak = new FakeKeycloak { Status = status, Body = "<html>Back soon</html>" };
+        var provider = new TokenProvider { Client = new HttpClient(keycloak) };
+
+        Assert.Equal($"ERROR: the ENCY sign-in service did not answer: {reason}. The stored sign-in is kept - try again in a few minutes",
+            await new LibraryTools(new FakeToolsApi(), provider).ListLibraries());
+
+        keycloak.Status = HttpStatusCode.OK;
+        keycloak.Body = """{"access_token":"a1","expires_in":300,"refresh_token":"r2"}""";
+        Assert.Equal("a1", await provider.GetAccessToken());
+        Assert.Equal("r1", keycloak.LastForm["refresh_token"]);
+    }
+
+    /** The file it is kept in is another matter: then nobody knows that it is kept. */
+    [Fact]
+    public async Task ASignInThatCannotBeSavedIsNotBlamedOnTheService()
+    {
+        var provider = new FailingTokens(new UnauthorizedAccessException("Access to the path is denied."));
+
+        Assert.Equal("ERROR: could not read or save the stored sign-in: Access to the path is denied.",
+            await new LibraryTools(new FakeToolsApi(), provider).ListLibraries());
     }
 }
 
@@ -137,7 +171,7 @@ internal sealed class FakeKeycloak : HttpMessageHandler
 {
     public int Calls;
     public Dictionary<string, string> LastForm { get; private set; } = new();
-    public HttpStatusCode Status { get; init; } = HttpStatusCode.OK;
+    public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
     public string Body { get; set; } = """{"access_token":"a1","expires_in":300,"refresh_token":"r2"}""";
     public TimeSpan Delay { get; init; } = TimeSpan.Zero;
 

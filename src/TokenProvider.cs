@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 
 namespace ToolsMcp;
@@ -41,7 +42,8 @@ public class TokenProvider
 
     /// <summary>A fresh access token: the environment override, then the cache, then one minted from the stored
     /// refresh token. Null when the person never signed in or Keycloak refused the refresh; either way the
-    /// remedy is `tools-mcp login`.</summary>
+    /// remedy is `tools-mcp login`. A Keycloak that is busy or out of reach refused nothing: that is an exception,
+    /// and Replies.NoToken says it.</summary>
     public virtual async Task<string?> GetAccessToken()
     {
         var env = Environment.GetEnvironmentVariable("TOOLS_TOKEN");
@@ -71,7 +73,9 @@ public class TokenProvider
                 ["client_id"] = stored.ClientId ?? _clientId,
                 ["refresh_token"] = stored.Refresh,
             }));
-            if (!resp.IsSuccessStatusCode) return null;
+            if (resp.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized) return null;
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"HTTP {(int)resp.StatusCode}", null, resp.StatusCode);
             var json = await resp.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
             // Keycloak rotates refresh tokens: keep the newest one.
