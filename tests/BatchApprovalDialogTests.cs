@@ -15,6 +15,7 @@ public class BatchApprovalDialogTests
     private delegate bool Visitor(IntPtr window,IntPtr arg);
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread,Visitor callback,IntPtr arg);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
+    [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr window,int index);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window,int id);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr window,StringBuilder text,int size);
     [DllImport("user32.dll")] private static extern IntPtr SendMessageW(IntPtr window,uint msg,IntPtr w,IntPtr l);
@@ -31,6 +32,13 @@ public class BatchApprovalDialogTests
         await done.Task.WaitAsync(TimeSpan.FromSeconds(20));
     }
 
+    private static string Text(IntPtr window)
+    {
+        var text=new StringBuilder(200);
+        GetWindowTextW(window,text,text.Capacity);
+        return text.ToString();
+    }
+
     [SupportedOSPlatform("windows")]
     private static void VerifyOnPrivateDesktop()
     {
@@ -41,8 +49,8 @@ public class BatchApprovalDialogTests
         try {
             Assert.True(SetThreadDesktop(desktop));
             string summary = string.Join("\r\n", Enumerable.Range(1,1500).Select(n=>$"Операция {n}: T#10 → T#72"));
-            string? displayed=null; IntPtr owner=(IntPtr)(-1); int defaultButton=-1;
-            bool accepted=BatchApprovalDialog.Show(summary,1500,()=>{
+            string? displayed=null; IntPtr owner=(IntPtr)(-1); int defaultButton=-1; bool inFront=false; string[] texts=[];
+            bool accepted=BatchApprovalDialog.Show(new("Confirm changes (1500)",summary,"Apply","Cancel"),()=>{
                 EnumThreadWindows(id,(window,_)=>{
                     var edit=GetDlgItem(window,100);
                     if (edit==IntPtr.Zero) return true;
@@ -51,6 +59,8 @@ public class BatchApprovalDialogTests
                     GetWindowTextW(edit,text,text.Capacity);
                     displayed=text.ToString();
                     defaultButton=(int)(SendMessageW(window,0x0400,0,0).ToInt64() & 0xffff);
+                    inFront=(GetWindowLongW(window,-20) & 8)!=0; // GWL_EXSTYLE, WS_EX_TOPMOST
+                    texts=[Text(window),Text(GetDlgItem(window,1)),Text(GetDlgItem(window,2))];
                     return false;
                 },0);
                 return true; // Disconnect without pressing Apply.
@@ -59,6 +69,8 @@ public class BatchApprovalDialogTests
             Assert.Equal(summary,displayed);
             Assert.Equal(IntPtr.Zero,owner);
             Assert.Equal(2,defaultButton);
+            Assert.True(inFront,"the window opens behind the others");
+            Assert.Equal("Confirm changes (1500)|Apply|Cancel",string.Join('|',texts));
         } finally {
             SetThreadDesktop(previous);
             CloseDesktop(desktop);

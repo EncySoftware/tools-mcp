@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using ToolsMcp;
 using Xunit;
@@ -12,16 +11,23 @@ public class LiveBatchWorkerTests
     // consume the IPC deadline before the first progress message is sent.
     private static ProcessStartInfo Helper(bool approve) => Helper(approve ? "--approve" : "--wait");
 
-    private static ProcessStartInfo Helper(string mode) =>
-        new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+    internal static ProcessStartInfo Helper(params string[] arguments)
+    {
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
-            ArgumentList = { typeof(LiveBatchWorkerTests).Assembly.Location, mode },
+            ArgumentList = { typeof(LiveBatchWorkerTests).Assembly.Location },
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
+        foreach (string argument in arguments) start.ArgumentList.Add(argument);
+        return start;
+    }
 
     private static int Main(string[] args)
     {
+#pragma warning disable CA1416 // ENCY is in memory here, so this worker runs wherever the tests do
+        if (args is ["--ency-ipc", ..]) return LiveWriteToolsTests.Worker(args[1..]);
+#pragma warning restore CA1416
         if (args is not ["--approve"] and not ["--wait"] and not ["--fail"]) return 2;
         if (Console.ReadLine() == null) return 2;
         if (args[0] == "--fail")
@@ -41,26 +47,27 @@ public class LiveBatchWorkerTests
         return 0;
     }
 
-    private static readonly string Input = JsonSerializer.Serialize(new ToolPlanRequest("part.stcp", "metric",
-        [new(Guid.NewGuid().ToString(),"42","id","through",10,40)], "preview", true),AuditOutput.Json);
+    private const string Input = "{}";
+    private static readonly ChangeOutcome[] Targets = [new("0f8fad5b-d9cb-469f-a165-70867728950e", "notApplied")];
 
     [Fact] public async Task HumanWaitCanExceedTheIpcTimeBudget()
     {
-        Assert.Equal(LiveBatchWorker.Proceed, await LiveBatchWorker.Run(Helper(approve: true), Input,
+        Assert.Equal(LiveBatchWorker.Proceed, await LiveBatchWorker.Run(Helper(approve: true), Input, Targets,
             CancellationToken.None, TimeSpan.FromSeconds(IpcSeconds), TimeSpan.FromSeconds(20)));
     }
 
     [Fact] public async Task UnansweredApprovalExpiresBeforeAnyWrite()
     {
-        var report = JsonNode.Parse(await LiveBatchWorker.Run(Helper(approve: false), Input,
+        var report = JsonNode.Parse(await LiveBatchWorker.Run(Helper(approve: false), Input, Targets,
             CancellationToken.None, TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(150)))!;
-        Assert.Equal("notApplied",(string?)report["status"]);
+        Assert.Equal("declined",(string?)report["status"]);
+        Assert.StartsWith("Nobody answered",(string?)report["detail"]);
         Assert.Equal("notApplied",(string?)report["outcomes"]![0]!["status"]);
     }
 
     [Fact] public async Task TheReasonAWorkerStopsForReachesTheReply()
     {
-        var report = JsonNode.Parse(await LiveBatchWorker.Run(Helper("--fail"), Input,
+        var report = JsonNode.Parse(await LiveBatchWorker.Run(Helper("--fail"), Input, Targets,
             CancellationToken.None, TimeSpan.FromSeconds(20)))!;
         Assert.Equal("notApplied",(string?)report["status"]);
         Assert.StartsWith("Active project changed.",(string?)report["detail"]);
@@ -77,7 +84,7 @@ public class LiveBatchWorkerTests
         Assert.Equal(@"Cannot load C:\Program Files\ENCY\Bin64\x.dll", LiveBatchWorker.Reason(@"Cannot load C:\Program Files\ENCY\Bin64\x.dll"));
         // what the worker reported about the changes themselves is not a reason
         Assert.Equal("ENCY is busy.", LiveBatchWorker.Reason(
-            ProjectToolChangePlan.CheckpointPrefix + "{\"operationId\":\"1\",\"status\":\"starting\"}\nENCY is busy.\n"));
+            ApprovedWrites.Checkpoint + "{\"operationId\":\"1\",\"status\":\"starting\"}\nENCY is busy.\n"));
         var cut = LiveBatchWorker.Reason(new string('x', 5000));
         Assert.InRange(cut.Length, 200, 301);
         Assert.EndsWith("…", cut);
@@ -100,7 +107,7 @@ public class LiveBatchWorkerTests
     [Fact] public async Task CancelledCallDoesNotStartItsWorker()
     {
         var report=JsonNode.Parse(await LiveBatchWorker.Run(new ProcessStartInfo("no-such-program"),
-            Input,new CancellationToken(canceled:true)))!;
+            Input,Targets,new CancellationToken(canceled:true)))!;
         Assert.Equal("notApplied",(string?)report["status"]);
         Assert.Equal("notApplied",(string?)report["outcomes"]![0]!["status"]);
     }

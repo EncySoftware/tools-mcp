@@ -76,7 +76,9 @@ internal static partial class EncyIpc
             var app = helper.Object("GetRunningCamApp", pid);
             var project = app.Object("GetActiveProject");
             var path = project.Text("GetFilePath");
-            if (args[0] == "tool-plan") return ToolPlanCommand(app, project, assemblies, pid, path, args[2]);
+            var desk = new WorkerDesk(Console.In, Console.Out, Console.Error, ApprovalWords.OfThisWindows, LiveProjectChangeTools.ConfirmOnDesktop);
+            if (Writes(args)) return WriteCommand(args, pid, app, project, assemblies, desk);
+            if (args[0] == "tool-plan") return ToolPlanCommand(app, project, assemblies, pid, path, args[2], desk);
             if (args[0] == "assembly-simulation") return AssemblySimulation(helper, app, project, assemblies, path);
             if (args[0] is "audit" or "planning-audit")
                 return AuditProject(project, assemblies, path, pid, args[2], args[0] == "planning-audit");
@@ -87,36 +89,15 @@ internal static partial class EncyIpc
                 else if (SuitableCycle(selected, false)) args[0] = "drill-context";
                 else throw new InvalidOperationException("Tool selection supports drilling, slot and shoulder milling. The selected cycle is unsupported.");
             }
-            if(args[0] is "machine-fit" or "machine-assign" or "mill-context")
+            if(args[0] is "machine-fit" or "mill-context")
                 return MachineCommand(args,project,assemblies,path);
-            if (args[0] is "drill-context" or "drill-assign" or "mill-assign")
+            if (args[0] == "drill-context")
             {
                 var tech = project.Object("GetTechnologist");
                 var op = tech.Object("get_CurrentOperation");
                 var id = op.Text("GetId");
                 var xml = op.Object("get_XMLProp");
-                if (!SuitableCycle(xml,args[0]=="mill-assign"))
-                    throw new InvalidOperationException(args[0]=="mill-assign" ? "Select a supported milling operation." : "Select a drilling operation first.");
-                if (args[0] is "drill-assign" or "mill-assign")
-                {
-                    if (string.IsNullOrWhiteSpace(path) || !string.Equals(path,args[2],StringComparison.OrdinalIgnoreCase)
-                        || !string.Equals(id,args[3],StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("The selected project or operation changed.");
-                    var fileName = Path.GetFullPath(args[4]);
-                    if (!File.Exists(fileName) || !Path.GetExtension(fileName).Equals(".sc12tool",StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("Missing tool exchange file.");
-                    var listType = app.Type.GetMethod("ImportToolsFromFile")?.GetParameters()[0].ParameterType
-                        ?? throw new NotSupportedException("Update ENCY to assign a tool from a file.");
-                    var files = DispatchProxy.Create(listType, typeof(ToolFileList));
-                    ((ToolFileList)files).FileName = fileName;
-                    var imported = app.Strings("ImportToolsFromFile",files,id);
-                    if (imported.Count != 1 || string.IsNullOrWhiteSpace(imported[0])) throw new InvalidOperationException("ENCY did not report a single assigned tool.");
-                    var assigned = op.Object("get_XMLProp").Object("GetArray", "ToolSection.Tools").Object("get_Itm", 0);
-                    if (!string.Equals(assigned.Text("GetCalculatedString", "ToolID"), imported[0], StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException($"Tool {imported[0]} was imported, but ENCY did not confirm the assignment to {id}.");
-                    Console.WriteLine($"Assigned project tool {imported[0]} to {op.Text("GetName")} [{id}].");
-                    return 0;
-                }
+                if (!SuitableCycle(xml,false)) throw new InvalidOperationException("Select a drilling operation first.");
                 string units=ResolveOperationUnits(tech,op,args[2]);
                 var scale = units == "imperial" ? 25.4 : 1;
                 var holes = ReadHoles(op, project, assemblies, scale);
@@ -130,7 +111,7 @@ internal static partial class EncyIpc
                     new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
                 return 0;
             }
-            if (args[0] is "cutting" or "cutting-preview" or "cutting-context")
+            if (args[0] is "cutting-preview" or "cutting-context")
             {
                 if (string.IsNullOrWhiteSpace(path) || !string.Equals(path, args[2], StringComparison.OrdinalIgnoreCase)
                     || string.IsNullOrWhiteSpace(args[3]) || args[4] is not ("metric" or "imperial"))
@@ -139,24 +120,15 @@ internal static partial class EncyIpc
                 if (!string.Equals(operation.Text("GetId"), args[3], StringComparison.OrdinalIgnoreCase))
                     throw new ArgumentException("Operation id changed.");
                 var xml = operation.Object("get_XMLProp");
-                bool Exists(string key) => Convert.ToBoolean(xml.Call("get_PropExists", [key]).Value);
-                var settings = new List<CuttingSetting>();
-                for (int i = 5; i < args.Length; i += 2)
-                {
-                    double value = double.Parse(args[i + 1], System.Globalization.CultureInfo.InvariantCulture);
-                    settings.Add(new(args[i], value));
-                }
-                bool mill=Exists("ConditionsSection.Spindle.Speed.Mode"),imperial=args[4]=="imperial";
-                (CuttingSetting? Speed,CuttingSetting? Feed) Read()=>CuttingSetting.Read(mill,imperial,Exists,
-                    key=>xml.Count("GetInteger",key),key=>Convert.ToDouble(xml.Call("GetFloat",[key]).Value));
-                var before=Read();
+                bool Exists(string key) => Has(xml, key);
+                var before = CuttingValues(xml, args[4]=="imperial");
                 if(args[0]=="cutting-context") {
                     const string materialKey="ConditionsSection.Workpiece.Material";
                     var reference=Assignment(operation,xml,project.Type.GetMethod("get_MachineTools")==null?null:
                         assemblies.LoadFromAssemblyName(new AssemblyName("CAMIPC.ToolAssemblies")).GetType("CAMIPC.ToolAssemblies.ICamIpcTechOperationWithToolAssembly"));
                     double? cssCap=null;
-                    if(!mill && before.Speed?.Unit=="m/min" && Exists("SpindleSpeed.SpeedRPM")){
-                        var n=Convert.ToDouble(xml.Call("GetFloat",["SpindleSpeed.SpeedRPM"]).Value);
+                    if(!Mills(xml) && before.Speed?.Unit=="m/min" && Exists("SpindleSpeed.SpeedRPM")){
+                        var n=Float(xml,"SpindleSpeed.SpeedRPM");
                         if(double.IsFinite(n)&&n>0)cssCap=n;
                     }
                     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{projectPath=path,operationId=args[3],
@@ -170,22 +142,7 @@ internal static partial class EncyIpc
                     },AuditOutput.Json));
                     return 0;
                 }
-                foreach(var requested in settings) {
-                    var p=requested.Paths(mill);
-                    if(!Exists(p.ModePath)||!Exists(p.ValuePath))throw new InvalidOperationException("Operation does not support "+requested.Unit);
-                }
-                bool apply=args[0]=="cutting";
-                if(apply) CuttingSetting.Apply(settings,mill,imperial,Exists,key=>xml.Count("GetInteger",key),
-                    (key,v)=>xml.Call("SetInteger",[key,v]),key=>Convert.ToDouble(xml.Call("GetFloat",[key]).Value),
-                    (key,v)=>xml.Call("SetFloat",[key,v]),()=>{
-                        operation.Call("LoadFromXmlProp",[xml.Value]);
-                        xml=operation.Object("get_XMLProp"); // verify on a fresh operation pointer
-                    });
-                var after=Read();
-                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {
-                    status=apply?"applied":"preview",operationId=args[3],operation=operation.Text("GetName"),operationUnits=args[4],
-                    before=new{before.Speed,before.Feed},requested=settings,actual=new{after.Speed,after.Feed},readBack=apply
-                },AuditOutput.Json));
+                Console.WriteLine(CuttingReport("preview", args, operation.Text("GetName"), before, RequestedCutting(args, xml), before));
                 return 0;
             }
             var tools = project.Object("get_MachineTools");
@@ -203,7 +160,7 @@ internal static partial class EncyIpc
                         reply.AppendLine("  " + Tool(magazine.Object("GetTool", j)));
                 }
             }
-            else if (args[0] == "operations")
+            else
             {
                 if (!int.TryParse(args[3], out var position) || position < 0)
                     throw new ArgumentException("Specify a non-negative T position.");
@@ -217,25 +174,6 @@ internal static partial class EncyIpc
                     foreach (var id in ids)
                         reply.AppendLine($"{tech.Object("GetOperationById", id).Text("GetName")} [{id}]");
                 }
-            }
-            else
-            {
-                if (!string.Equals(path, args[2], StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException($"The active project has changed. Current project: {path}");
-                var zip = args[3];
-                if (!Path.IsPathFullyQualified(zip) || !File.Exists(zip) || !Path.GetExtension(zip).Equals(".zip", StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException("Pass the absolute path to a local GTC .zip file.");
-                var result = tools.Object("ImportGTC", zip, "", args[4]);
-                var library = result.Object("get_ComponentsLibrary");
-                reply.AppendLine($"Library: {library.Text("get_Path")}");
-                var n = result.Count("get_ToolsCount");
-                reply.AppendLine($"Installed: {n}");
-                for (int i = 0; i < n; i++) reply.AppendLine(Tool(result.Object("get_Tool", i)));
-                var errors = result.Call("GetInstallErrors", []);
-                var list = new Handle(errors.Value, errors.Type);
-                var skipped = errors.Value == null ? 0 : list.Count("Count");
-                reply.AppendLine($"Skipped: {skipped}");
-                for (int i = 0; i < skipped; i++) reply.AppendLine(list.Text("Get", i));
             }
             Console.WriteLine(reply.ToString().TrimEnd());
             return 0;
@@ -289,7 +227,7 @@ internal static partial class EncyIpc
         };
     }
 
-    private sealed record Handle(object? Value, Type Type)
+    internal sealed record Handle(object? Value, Type Type)
     {
         public (object? Value, Type Type) Call(string name, object?[] args, int timeoutMs = 120000)
         {

@@ -30,5 +30,6 @@ public sealed partial class LocalEncyTools
 
     internal static Task<string> ReviewChanges(int pid,string command,ToolPlanRequest request,CancellationToken cancellationToken=default) =>
         ProjectToolChangePlan.Validate(request) is { } problem ? Task.FromResult("ERROR: "+problem) :
-            Run("tool-plan",pid,[command],JsonSerializer.Serialize(request,AuditOutput.Json),cancellationToken);
+            command=="apply" ? Write("tool-plan",pid,[command],ProjectToolChangePlan.NotApplied(request),JsonSerializer.Serialize(request,AuditOutput.Json),cancellationToken) :
+            Run("tool-plan",pid,[command],JsonSerializer.Serialize(request,AuditOutput.Json));
 }

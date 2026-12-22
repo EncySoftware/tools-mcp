@@ -52,6 +52,21 @@ public class ProjectToolChangePlanTests
         Assert.Equal(new[]{"applied","failed","skipped"},result.Outcomes.Select(o=>o.Status));
     }
 
+    [Fact] public void AnOperationEditedDuringAnEarlierWriteIsLeftAlone() {
+        var a=Row(Change());var b=Row(Change());var c=Row(Change());
+        var rows=new[]{a,b,c};var current=rows.ToDictionary(r=>r.Change.OperationId);
+        var written=new List<ToolChangeRow>();
+        var result=ProjectToolChangePlan.Apply(Confirm(Request(rows),rows),1,rows,
+            choice=>current[choice.OperationId], row=>{
+                written.Add(row);
+                current[row.Change.OperationId]=row with {Before=row.After};
+                current[b.Change.OperationId]=b with {Before=Binding("picked by hand")};
+            });
+        Assert.Equal(a,Assert.Single(written));
+        Assert.Equal("partial",result.Status);
+        Assert.Equal(new[]{"applied","stale","skipped"},result.Outcomes.Select(o=>o.Status));
+    }
+
     [Fact] public void ReportsAWriteThatSucceededBeforeNativeError() {
         var row=Row(Change());var current=row;
         var result=ProjectToolChangePlan.Apply(Confirm(Request(row),row),1,[row],_=>current,r=>{
@@ -73,10 +88,10 @@ public class ProjectToolChangePlanTests
     [Fact] public void InterruptedResponseRetainsCompletedWorkAndMarksInFlightUnknown()
     {
         var rows=new[]{Row(Change()),Row(Change()),Row(Change())};
-        string Line(int i,string status)=>ProjectToolChangePlan.CheckpointPrefix+
+        string Line(int i,string status)=>ApprovedWrites.Checkpoint+
             System.Text.Json.JsonSerializer.Serialize(new ChangeOutcome(rows[i].Change.OperationId,status),AuditOutput.Json);
-        var result=System.Text.Json.Nodes.JsonNode.Parse(ProjectToolChangePlan.Interrupted(Request(rows),
-            string.Join("\n",Line(0,"applied"),Line(1,"starting"),"native error")))!;
+        var result=System.Text.Json.Nodes.JsonNode.Parse(ApprovedWrites.Interrupted(ProjectToolChangePlan.NotApplied(Request(rows)),
+            string.Join("\n",Line(0,"applied"),Line(1,"starting"),"native error"),"native error"))!;
         Assert.Equal("interrupted",(string?)result["status"]);
         Assert.Equal(new[]{"applied","stateUnknown","notApplied"},result["outcomes"]!.AsArray().Select(n=>(string?)n!["status"]));
     }
@@ -108,8 +123,8 @@ public class ProjectToolChangePlanTests
         Assert.Contains("feed, spindle speed, coolant and holder",ProjectToolChangePlan.SideEffects([classic]));
         Assert.DoesNotContain("Auto",ProjectToolChangePlan.SideEffects([classic]));
         Assert.Contains("correctors to Auto",ProjectToolChangePlan.SideEffects([kit]));
-        Assert.Contains("СОЖ",ProjectToolChangePlan.SideEffectsRu([classic,kit]));
-        Assert.Contains("Auto",ProjectToolChangePlan.SideEffectsRu([classic,kit]));
+        Assert.Contains("СОЖ",ProjectToolChangePlan.SideEffectsRu([classic.After!.Source,kit.After!.Source]));
+        Assert.Contains("Auto",ProjectToolChangePlan.SideEffectsRu([classic.After!.Source,kit.After!.Source]));
         Assert.Null(ProjectToolChangePlan.SideEffects([classic with {After=null}]));
     }
 }

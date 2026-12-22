@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace ToolsMcp;
@@ -25,19 +24,21 @@ internal static class LiveBatchWorker
         return permission.GetAwaiter().GetResult() == Proceed;
     }
 
-    internal static async Task<string> Run(ProcessStartInfo start, string input, CancellationToken cancellation,
+    /// <summary>Runs the worker of a command that writes: passes on the person's yes and gives the reply, whatever becomes of the worker.</summary>
+    /// <param name="input">One line for the worker, before anyone is asked.</param>
+    /// <param name="targets">What the command is to change, as far as the server knows it.</param>
+    internal static async Task<string> Run(ProcessStartInfo start, string input, IReadOnlyList<ChangeOutcome> targets, CancellationToken cancellation,
         TimeSpan? ipcTimeout = null, TimeSpan? operatorTimeout = null)
     {
-        var request = JsonSerializer.Deserialize<ToolPlanRequest>(input, AuditOutput.Json)!;
         var limit = ipcTimeout ?? TimeSpan.FromMinutes(4);
-        if (cancellation.IsCancellationRequested) return ProjectToolChangePlan.Interrupted(request, "");
+        if (cancellation.IsCancellationRequested) return ApprovedWrites.Interrupted(targets, "", "The call was cancelled.");
         using var deadline = new CancellationTokenSource(limit);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token,cancellation);
         using var worker = Process.Start(start) ?? throw new InvalidOperationException("Could not start ENCY IPC.");
         var stdout = worker.StandardOutput.ReadToEndAsync();
         var diagnostics = new StringBuilder();
         int awaitingOperator = 0;
-        bool released = false;
+        string? unanswered = null;
         var write = SendRequest();
         async Task ReadProgress()
         {
@@ -55,10 +56,7 @@ internal static class LiveBatchWorker
                     if (!stop.IsCancellationRequested) {
                         try {
                             await write;
-                            if (!stop.IsCancellationRequested) {
-                                await worker.StandardInput.WriteLineAsync(Proceed);
-                                released = true;
-                            }
+                            if (!stop.IsCancellationRequested) await worker.StandardInput.WriteLineAsync(Proceed);
                         }
                         catch (IOException) { /* A closed pipe cannot authorize the write. */ }
                         catch (ObjectDisposedException) when (stop.IsCancellationRequested) { }
@@ -77,6 +75,7 @@ internal static class LiveBatchWorker
         {
             if (Volatile.Read(ref awaitingOperator) == 1)
             {
+                unanswered = cancellation.IsCancellationRequested ? "notApplied" : "declined";
                 worker.StandardInput.Close(); // EOF closes our own dialog at its next timer tick.
                 await Task.WhenAny(worker.WaitForExitAsync(),Task.Delay(TimeSpan.FromSeconds(2)));
             }
@@ -86,9 +85,11 @@ internal static class LiveBatchWorker
         }
         await Task.WhenAll(write,progress);
         string reply = (await stdout).Trim();
-        if (worker.ExitCode == 0 && reply.Length > 0) return reply;
         string said = diagnostics.ToString();
-        return ProjectToolChangePlan.Interrupted(request, released ? said : string.Empty, Reason(said));
+        if (unanswered != null) return ApprovedWrites.Interrupted(targets, said,
+            unanswered == "declined" ? "Nobody answered in the window in time." : "The call was cancelled.", unanswered);
+        if (worker.ExitCode == 0 && reply.Length > 0) return reply;
+        return ApprovedWrites.Interrupted(targets, said, Reason(said));
     }
 
     private const int ReasonLength = 300;
@@ -113,7 +114,7 @@ internal static class LiveBatchWorker
     /// <summary>What the worker said before it stopped: one short line, with only the file's name left of a path in a person's profile.</summary>
     internal static string Reason(string stderr)
     {
-        var lines = stderr.Split('\n').Where(l => !l.StartsWith(ProjectToolChangePlan.CheckpointPrefix, StringComparison.Ordinal));
+        var lines = stderr.Split('\n').Where(l => !l.StartsWith(ApprovedWrites.Checkpoint, StringComparison.Ordinal));
         string text = InProfile.Replace(string.Join('\n', lines), path =>
         {
             string rest = path.Groups["rest"].Value;

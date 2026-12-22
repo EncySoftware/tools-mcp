@@ -1,0 +1,280 @@
+using System.Runtime.Versioning;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ToolsMcp;
+using Xunit;
+
+/** Whatever the command, nothing is written into the open project before the person at the computer has said yes in the window. */
+[Collection("environment")]
+[SupportedOSPlatform("windows")]
+public sealed class LiveWriteApprovalTests : IDisposable
+{
+    public static readonly TheoryData<string> Commands =
+        new() { "import", "cutting", "machine-assign", "mill-assign", "drill-assign", "tool-plan" };
+
+    private readonly string? _switch = Environment.GetEnvironmentVariable(LiveProjectChangeTools.Setting);
+    private readonly string _folder = Directory.CreateTempSubdirectory("tools-mcp-writes").FullName;
+    private readonly FakeEncy _ency = new();
+    private ApprovalText? _window;
+
+    public LiveWriteApprovalTests() => Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, "1");
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, _switch);
+        Directory.Delete(_folder, recursive: true);
+    }
+
+    private WorkerDesk Desk(string input, TextWriter output, Func<bool>? answer = null, bool goAhead = true, bool russian = false) =>
+        new(new StringReader(goAhead ? $"{input}\n{LiveBatchWorker.Proceed}" : input), output, TextWriter.Null, new ApprovalWords(russian),
+            (_, text, _) => { _window = text; return answer!(); });
+
+    /** The arguments the server gives the worker, and the line it sends it. */
+    private (string[] Args, string Input) Command(string name)
+    {
+        string path = FakeEncy.ProjectPath;
+        if (name == "drill-assign") _ency.Selected = FakeEncy.Holes;
+        return name switch
+        {
+            "import" => (["import", "7", path, FakeEncy.Package(_folder, "MC326-12", "DC150-06"), ""], ""),
+            "cutting" => (["cutting", "7", path, FakeEncy.Slot, "metric", "rpm", "5000", "mm/min", "800"],
+                JsonSerializer.Serialize(new CuttingSource("Walter", "MC326-12", 3, "P steel", "Slot milling", null, "maximum", null, null,
+                    ["material", "limits"]), AuditOutput.Json)),
+            "machine-assign" => (["machine-assign", "7", "metric", "slot", "12", "20", "0", "", path, FakeEncy.Slot, "42", "guid-42"], ""),
+            "mill-assign" => (["mill-assign", "7", path, FakeEncy.Slot, FakeEncy.ToolFile(_folder)], ""),
+            "drill-assign" => (["drill-assign", "7", path, FakeEncy.Holes, FakeEncy.ToolFile(_folder, "Walter DC150 6", 6)], ""),
+            "tool-plan" => (["tool-plan", "7", "apply"], JsonSerializer.Serialize(Confirmed(), AuditOutput.Json)),
+            _ => throw new ArgumentException(name)
+        };
+    }
+
+    /** A plan as the agent sends it once it has seen the preview. */
+    private ToolPlanRequest Confirmed()
+    {
+        var request = new ToolPlanRequest(FakeEncy.ProjectPath, "metric",
+            [new(FakeEncy.Slot, "42", "guid-42", "slot", 12, 20, NoInsideCorner: true)]);
+        using var output = new StringWriter();
+        _ency.Run(["tool-plan", "7", "preview"], Desk(JsonSerializer.Serialize(request, AuditOutput.Json), output, goAhead: false));
+        var preview = JsonNode.Parse(output.ToString())!;
+        Assert.Equal("ready", (string?)preview["status"]);
+        return request with { PreviewId = (string?)preview["previewId"], Confirmed = true };
+    }
+
+    private string Run(string command, Func<bool> answer, bool goAhead = true, bool russian = false)
+    {
+        var (args, input) = Command(command);
+        using var output = new StringWriter();
+        _ency.Run(args, Desk(input, output, answer, goAhead, russian));
+        return output.ToString().Trim();
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void NothingIsWrittenBeforeThePersonSaysYes(string command)
+    {
+        List<string>? before = null;
+        Run(command, () => { before = [.. _ency.Writes]; return true; });
+        Assert.NotNull(before); // the window did open
+        Assert.Empty(before);
+        Assert.Single(_ency.Writes);
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void ANoWritesNothingAndIsReportedAsDeclined(string command)
+    {
+        var reply = JsonNode.Parse(Run(command, () => false))!;
+        Assert.Empty(_ency.Writes);
+        Assert.Equal("declined", (string?)reply["status"]);
+        Assert.Contains("did not confirm", (string?)reply["detail"]);
+        var outcome = Assert.Single(reply["outcomes"]!.AsArray())!;
+        Assert.Equal("notApplied", (string?)outcome["status"]);
+        Assert.NotNull((string?)outcome[command == "import" ? "package" : "operation"]);
+    }
+
+    /** The server gives its go-ahead after the yes, as long as the call is alive. Without it the yes comes too late. */
+    [Theory, MemberData(nameof(Commands))]
+    public void AYesIsNotEnoughOnceTheCallIsGone(string command)
+    {
+        Run(command, () => true, goAhead: false);
+        Assert.NotNull(_window);
+        Assert.Empty(_ency.Writes);
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void AnotherProjectOpenedMeanwhileIsLeftAlone(string command)
+    {
+        try { Run(command, () => { _ency.ActivePath = Path.GetFullPath("/parts/other.stcp"); return true; }); }
+        catch (InvalidOperationException e) { Assert.Contains("project changed", e.Message); }
+        Assert.NotNull(_window);
+        Assert.Empty(_ency.Writes);
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void WhatTheWindowShowedIsCheckedAgainBeforeTheWrite(string command)
+    {
+        var reply = JsonNode.Parse(Run(command, () => {
+            // someone works in the project while the window is open
+            foreach (var operation in _ency.Operations) operation.ToolId = null;
+            _ency.Installed.Add(new(1, "Tap M6"));
+            return true;
+        }))!;
+        Assert.Empty(_ency.Writes);
+        Assert.Equal(command == "tool-plan" ? "stalePreview" : "stale", (string?)reply["status"]);
+    }
+
+    /** Two commands can have their windows open at once. What they write is still written one after the other. */
+    [Theory, MemberData(nameof(Commands))]
+    public void NothingIsWrittenWhileAnotherChangeIsBeingMade(string command)
+    {
+        Exception? refusal = null;
+        _ency.OnWrite = _ => {
+            _ency.OnWrite = null;
+            var another = new Thread(() => refusal = Record.Exception(() => Run(command, () => true)));
+            another.Start();
+            another.Join();
+        };
+        Run("cutting", () => true);
+        Assert.Contains("Another change is being", refusal?.Message);
+        Assert.Single(_ency.Writes);
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void TheWorkerHeedsTheSwitchToo(string command)
+    {
+        var (args, input) = Command(command);
+        Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, null);
+        Assert.Throws<InvalidOperationException>(() => _ency.Run(args, Desk(input, TextWriter.Null, () => true)));
+        Assert.Null(_window);
+        Assert.Empty(_ency.Writes);
+    }
+
+    [Fact]
+    public void WhatIsAlreadyThereNeedsNoWindow()
+    {
+        _ency.Operations[0].ToolId = "42";
+        var reply = JsonNode.Parse(Run("machine-assign", () => true))!;
+        Assert.Equal("unchanged", (string?)reply["status"]);
+        Assert.Null(_window);
+        Assert.Empty(_ency.Writes);
+    }
+
+    // ------------------------------------------------------------------ what the window says
+
+    private string Window(string command, bool russian = false)
+    {
+        Run(command, () => false, russian: russian);
+        return _window!.Body;
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void TheWindowNamesTheProjectAndTheWayOut(string command)
+    {
+        string body = Window(command);
+        Assert.Contains("Project: " + FakeEncy.ProjectPath, body);
+        Assert.Contains("closes in 30 minutes and nothing is changed", body);
+        Assert.Equal(("ENCY · Confirm changes (1)", "Apply", "Cancel"), (_window!.Title, _window.Apply, _window.Cancel));
+        if (command == "import") return;
+        Assert.Contains(command == "drill-assign" ? $"Bolt holes ({FakeEncy.Holes})" : $"Slot roughing ({FakeEncy.Slot})", body);
+    }
+
+    [Fact]
+    public void AToolIsShownWithItsSizeAndNumber()
+    {
+        string body = Window("mill-assign");
+        Assert.Contains($"Now: {FakeEncy.OldMill} · T#3 · ID 41", body);
+        Assert.Contains("New: Walter MC326 12 · Ø12 mm · length 83 mm · shank Ø12 mm · teeth: 4", body);
+        Assert.Contains("Holder: HSK63A ER32", body);
+        Assert.Contains("T number: 15 in the file", body);
+        foreach (string command in new[] { "machine-assign", "tool-plan" })
+        {
+            body = Window(command);
+            Assert.Contains($"Now: {FakeEncy.OldMill} · Ø8 mm · working length 25 mm · T#3 · ID 41", body);
+            Assert.Contains($"New: {FakeEncy.NewMill} · Ø12 mm · working length 30 mm · T#5 · ID 42", body);
+            Assert.Contains("ENCY copies the feed, spindle speed, coolant and holder", body);
+        }
+    }
+
+    [Fact]
+    public void SpeedsAreShownWithUnitsSourceAndWhatNobodyChecked()
+    {
+        string body = Window("cutting");
+        Assert.Contains($"Tool in the operation: {FakeEncy.OldMill} · T#3 · ID 41", body);
+        Assert.Contains("Now: 3000 rpm · 400 mm/min", body);
+        Assert.Contains("New: 5000 rpm · 800 mm/min", body);
+        Assert.Contains("From: Walter MC326-12 · condition 3 · P steel · Slot milling · the maker's maximum", body);
+        Assert.Contains("Not checked for this operation: material, limits of the machine and the holder", body);
+    }
+
+    [Fact]
+    public void APackageIsShownWithTheToolsInIt()
+    {
+        string body = Window("import");
+        Assert.Contains("Magazine: ENCY chooses", body);
+        Assert.Contains("Inside: 2", body);
+        Assert.Contains("  MC326-12", body);
+        Assert.Contains("  DC150-06", body);
+    }
+
+    [Fact]
+    public void WhereWindowsSpeaksRussianSoDoesTheWindow()
+    {
+        string body = Window("cutting", russian: true);
+        Assert.Contains("Проект: " + FakeEncy.ProjectPath, body);
+        Assert.Contains("Станет: 5000 об/мин · 800 мм/мин", body);
+        Assert.Contains("Не проверено для этой операции: материал, пределы станка и оснастки", body);
+        Assert.Equal(("Применить", "Отмена"), (_window!.Apply, _window.Cancel));
+    }
+
+    /** A name is data from a file or a site: it must not look like a line of the window. */
+    [Fact]
+    public void ANameCannotAddLinesToTheWindow()
+    {
+        _ency.Operations[0].Name = "Slot\r\nNew: 1 rpm\u2028\u202E" + new string('x', 500);
+        string body = Window("cutting");
+        Assert.DoesNotContain("\nNew: 1 rpm", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u202E", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('x', 300), body);
+    }
+
+    // ------------------------------------------------------------------ after the yes
+
+    [Fact]
+    public void TheRepliesOfMadeChangesStayAsTheyWere()
+    {
+        Assert.Equal($"Assigned project tool 103 to Slot roughing [{FakeEncy.Slot}].", Run("mill-assign", () => true));
+        Assert.Equal($"Slot roughing [{FakeEncy.Slot}] →  T#5 {FakeEncy.NewMill}", Run("machine-assign", () => true));
+        var cutting = JsonNode.Parse(Run("cutting", () => true))!;
+        Assert.Equal("applied", (string?)cutting["status"]);
+        Assert.Equal(3000, (double?)cutting["before"]!["speed"]!["value"]);
+        Assert.Equal(5000, (double?)cutting["actual"]!["speed"]!["value"]);
+        Assert.Equal(800, (double?)cutting["actual"]!["feed"]!["value"]);
+        Assert.True((bool?)cutting["readBack"]);
+        string import = Run("import", () => true);
+        Assert.StartsWith("ENCY PID 7 | Project: " + FakeEncy.ProjectPath, import);
+        Assert.Contains("Installed: 2", import);
+        Assert.Contains("Turret T#2 — DC150-06", import);
+        Assert.Equal("complete", (string?)JsonNode.Parse(Run("tool-plan", () => true))!["status"]);
+    }
+
+    [Theory]
+    [InlineData("cutting", "ENCY did not retain the selected cutting conditions.")]
+    [InlineData("machine-assign", "Project tool assignment not confirmed.")]
+    [InlineData("mill-assign", "ENCY did not confirm the assignment")]
+    public void AWriteThatChangedNothingIsReportedAsFailed(string command, string reason)
+    {
+        _ency.Ignores = true;
+        var reply = JsonNode.Parse(Run(command, () => true))!;
+        Assert.Equal("failed", (string?)reply["status"]);
+        Assert.Contains(reason, (string?)reply["outcomes"]![0]!["detail"]);
+        // ENCY keeps an imported tool in the project's list even when the operation did not take it
+        Assert.Equal(command == "mill-assign", ((string?)reply["detail"])!.Contains("tool list"));
+    }
+
+    [Fact]
+    public void AnErrorAfterTheChangeWasMadeSaysThatItIsThere()
+    {
+        _ency.OnWrite = _ => { _ency.Operations[0].ToolId = "42"; throw new InvalidOperationException("ENCY reported an error."); };
+        var reply = JsonNode.Parse(Run("machine-assign", () => true))!;
+        Assert.Equal("appliedWithWarning", (string?)reply["status"]);
+        Assert.Equal("ENCY reported an error.", (string?)reply["outcomes"]![0]!["detail"]);
+    }
+}

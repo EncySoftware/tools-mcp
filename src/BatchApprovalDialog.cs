@@ -25,9 +25,10 @@ internal static class BatchApprovalDialog
     [DllImport("user32.dll")] private static extern IntPtr SetFocus(IntPtr control);
     [DllImport("user32.dll")] private static extern UIntPtr SetTimer(IntPtr window, UIntPtr id, uint interval, IntPtr callback);
 
-    internal static bool Show(string summary, int count, Func<bool> disconnected)
+    internal static bool Show(ApprovalText text, Func<bool> disconnected)
     {
-        var template = Template(count);
+        string summary = text.Body;
+        var template = Template(text);
         var memory = GCHandle.Alloc(template, GCHandleType.Pinned);
         try
         {
@@ -64,7 +65,7 @@ internal static class BatchApprovalDialog
     }
 
     // Standard DLGTEMPLATE, with a scrollable read-only edit and No as the default push button.
-    private static byte[] Template(int count)
+    private static byte[] Template(ApprovalText text)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.Unicode, leaveOpen:true);
@@ -77,12 +78,13 @@ internal static class BatchApprovalDialog
             writer.Write(VisibleChild | TabStop | style); writer.Write(0u);
             Rect(x,y,w,h); Word(id); Word(0xffff); Word(kind); Text(caption); Word(0);
         }
-        writer.Write(0x80C808C0u); // popup, caption, system menu, DS_CENTER, DS_MODALFRAME, DS_SETFONT
-        writer.Write(0u); Word(3); Rect(0,0,360,215); Word(0); Word(0);
-        Text($"ENCY · Подтверждение плана ({count})"); Word(9); Text("Segoe UI");
+        writer.Write(0x80C80AC0u); // popup, caption, system menu, DS_CENTER, DS_MODALFRAME, DS_SETFONT, DS_SETFOREGROUND
+        writer.Write(0x8u); // WS_EX_TOPMOST: Windows may refuse the foreground to a helper that has no other window
+        Word(3); Rect(0,0,360,215); Word(0); Word(0);
+        Text(text.Title); Word(9); Text("Segoe UI");
         Control(Summary,0x81,"",0x00A00844,7,7,346,176); // border, vertical scroll, multiline, read-only, autovscroll
-        Control(Apply,0x80,"Применить план",0,190,190,87,18);
-        Control(Cancel,0x80,"Отмена",1,282,190,71,18);
+        Control(Apply,0x80,text.Apply,0,190,190,87,18);
+        Control(Cancel,0x80,text.Cancel,1,282,190,71,18);
         return stream.ToArray();
     }
 }

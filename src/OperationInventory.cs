@@ -152,15 +152,36 @@ internal static partial class EncyIpc
         return InstalledDrillPoint.IsStandardDrill(tool.Type) && Math.Abs(tool.DiameterMm - width) <= tolerance;
     }
 
+    /// <summary>What an installed tool has to fit: the exact dimensions of a search, which an assignment repeats.</summary>
+    private sealed record InstalledSearch(string Mode,double Width,double Depth,double Extra,double? Radius,double Scale)
+    {
+        // args: command, pid, units, mode, width, depth, breakthrough, inside radius
+        internal static InstalledSearch Of(string[] args)
+        {
+            if(args[2] is not ("metric" or "imperial"))throw new ArgumentException("Specify metric or imperial.");
+            string mode=args[3];
+            double Parse(string s)=>double.Parse(s,CultureInfo.InvariantCulture);
+            double width=Parse(args[4]),depth=Parse(args[5]),extra=Parse(args[6]);double? radius=args[7].Length==0?null:Parse(args[7]);
+            if(mode is not ("slot" or "shoulder" or "tip" or "cylinder" or "through") || !double.IsFinite(width)||width<=0
+                || !double.IsFinite(depth)||depth<=0||!double.IsFinite(extra)||extra<0||(mode!="through"&&extra!=0)
+                ||(radius is double r && (!double.IsFinite(r)||r<0)))throw new ArgumentException("Invalid search dimensions.");
+            return new(mode,width,depth,extra,radius,args[2]=="imperial"?25.4:1);
+        }
+        internal bool Mill => Mode is "slot" or "shoulder";
+        internal double Required(Installed t) => Mill || Mode == "tip" ? Depth :
+            InstalledDrillPoint.RequiredDepth(t.DiameterMm, Depth, Extra, t.Angle) ?? double.PositiveInfinity;
+        internal bool NeedsAngle(double d) => Mode is ("through" or "cylinder") && Math.Abs(d-Width) <= ProjectToolAudit.ToleranceMm;
+        internal bool Fits(Installed t) => FitsInstalledTool(t, Mill, Width, Radius, Required(t));
+    }
+
     private static int MachineCommand(string[] args,Handle project,AssemblyLoadContext runtime,string path){
         var tech=project.Object("GetTechnologist");var op=tech.Object("get_CurrentOperation");var xml=op.Object("get_XMLProp");
         var id=op.Text("GetId");
         if(args[0]=="mill-context" && !SuitableCycle(xml,true))
             throw new InvalidOperationException("Select a contouring, pocketing or roughing milling operation.");
-        string units=args[0]=="mill-context" ? ResolveOperationUnits(tech,op,args[2]) : args[2];
-        if(units is not ("metric" or "imperial"))throw new ArgumentException("Specify metric or imperial.");
-        double scale=units=="imperial"?25.4:1;
         if(args[0]=="mill-context"){
+            string units=ResolveOperationUnits(tech,op,args[2]);
+            double scale=units=="imperial"?25.4:1;
             var geometry = ReadMillGeometry(op, project, runtime, scale);
             const string key="ConditionsSection.Workpiece.Material";
             Console.WriteLine(JsonSerializer.Serialize(new{processId=int.Parse(args[1],CultureInfo.InvariantCulture),projectPath=path,operationId=id,operationName=op.Text("GetName"),
@@ -170,50 +191,34 @@ internal static partial class EncyIpc
                 bottomRadiusMm=geometry.BottomRadiusMm,bottomRadiusSource=geometry.BottomRadiusMm.HasValue?"recognizedPocketFeature":null}));
             return 0;
         }
-        string mode=args[3];
-        bool mill=mode is "slot" or "shoulder";
+        var search=InstalledSearch.Of(args);
+        var (mode,mill,width,depth,extra)=(search.Mode,search.Mill,search.Width,search.Depth,search.Extra);
         if(!SuitableCycle(xml,mill))throw new InvalidOperationException("Selected operation does not match the search.");
-        double Parse(string s)=>double.Parse(s,CultureInfo.InvariantCulture);
-        double width=Parse(args[4]),depth=Parse(args[5]),extra=Parse(args[6]);double? radius=args[7].Length==0?null:Parse(args[7]);
-        if(mode is not ("slot" or "shoulder" or "tip" or "cylinder" or "through") || !double.IsFinite(width)||width<=0
-            || !double.IsFinite(depth)||depth<=0||!double.IsFinite(extra)||extra<0||(mode!="through"&&extra!=0)
-            ||(radius is double r && (!double.IsFinite(r)||r<0)))throw new ArgumentException("Invalid search dimensions.");
-        double Required(Installed t) => mill || mode == "tip" ? depth :
-            InstalledDrillPoint.RequiredDepth(t.DiameterMm, depth, extra, t.Angle) ?? double.PositiveInfinity;
         const double tolerance = ProjectToolAudit.ToleranceMm;
-        var inventory = Inventory(project, scale, d => mode is ("through" or "cylinder") && Math.Abs(d-width) <= tolerance);
-        var results = inventory.Where(t => FitsInstalledTool(t, mill, width, radius, Required(t))).ToList();
-        if(args[0]=="machine-fit"){
-            var installed = results.Select(t => new {
-                t.ID, t.Identity, t.Caption, t.Type, t.DiameterMm, t.ReachMm, t.Angle, t.Magazine, t.Position, t.Node,
-                requiredMm = Required(t), source = t.Node ? "machineMagazine" : "projectToolList"
-            });
-            var (nodeId, legacyId) = Assignment(op, xml, OperationAssemblyType(project, runtime));
-            var current = AssignedTool(inventory, nodeId, legacyId);
-            var assignedTool = current == null ? null : new {
-                current.ID, current.Caption, current.Position, current.DiameterMm, current.ReachMm,
-                matchesGeometry = results.Contains(current)
-            };
-            var unverified = inventory.Where(t => mode is ("through" or "cylinder") &&
-                InstalledDrillPoint.IsStandardDrill(t.Type) && Math.Abs(t.DiameterMm-width) <= tolerance && t.ReachMm + tolerance >= depth + extra &&
-                t.ReachVerified && !InstalledDrillPoint.ValidAngle(t.Angle)).Select(t => new {
-                    t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
-                    reasonCode = "missingPointAngle", reason = "The installed drill's point angle is unknown."
-                }).Concat(inventory.Where(t => !mill && !t.ReachVerified && InstalledDrillPoint.IsStandardDrill(t.Type) &&
-                    Math.Abs(t.DiameterMm-width) <= tolerance).Select(t => new {
-                    t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
-                    reasonCode = "templateWorkingLength",
-                    reason = "The installed drill's working length is ENCY's template value (half the overall length), not its usable length."
-                }));
-            Console.WriteLine(JsonSerializer.Serialize(new{projectPath=path,operationId=id,installed,assignedTool,unverified}));
-            return 0;
-        }
-        if(string.IsNullOrWhiteSpace(path)||!string.Equals(path,args[8],StringComparison.OrdinalIgnoreCase)||!string.Equals(id,args[9],StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Selected project or operation changed.");
-        var choice=results.SingleOrDefault(t=>t.ID==args[10] && !string.IsNullOrWhiteSpace(t.Identity) && t.Identity==args[11])
-            ?? throw new InvalidOperationException("Installed tool or geometry changed.");
-        SetInstalled(project, runtime, op, id, choice.ID, choice.Node);
-        Console.WriteLine($"{op.Text("GetName")} [{id}] → {choice.Magazine} T#{choice.Position} {choice.Caption}");
+        var inventory = Inventory(project, search.Scale, search.NeedsAngle);
+        var results = inventory.Where(search.Fits).ToList();
+        var installed = results.Select(t => new {
+            t.ID, t.Identity, t.Caption, t.Type, t.DiameterMm, t.ReachMm, t.Angle, t.Magazine, t.Position, t.Node,
+            requiredMm = search.Required(t), source = t.Node ? "machineMagazine" : "projectToolList"
+        });
+        var (nodeId, legacyId) = Assignment(op, xml, OperationAssemblyType(project, runtime));
+        var current = AssignedTool(inventory, nodeId, legacyId);
+        var assignedTool = current == null ? null : new {
+            current.ID, current.Caption, current.Position, current.DiameterMm, current.ReachMm,
+            matchesGeometry = results.Contains(current)
+        };
+        var unverified = inventory.Where(t => mode is ("through" or "cylinder") &&
+            InstalledDrillPoint.IsStandardDrill(t.Type) && Math.Abs(t.DiameterMm-width) <= tolerance && t.ReachMm + tolerance >= depth + extra &&
+            t.ReachVerified && !InstalledDrillPoint.ValidAngle(t.Angle)).Select(t => new {
+                t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
+                reasonCode = "missingPointAngle", reason = "The installed drill's point angle is unknown."
+            }).Concat(inventory.Where(t => !mill && !t.ReachVerified && InstalledDrillPoint.IsStandardDrill(t.Type) &&
+                Math.Abs(t.DiameterMm-width) <= tolerance).Select(t => new {
+                t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
+                reasonCode = "templateWorkingLength",
+                reason = "The installed drill's working length is ENCY's template value (half the overall length), not its usable length."
+            }));
+        Console.WriteLine(JsonSerializer.Serialize(new{projectPath=path,operationId=id,installed,assignedTool,unverified}));
         return 0;
     }
 

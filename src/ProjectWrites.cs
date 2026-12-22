@@ -1,0 +1,354 @@
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Text;
+using System.Text.Json;
+
+namespace ToolsMcp;
+
+// The commands that change an open project. Every one of them passes through Approved first: there is no other way to a write.
+internal static partial class EncyIpc
+{
+    /// <summary>A command that makes one change: what it would change as read just now, the change itself, and the reply once it is made.</summary>
+    private sealed record ProjectWrite(Func<PlannedWrite> Read, Func<string?> Write, Func<string> Done)
+    {
+        /// <summary>Whether a later reading shows the change, where comparing the two states does not tell.</summary>
+        public Func<PlannedWrite, string, bool?>? Arrived { get; init; }
+        public Func<string?> Effects { get; init; } = () => null;
+        /// <summary>What a failed write can leave in the project all the same.</summary>
+        public string? Remains { get; init; }
+    }
+
+    internal static bool Writes(string[] args) =>
+        args[0] is "import" or "cutting" or "machine-assign" or "mill-assign" or "drill-assign" || args is ["tool-plan", _, "apply"];
+
+    internal static int WriteCommand(string[] args, int pid, Handle app, Handle project, AssemblyLoadContext runtime, WorkerDesk desk)
+    {
+        if (!LiveProjectChangeTools.Enabled) throw new InvalidOperationException("Writing to the open ENCY project is disabled.");
+        string path = project.Text("GetFilePath");
+        if (args[0] == "tool-plan") return ToolPlanCommand(app, project, runtime, pid, path, args[2], desk);
+        // The server sends what the site says about the request; the arguments come from the agent.
+        string input = desk.In.ReadLine() ?? "";
+        var write = args[0] switch
+        {
+            "import" => PackageWrite(args, app, project, path, desk.Words),
+            "cutting" => CuttingWrite(args, app, project, runtime, path, desk.Words,
+                input.Length == 0 ? null : JsonSerializer.Deserialize<CuttingSource>(input, AuditOutput.Json)),
+            "machine-assign" => InstalledToolWrite(args, app, project, runtime, path, desk.Words),
+            _ => ToolFileWrite(args, app, project, runtime, path, desk.Words)
+        };
+        var row = write.Read();
+        if (row.Problem != null) throw new InvalidOperationException(row.Problem);
+        if (row.Now == row.Wanted)
+        {
+            desk.Out.WriteLine(ApprovedWrites.Reply("unchanged", row.Outcome("unchanged"), "The project already has it. Nothing was written."));
+            return 0;
+        }
+        // No ENCY lock is held while the person decides.
+        if (!Approved(desk, pid, path, [row], write.Effects()))
+        {
+            desk.Out.WriteLine(ApprovedWrites.Reply("declined", row.Outcome("notApplied"), ApprovedWrites.Declined));
+            return 0;
+        }
+        using (new SoleWriter(pid))
+        {
+            var outcome = ApprovedWrites.Run([row], _ => ReadNow(write, row), _ => write.Write(), write.Arrived, desk.Report).Outcomes[0];
+            string? advice = ApprovedWrites.Advice(outcome.Status);
+            if (outcome.Status == "failed" && write.Remains != null) advice += " " + write.Remains;
+            desk.Out.WriteLine(outcome.Status == "applied" ? write.Done() : ApprovedWrites.Reply(outcome.Status, outcome, advice));
+        }
+        return 0;
+    }
+
+    /// <summary>The one door to a write in an open project: the person's yes in the window, while the call is still alive.</summary>
+    private static bool Approved(WorkerDesk desk, int pid, string path, IReadOnlyList<PlannedWrite> rows, string? effects)
+    {
+        // From here on the server can name what was asked, whatever becomes of this worker.
+        foreach (var row in rows) desk.Report(row.Outcome("notApplied"));
+        var text = desk.Words.Window(path, rows, effects);
+        return LiveBatchWorker.RequestConsent(desk.In, desk.Error, disconnected => desk.Ask(pid, text, disconnected));
+    }
+
+    // What cannot be read any more is not what the window showed.
+    private static PlannedWrite ReadNow(ProjectWrite write, PlannedWrite shown)
+    {
+        try { return write.Read(); }
+        catch (Exception e) when (ReadError(e) || e is IOException) { return shown with { Stamp = "", Now = "", Target = "", Problem = e.GetBaseException().Message }; }
+    }
+
+    /// <summary>One tool plan or write at a time in an ENCY process.</summary>
+    private sealed class SoleWriter : IDisposable
+    {
+        private readonly Mutex _guard;
+        internal SoleWriter(int pid)
+        {
+            _guard = new Mutex(false, "EncySoftware.ToolsMcp.ToolPlan." + pid);
+            bool acquired;
+            try { acquired = _guard.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
+            if (acquired) return;
+            _guard.Dispose();
+            throw new InvalidOperationException("Another change is being checked or applied to this ENCY process.");
+        }
+        public void Dispose() { _guard.ReleaseMutex(); _guard.Dispose(); }
+    }
+
+    private const string NotSelected = "The operation in the request is not the one selected in ENCY.";
+
+    /// <summary>The operation a request names, in the project it names. Both are looked up anew each time.</summary>
+    private static Handle NamedOperation(Handle app, Handle project, string path, string projectPath, string id)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !string.Equals(path, projectPath, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(app.Object("GetActiveProject").Text("GetFilePath"), path, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Active project changed.");
+        var op = project.Object("GetTechnologist").Object("GetOperationById", id);
+        if (!string.Equals(op.Text("GetId"), id, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Operation is no longer present.");
+        return op;
+    }
+
+    private static bool IsSelected(Handle project, string id) =>
+        string.Equals(project.Object("GetTechnologist").Object("get_CurrentOperation").Text("GetId"), id, StringComparison.OrdinalIgnoreCase);
+
+    private static string? ListedTool(Handle xml)
+    {
+        var tools = xml.Object("GetArray", "ToolSection.Tools");
+        return tools.Count("get_TopItem") < 0 ? null : tools.Object("get_Itm", 0).Text("GetCalculatedString", "ToolID");
+    }
+
+    /// <summary>The tool an operation holds, named by the id it holds it with. Reads that one tool, not the whole inventory.</summary>
+    private static ToolBinding? HeldTool(Handle project, string? nodeId, string? listId)
+    {
+        if (string.IsNullOrWhiteSpace(nodeId ?? listId)) return null;
+        ToolBinding Named(string identity, string caption, string type, string magazine, int position) =>
+            new(nodeId ?? listId!, identity, nodeId != null ? "machineMagazine" : "projectToolList", caption, type, magazine, position, null, null, null, null);
+        return Optional(() => nodeId != null ? InMagazine() : InList()) ?? Named("", "", "", "", 0);
+
+        ToolBinding? InMagazine()
+        {
+            var machine = project.Object("get_MachineTools");
+            for (int i = 0, magazines = machine.Count("GetMagazinesCount"); i < magazines; i++)
+            {
+                var magazine = machine.Object("GetMagazine", i);
+                for (int j = 0, tools = magazine.Count("GetToolsCount"); j < tools; j++)
+                {
+                    var node = magazine.Object("GetTool", j);
+                    if (node.Count("get_NodeID").ToString(CultureInfo.InvariantCulture) != nodeId) continue;
+                    return Named(Convert.ToString(node.Object("GetComponent").Call("get_ID", []).Value, CultureInfo.InvariantCulture) ?? "",
+                        node.Text("GetCaption"), "", magazine.Text("GetName"), node.Count("GetPosition"));
+                }
+            }
+            return null;
+        }
+
+        ToolBinding? InList()
+        {
+            var tools = project.Object("get_ToolsList");
+            for (int i = 0, count = tools.Count("get_Count"); i < count; i++)
+            {
+                var tool = tools.Object("get_ToolInfo", i);
+                if (tool.Text("get_ToolID") != listId) continue;
+                return Named(tool.Text("get_ToolGUID"), tool.Text("get_ToolCaption"), tool.Text("get_ToolType"),
+                    tool.Count("get_MagazineNumber").ToString(CultureInfo.InvariantCulture), tool.Count("get_ToolNumber"));
+            }
+            return null;
+        }
+    }
+
+    private static ProjectWrite ToolFileWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words)
+    {
+        bool mill = args[0] == "mill-assign";
+        string id = args[3], fileName = Path.GetFullPath(args[4]), operation = "", imported = "";
+        if (!File.Exists(fileName) || !Path.GetExtension(fileName).Equals(".sc12tool", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Missing tool exchange file.");
+        var listType = app.Type.GetMethod("ImportToolsFromFile")?.GetParameters()[0].ParameterType
+            ?? throw new NotSupportedException("Update ENCY to assign a tool from a file.");
+        var assemblyType = OperationAssemblyType(project, runtime);
+        ToolBinding? held = null;
+        ToolFile? file = null;
+
+        PlannedWrite Read()
+        {
+            var op = NamedOperation(app, project, path, args[2], id);
+            var xml = op.Object("get_XMLProp");
+            operation = op.Text("GetName");
+            file = ToolFile.Read(fileName);
+            string? node = Assignment(op, xml, assemblyType).NodeId, listed = ListedTool(xml);
+            held = HeldTool(project, node, listed);
+            bool selected = IsSelected(project, id), suitable = SuitableCycle(xml, mill);
+            // ENCY gives the new tool its id, so only the write can name the state it leaves.
+            return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, node, listed, held, file }),
+                $"{node}|{listed}", null, file.Hash, words.ToolFromFile(operation, id, held, file),
+                !selected ? NotSelected : suitable ? null : mill ? "Select a supported milling operation." : "Select a drilling operation first.");
+        }
+
+        string? Write()
+        {
+            var files = DispatchProxy.Create(listType, typeof(ToolFileList));
+            ((ToolFileList)files).FileName = fileName;
+            var tools = app.Strings("ImportToolsFromFile", files, id);
+            if (tools.Count != 1 || string.IsNullOrWhiteSpace(tools[0])) throw new InvalidOperationException("ENCY did not report a single assigned tool.");
+            imported = tools[0];
+            if (!string.Equals(ListedTool(NamedOperation(app, project, path, args[2], id).Object("get_XMLProp")), imported, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Tool {imported} was imported, but ENCY did not confirm the assignment to {id}.");
+            return null;
+        }
+
+        return new(Read, Write, () => $"Assigned project tool {imported} to {operation} [{id}].")
+        {
+            Arrived = (now, before) => now.Now == before ? false : held?.Caption == file?.Name ? true : null,
+            Remains = "The tool may be in the project's tool list."
+        };
+    }
+
+    private static ProjectWrite InstalledToolWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words)
+    {
+        var search = InstalledSearch.Of(args);
+        string id = args[9], operation = "";
+        var assemblyType = OperationAssemblyType(project, runtime);
+        Installed? choice = null;
+
+        PlannedWrite Read()
+        {
+            var op = NamedOperation(app, project, path, args[8], id);
+            var xml = op.Object("get_XMLProp");
+            operation = op.Text("GetName");
+            var inventory = Inventory(project, search.Scale, search.NeedsAngle);
+            choice = inventory.Where(search.Fits).SingleOrDefault(t => t.ID == args[10] && !string.IsNullOrWhiteSpace(t.Identity) && t.Identity == args[11]);
+            var (node, listed) = Assignment(op, xml, assemblyType);
+            var before = AssignedTool(inventory, node, listed) is { } held ? Binding(held) : HeldTool(project, node, listed);
+            var after = choice == null ? null : Binding(choice);
+            bool selected = IsSelected(project, id), suitable = SuitableCycle(xml, search.Mill);
+            return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, before, after }),
+                before == null ? "" : ProjectToolChangePlan.Digest(before), after == null ? null : ProjectToolChangePlan.Digest(after),
+                ProjectToolChangePlan.Digest(after), words.ToolChange(operation, id, before, after),
+                !selected ? NotSelected : !suitable ? "Selected operation does not match the search." : after == null ? "Installed tool or geometry changed." : null);
+        }
+
+        string? Write()
+        {
+            // SetInstalled reads the assignment back.
+            SetInstalled(project, runtime, NamedOperation(app, project, path, args[8], id), id, choice!.ID, choice.Node);
+            return null;
+        }
+
+        return new(Read, Write, () => $"{operation} [{id}] → {choice!.Magazine} T#{choice.Position} {choice.Caption}")
+        {
+            Effects = () => words.SideEffects([choice!.Node ? "machineMagazine" : "projectToolList"])
+        };
+    }
+
+    private static bool Has(Handle xml, string key) => Convert.ToBoolean(xml.Call("get_PropExists", [key]).Value);
+    private static double Float(Handle xml, string key) => Convert.ToDouble(xml.Call("GetFloat", [key]).Value);
+    private static bool Mills(Handle xml) => Has(xml, "ConditionsSection.Spindle.Speed.Mode");
+
+    private static (CuttingSetting? Speed, CuttingSetting? Feed) CuttingValues(Handle xml, bool imperial) =>
+        CuttingSetting.Read(Mills(xml), imperial, key => Has(xml, key), key => xml.Count("GetInteger", key), key => Float(xml, key));
+
+    /// <summary>The speed and the feed of a request, which the operation has to know.</summary>
+    private static List<CuttingSetting> RequestedCutting(string[] args, Handle xml)
+    {
+        var settings = new List<CuttingSetting>();
+        for (int i = 5; i < args.Length; i += 2) settings.Add(new(args[i], double.Parse(args[i + 1], CultureInfo.InvariantCulture)));
+        foreach (var requested in settings)
+        {
+            var p = requested.Paths(Mills(xml));
+            if (!Has(xml, p.ModePath) || !Has(xml, p.ValuePath)) throw new InvalidOperationException("Operation does not support " + requested.Unit);
+        }
+        return settings;
+    }
+
+    private static string CuttingReport(string status, string[] args, string operation, (CuttingSetting? Speed, CuttingSetting? Feed) before,
+        IReadOnlyList<CuttingSetting> requested, (CuttingSetting? Speed, CuttingSetting? Feed) after) =>
+        JsonSerializer.Serialize(new { status, operationId = args[3], operation, operationUnits = args[4],
+            before = new { before.Speed, before.Feed }, requested, actual = new { after.Speed, after.Feed }, readBack = status == "applied" }, AuditOutput.Json);
+
+    private static ProjectWrite CuttingWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words, CuttingSource? source)
+    {
+        if (args[4] is not ("metric" or "imperial")) throw new ArgumentException("Verify the project path, operation id and measurement system.");
+        bool imperial = args[4] == "imperial";
+        string id = args[3], operation = "";
+        var assemblyType = OperationAssemblyType(project, runtime);
+        IReadOnlyList<CuttingSetting> wanted = [];
+        (CuttingSetting? Speed, CuttingSetting? Feed) before = default, now = default;
+        Handle? op = null, xml = null;
+
+        PlannedWrite Read()
+        {
+            op = NamedOperation(app, project, path, args[2], id);
+            xml = op.Object("get_XMLProp");
+            operation = op.Text("GetName");
+            wanted = RequestedCutting(args, xml);
+            now = CuttingValues(xml, imperial);
+            var (node, listed) = Assignment(op, xml, assemblyType);
+            // The speeds belong to the tool as much as to the operation: another tool makes this another question.
+            var tool = HeldTool(project, node, listed);
+            bool there = wanted.All(w => new[] { now.Speed, now.Feed }.Any(n => n?.Unit == w.Unit && Math.Abs(n.Value - w.Value) <= w.Value * 1e-6));
+            string request = ProjectToolChangePlan.Digest(wanted), state = ProjectToolChangePlan.Digest(new { now.Speed, now.Feed });
+            return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), tool, state }),
+                there ? request : state, request, request, words.Cutting(operation, id, tool, now.Speed, now.Feed, wanted, imperial, source),
+                CuttingSetting.IsPair(wanted) && wanted.All(w => double.IsFinite(w.Value) && w.Value > 0) ? null : "Select one positive feed and one positive speed.");
+        }
+
+        string? Write()
+        {
+            before = now;
+            CuttingSetting.Apply(wanted, Mills(xml!), imperial, key => Has(xml!, key), key => xml!.Count("GetInteger", key),
+                (key, v) => xml!.Call("SetInteger", [key, v]), key => Float(xml!, key), (key, v) => xml!.Call("SetFloat", [key, v]), () => {
+                    op!.Call("LoadFromXmlProp", [xml!.Value]);
+                    xml = op.Object("get_XMLProp"); // verify on a fresh operation pointer
+                });
+            return ProjectToolChangePlan.Digest(wanted);
+        }
+
+        return new(Read, Write, () => CuttingReport("applied", args, operation, before, wanted, now));
+    }
+
+    private static ProjectWrite PackageWrite(string[] args, Handle app, Handle project, string path, ApprovalWords words)
+    {
+        string zip = args[3], magazine = args[4], reply = "";
+        if (!string.Equals(path, args[2], StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"The active project has changed. Current project: {path}");
+        if (!Path.IsPathFullyQualified(zip) || !File.Exists(zip) || !Path.GetExtension(zip).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Pass the absolute path to a local GTC .zip file.");
+        var products = ImportedFiles.Products(zip);
+
+        PlannedWrite Read()
+        {
+            if (!string.Equals(app.Object("GetActiveProject").Text("GetFilePath"), path, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Active project changed.");
+            var tools = project.Object("get_MachineTools");
+            var nodes = new List<int>();
+            for (int i = 0, magazines = tools.Count("GetMagazinesCount"); i < magazines; i++)
+            {
+                var place = tools.Object("GetMagazine", i);
+                for (int j = 0, count = place.Count("GetToolsCount"); j < count; j++) nodes.Add(place.Object("GetTool", j).Count("get_NodeID"));
+            }
+            string installed = string.Join(',', nodes.Order()), hash = Sha256(zip);
+            return new(null, Path.GetFileName(zip), ProjectToolChangePlan.Digest(new { path, installed, magazine, hash }), installed, null, hash,
+                words.Package(zip, magazine, products));
+        }
+
+        string? Write()
+        {
+            var result = project.Object("get_MachineTools").Object("ImportGTC", zip, "", magazine);
+            var text = new StringBuilder().AppendLine($"ENCY PID {args[1]} | Project: {path}")
+                .AppendLine($"Library: {result.Object("get_ComponentsLibrary").Text("get_Path")}");
+            var n = result.Count("get_ToolsCount");
+            text.AppendLine($"Installed: {n}");
+            for (int i = 0; i < n; i++) text.AppendLine(Tool(result.Object("get_Tool", i)));
+            var errors = result.Strings("GetInstallErrors");
+            text.AppendLine($"Skipped: {errors.Count}");
+            foreach (var error in errors) text.AppendLine(error);
+            reply = text.ToString().TrimEnd();
+            return null; // ENCY's own list of what it installed is the read-back
+        }
+
+        return new(Read, Write, () => reply) { Arrived = (now, before) => now.Now != before };
+    }
+
+    private static string Sha256(string file)
+    {
+        using var stream = File.OpenRead(file);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+    }
+}

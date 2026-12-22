@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ToolsMcp;
 
@@ -54,14 +55,13 @@ internal static partial class EncyIpc
     {
         /// <summary>What ENCY changes besides the tool, said in the preview so the operator is not surprised after.</summary>
         public string? SideEffects => ProjectToolChangePlan.SideEffects(Rows);
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Detail { get; init; }
     }
 
-    private static int ToolPlanCommand(Handle app,Handle project,AssemblyLoadContext runtime,int pid,string path,string command)
+    internal static int ToolPlanCommand(Handle app,Handle project,AssemblyLoadContext runtime,int pid,string path,string command,WorkerDesk desk)
     {
         if (command is not ("preview" or "apply")) throw new ArgumentException("Unknown plan action.");
-        if (command == "apply" && !LiveProjectChangeTools.Enabled)
-            throw new InvalidOperationException("Live batch tool changes are disabled.");
-        string input = command == "apply" ? Console.In.ReadLine() ?? "" : Console.In.ReadToEnd();
+        string input = command == "apply" ? desk.In.ReadLine() ?? "" : desk.In.ReadToEnd();
         var request=JsonSerializer.Deserialize<ToolPlanRequest>(input,AuditOutput.Json)
             ?? throw new ArgumentException("Missing plan.");
         var report=RunToolPlan(app,project,runtime,pid,path,"preview",request);
@@ -73,26 +73,22 @@ internal static partial class EncyIpc
             else
             {
                 // This preview has released its ENCY mutex. No owner HWND, setter or write lock exists during the wait.
-                bool accepted = LiveBatchWorker.RequestConsent(Console.In,Console.Error,
-                    disconnected => LiveProjectChangeTools.ConfirmOnDesktop(pid,path,report.Rows,disconnected));
-                report = accepted
-                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId)
-                    : report with {Status="notApplied", Outcomes=ProjectToolChangePlan.NotApplied(request)};
+                var rows = report.Rows.Select(r => ProjectToolChangePlan.Planned(r,
+                    desk.Words.ToolChange(r.OperationName,r.Change.OperationId,r.Before,r.After))).ToList();
+                report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source)))
+                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,desk:desk)
+                    : report with {Status="declined", Outcomes=rows.Select(r => r.Outcome("notApplied")).ToList(), Detail=ApprovedWrites.Declined};
             }
         }
-        Console.WriteLine(JsonSerializer.Serialize(report,AuditOutput.Json));
+        desk.Out.WriteLine(JsonSerializer.Serialize(report,AuditOutput.Json));
         return 0;
     }
 
     private static NativePlanReport RunToolPlan(Handle app,Handle project,AssemblyLoadContext runtime,int pid,string path,
-        string command,ToolPlanRequest request,bool isolatedCopy=false,string? approvedPreview=null)
+        string command,ToolPlanRequest request,bool isolatedCopy=false,string? approvedPreview=null,WorkerDesk? desk=null)
     {
         if (ProjectToolChangePlan.Validate(request) is string invalid) throw new ArgumentException(invalid);
-        using var guard = new Mutex(false, "EncySoftware.ToolsMcp.ToolPlan."+pid);
-        bool acquired=false;
-        try {
-            try { acquired=guard.WaitOne(0); } catch (AbandonedMutexException) { acquired=true; }
-            if (!acquired) throw new InvalidOperationException("Another tool plan is being checked or applied to this process.");
+        using (new SoleWriter(pid)) {
             CheckProject();
             var tech=project.Object("GetTechnologist");
             var assemblyType = project.Type.GetMethod("get_MachineTools") == null ? null :
@@ -136,12 +132,12 @@ internal static partial class EncyIpc
                         var after=row.After!;
                         var op=Operation(row.Change.OperationId);
                         SetInstalled(project,runtime,op,row.Change.OperationId,after.Id,after.Source=="machineMagazine");
-                    }, isolatedCopy?null:o=>Console.Error.WriteLine(ProjectToolChangePlan.CheckpointPrefix+JsonSerializer.Serialize(o,AuditOutput.Json)),
+                    }, isolatedCopy?null:desk!.Report,
                     approve: isolatedCopy ? null : () => LiveProjectChangeTools.Enabled && approvedPreview != null && approvedPreview == request.PreviewId);
                 return new(result.Status,pid,path,request.PreviewId,rows,
                     result.Outcomes.Count == 0 ? ProjectToolChangePlan.NotApplied(request) : result.Outcomes);
             }
-        } finally { if (acquired) guard.ReleaseMutex(); }
+        }
 
         void CheckProject() {
             bool onSource = SameProjectPath(path,request.ProjectPath);
