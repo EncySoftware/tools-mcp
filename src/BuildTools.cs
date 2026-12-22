@@ -42,7 +42,7 @@ public record CustomToolInput(
 }
 
 /// <summary>
-/// Kits built on tools.encycam.com and saved to the person's disk: a GTC package for the suppliers' drills, end mills,
+/// Kits built on tools.encycam.com and handed over as a file: a GTC package for the suppliers' drills, end mills,
 /// chucks and collets, which ENCY builds into its own components, and a .mKit for the rest.
 /// </summary>
 [McpServerToolType]
@@ -56,8 +56,8 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
     // 30.11, ENCY NB 3: a kit's drill or end mill with the maker's 3D model sits in the collet by its very end, while
     // from GTC ENCY clamps it by the maker's clamping length; its GTC import leaves a turning holder's insert out.
     [McpServerTool(Name = "build_kit"), Description(
-        "Builds the chosen components, plus any custom drills and end mills, into one .mKit for ENCY 3 and saves it to " +
-        "the person's disk. For a supplier's drills, end mills, chucks and collets use build_gtc_package instead: ENCY " +
+        "Builds the chosen components, plus any custom drills and end mills, into one .mKit file for ENCY 3 and says " +
+        "where it is. For a supplier's drills, end mills, chucks and collets use build_gtc_package instead: ENCY " +
         "builds those from GTC itself and clamps a tool by its maker's clamping length, while a .mKit's tool with a 3D " +
         "model sits in the collet by its very end. build_kit is for turning holders (ENCY's GTC import leaves their " +
         "insert out), custom tools, our own kits' components and an ENCY that cannot load GTC. Only components that can " +
@@ -83,7 +83,7 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
 
     [McpServerTool(Name = "build_gtc_package"), Description(
         "Writes the chosen components as a GTC package - ISO 13399 p21 data with 3D models and pictures, for a CAM or " +
-        "tool management system that reads GTC, including ENCY's machine magazine - and saves it to the person's disk. " +
+        "tool management system that reads GTC, including ENCY's machine magazine - and says where the file is. " +
         "The way to give ENCY 3 a supplier's drills, end mills, chucks and collets: ENCY builds its own components from " +
         "it. Turning holders still go as build_kit, since ENCY's GTC import leaves their insert out. Only supplier " +
         "catalogues' components with a GTC class go in; our own components are left out and counted. Parts of several " +
@@ -108,7 +108,7 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
         });
 
     [McpServerTool(Name = "build_custom_tool"), Description(
-        "A tool the catalogue does not carry, built from its numbers as an .mKit and saved to the person's disk: " +
+        "A tool the catalogue does not carry, built from its numbers as an .mKit file: " +
         "drill, endmill, ball, torus (an end mill with a corner radius), facemill, spot, center, countersink, chamfer, tap, reamer. Diameter 0.1 to 100 mm (a face mill " +
         "to 400) - or a size as a setup sheet writes it (1/4in, #7, F) or a tap's thread (M10, 1/4-20 UNC); length 1 to " +
         "400 mm; shank 0.1 to 100 mm; a corner radius for an end mill, an angle for a spot drill or countersink, a pitch " +

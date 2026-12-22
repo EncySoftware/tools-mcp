@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ToolsMcp;
@@ -317,6 +318,56 @@ public class ServeTests : IAsyncLifetime
             }
     }
 
+    /** An agent that repeats a dead token would push everyone's call lines out of the journal: a reason gets a line a minute. */
+    [Fact]
+    public async Task ARefusedTokenIsALineAMinuteForEachReason()
+    {
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var door = new Door(new UserTokens(Settings().Tokens, new IssuerKeys(TestIssuer.Issuer, _realm)), MetadataUrl,
+            _logs.CreateLogger("Door"), clock);
+        async Task Knock(string token)
+        {
+            var ctx = new DefaultHttpContext();
+            ctx.Request.Path = "/mcp";
+            ctx.Request.Headers.Authorization = "Bearer " + token;
+            await door.Handle(ctx, () => throw new InvalidOperationException("let in"));
+            Assert.Equal(StatusCodes.Status401Unauthorized, ctx.Response.StatusCode);
+        }
+        string foreign = _realm.Token(edit: c => c["azp"] = "dealer-space");
+
+        for (var i = 0; i < 4; i++) await Knock(foreign);
+        await Knock("nonsense");
+        Assert.Equal(new[] { "Refused a token: the token was issued to a client this server does not accept", "Refused a token: the token is malformed" },
+            Refusals());
+
+        clock.Now += TimeSpan.FromMinutes(1);
+        await Knock(foreign);
+        await Knock(foreign);
+        Assert.Equal("Refused a token: the token was issued to a client this server does not accept (3 more since its last line)",
+            Assert.Single(Refusals()[2..]));
+
+        string[] Refusals() => _logs.Lines.Select(l => l[(l.IndexOf(": ", StringComparison.Ordinal) + 2)..].Trim()).ToArray();
+    }
+
+    /** With no keys to check a token by, every call gets a 503, and the log would get a warning for each. */
+    [Fact]
+    public async Task KeysThatCannotBeHadAreALineAMinuteToo()
+    {
+        _realm.Down = true;
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var door = new Door(new UserTokens(Settings().Tokens, new IssuerKeys(TestIssuer.Issuer, _realm)), MetadataUrl,
+            _logs.CreateLogger("Door"), clock);
+        for (var i = 0; i < 3; i++)
+        {
+            var ctx = new DefaultHttpContext();
+            ctx.Request.Path = "/mcp";
+            ctx.Request.Headers.Authorization = "Bearer " + _realm.Token();
+            await door.Handle(ctx, () => throw new InvalidOperationException("let in"));
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, ctx.Response.StatusCode);
+        }
+        Assert.StartsWith("Warning Door: Tokens cannot be checked", Assert.Single(_logs.Lines));
+    }
+
     /**
      * Every update and every restart would end a session: the next call got 404 "Session not found", and a client that
      * does not re-initialize stayed broken (dmc-mcp, 2026-10). The server hands out no session, and a call works on a
@@ -508,6 +559,25 @@ public class ServeTests : IAsyncLifetime
             await Reply(await http.SendAsync(Call("build_kit", Mills, boris))));
     }
 
+    /**
+     * The person's agent runs elsewhere: there is no disk of theirs here to speak of, and a parameter that is always refused
+     * is none. The rest of what a file tool takes stays on offer.
+     */
+    [Fact]
+    public async Task NoHostedToolOffersAFolderOrSpeaksOfADisk()
+    {
+        var http = await Start(new FakeToolsApi());
+        var list = await Answer(await http.SendAsync(Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", _realm.Token())));
+        var tools = list.GetProperty("result").GetProperty("tools").EnumerateArray().ToList();
+
+        string Named(JsonElement tool) => tool.GetProperty("name").GetString()!;
+        IEnumerable<string> Offered(JsonElement tool) => tool.GetProperty("inputSchema").GetProperty("properties").EnumerateObject().Select(p => p.Name);
+        Assert.Empty(tools.Where(t => t.TryGetProperty("inputSchema", out var s) && s.TryGetProperty("properties", out _)
+                                      && Offered(t).Contains("folder")).Select(Named));
+        Assert.Empty(tools.Where(t => Regex.IsMatch(t.GetRawText(), @"\b(disk|folder)\b", RegexOptions.IgnoreCase)).Select(Named));
+        Assert.Equal(["name", "componentIds", "customTools"], Offered(tools.Single(t => Named(t) == "build_kit")));
+    }
+
     /** Every tool that hands out a file, with and without a folder: a link, or the refusal - never a write to a disk. */
     [Theory]
     [InlineData("download_kit")]
@@ -515,14 +585,21 @@ public class ServeTests : IAsyncLifetime
     [InlineData("build_gtc_package")]
     [InlineData("build_custom_tool")]
     [InlineData("export_library")]
+    [InlineData("export_shelf_gtc")]
+    [InlineData("export_tool_list")]
+    [InlineData("export_assembly")]
     [InlineData("save_component_file")]
     public async Task EveryFileToolHandsOutALinkAndRefusesAFolder(string tool)
     {
         var api = new FakeToolsApi();
-        var library = TestIds.G("lib1");
+        string library = TestIds.G("lib1"), assembly = TestIds.G("a1");
         api.KitDetails["mills"] = new KitDetail("mills", "Mills", "Category", "MIXED", 3, "mkit", "About it.", 2, [], []);
         api.KitFiles["mills"] = new DownloadedFile("Mills.mKit", [1, 2]);
-        api.Libraries[library] = new Library(library, "Kept", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []);
+        api.Libraries[library] = new Library(library, "Kept", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch,
+        [
+            new LibraryItem(null, "T1", null, true, "Assembly", "Assembly", null, null, null, new LibraryAssembly(assembly, "T1", "P1",
+                [new LibraryItem(TestIds.G("c1"), "C6-DCLNL", "sandvik-gtc", true, "Holder", "Catalogue", null, 150, null)], "MAIN", 110)),
+        ]);
         api.Components[TestIds.G("c1")] = new ComponentDetail(new Component(TestIds.G("c1"), "C6-DCLNL", "External turning tool",
             "TRNGEI", null, 150, "sandvik-gtc", "Sandvik Coromant catalogue", 3, true, true, false, null, true, "Sandvik Coromant"), null);
         api.ComponentFiles[(TestIds.G("c1"), ComponentFileKind.Model)] = new DownloadedFile("", [7]);
@@ -533,6 +610,9 @@ public class ServeTests : IAsyncLifetime
             ["build_gtc_package"] = new { name = "Mills", componentIds = new[] { TestIds.G("c1") } },
             ["build_custom_tool"] = new { family = "drill", diameterMm = 7.5, lengthMm = 80.0 },
             ["export_library"] = new { id = library },
+            ["export_shelf_gtc"] = new { id = library },
+            ["export_tool_list"] = new { id = library },
+            ["export_assembly"] = new { libraryId = library, assemblyId = assembly },
             ["save_component_file"] = new { id = TestIds.G("c1"), kind = "model" },
         };
         var http = await Start(api);

@@ -212,8 +212,8 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
         });
 
     [McpServerTool(Name = "save_component_file"), Description(
-        "Saves a component's supplier STEP model, dimensioned drawing or photo to the person's disk, named after the " +
-        "component, and says where.")]
+        "Saves a component's supplier STEP model, dimensioned drawing or photo, named after the component, and says " +
+        "where it is.")]
     public Task<string> SaveComponentFile(
         [Description("The component's id")] string id,
         [Description("model, drawing or picture")] string kind = "model",

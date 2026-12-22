@@ -92,7 +92,7 @@ public class CatalogueTools(IToolsApi api, TokenProvider tokens, IFileSink? file
         });
 
     [McpServerTool(Name = "download_kit"), Description(
-        "Saves one of OUR kits' files (.mKit for ENCY 3, .db for ENCY 2) to the person's disk and says where. " +
+        "Saves one of OUR kits' files (.mKit for ENCY 3, .db for ENCY 2) and says where it is. " +
         "A supplier catalogue is refused: pick its components with find_components, then build_kit or add_to_library.")]
     public Task<string> DownloadKit(
         [Description("The kit's slug, from list_kits")] string slug,

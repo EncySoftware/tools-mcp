@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -127,6 +128,14 @@ public static class ServeCommand
         $"Ways in: {settings.Tokens.Describe()}; each call runs as the token's person; files as links for 1 hour; "
         + $"resource metadata at {settings.MetadataUrl}" + (settings.Wide is { } wide ? "; " + wide : "");
 
+    /** Takes a parameter out of what a tool offers. The method keeps it, and answers an agent that sends it all the same. */
+    private static void LeaveOut(string parameter, Tool tool)
+    {
+        if (JsonNode.Parse(tool.InputSchema.GetRawText()) is JsonObject schema && schema["properties"] is JsonObject offered
+            && offered.Remove(parameter))
+            tool.InputSchema = JsonSerializer.SerializeToElement(schema);
+    }
+
     internal static WebApplication Build(string[] args, ServeSettings settings, Action<IServiceCollection>? configure = null)
     {
         var builder = WebApplication.CreateBuilder(args);
@@ -174,6 +183,8 @@ public static class ServeCommand
             }));
 
         var app = builder.Build();
+        // a file comes back as a link and a folder is refused (LinkFiles): not offered, it is not asked for
+        foreach (var tool in app.Services.GetServices<McpServerTool>()) LeaveOut("folder", tool.ProtocolTool);
         var loggers = app.Services.GetRequiredService<ILoggerFactory>();
         calls = loggers.CreateLogger("ToolsMcp.Calls");
         var door = new Door(app.Services.GetRequiredService<UserTokens>(), settings.MetadataUrl, loggers.CreateLogger<Door>());

@@ -186,7 +186,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     [McpServerTool(Name = "export_assembly"), Description(
         "Saves one assembly as an ENCY .sc12tool file. Get the library id and assembly id from list_libraries and show_library.")]
     public Task<string> ExportAssembly(string libraryId, string assemblyId,
-        [Description("Local download folder; omit on the hosted server")] string? folder = null) =>
+        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>
         Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(libraryId) is not { } lib) return Ids.NotALibrary(libraryId);
@@ -259,7 +259,9 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
 
     [McpServerTool(Name = "export_shelf_gtc"), Description(
         "Builds one GTC zip from the catalogue parts in a shelf's saved assemblies, like Tools catalogue → Add to project. Says how many parts it left out and why: loose components are not in it. Gives a download or local file; use import_project_gtc locally or Equipment → Load GTC in ENCY.")]
-    public Task<string> ExportShelfGtc(string id, string? folder = null) =>
+    public Task<string> ExportShelfGtc(
+        [Description("The library's id")] string id,
+        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>
         Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(id) is not { } lid) return Ids.NotALibrary(id);
@@ -306,8 +308,8 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     }
 
     [McpServerTool(Name = "export_library"), Description(
-        "Saves a library as one .mKit on the person's disk - for when they want a file rather than opening the " +
-        "library in ENCY through the extension.")]
+        "Saves a library as one .mKit file and says where it is - for when the person wants a file rather than opening " +
+        "the library in ENCY through the extension.")]
     public Task<string> ExportLibrary(
         [Description("The library's id")] string id,
         [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>

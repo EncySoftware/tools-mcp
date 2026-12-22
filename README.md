@@ -179,9 +179,9 @@ tools server it answers at **`https://tools.encycam.com/mcp`**.
 - A refused token gets `401` with `error="invalid_token"`: refresh it and repeat the request. `503` means Keycloak could
   not be reached to check it: try again in a minute. MCP clients that discover the sign-in themselves (RFC 9728) find
   the realm at `https://tools.encycam.com/.well-known/oauth-protected-resource/mcp`, which every 401 names.
-- **Files come back as links.** `download_kit`, `build_kit`, `build_gtc_package`, `build_custom_tool`,
-  `export_library` and `save_component_file` reply with `https://tools.encycam.com/mcp/files/<id>/<name>`. The link opens without a token for
-  1 hour, so the person can open it in a browser or a messenger. A `folder` is refused. GTC packages stream directly to disk and may fill the remaining share. Other files are limited to 100 MB each.
+- **Files come back as links.** Every tool that gives a file replies with
+  `https://tools.encycam.com/mcp/files/<id>/<name>`. The link opens without a token for 1 hour, so the person can open it
+  in a browser or a messenger. The tools offer no `folder` here and refuse one. GTC packages stream directly to disk and may fill the remaining share. Other files are limited to 100 MB each.
   The default share is 300 MB per person and 1 GB in total. A person named in `TOOLS_MCP_WIDE_SHARE` gets `TOOLS_MCP_WIDE_SHARE_GB` (4 GB) instead until
   `TOOLS_MCP_WIDE_SHARE_UNTIL`; meanwhile the total grows by as much, so everyone else keeps their room, and no link
   takes the disk below 5 GB free.
@@ -191,7 +191,7 @@ tools server it answers at **`https://tools.encycam.com/mcp`**.
 - **A log line a call:** the tool, the first 12 hex of the person's mark, and the `kit`, `classCode`, `page` and
   `pageSize` it was given. Not the account id, the name or what was searched for. The mark is an HMAC of the account
   with a key the server draws at start and never writes down: nobody who knows an id can work out its mark. The log
-  goes to tools.encycam.com's own journal and is kept 14 days.
+  goes to tools.encycam.com's own journal and is kept 14 days. Refused tokens get one line a minute for each reason.
 
 | Variable | Default | Purpose |
 |---|---|---|

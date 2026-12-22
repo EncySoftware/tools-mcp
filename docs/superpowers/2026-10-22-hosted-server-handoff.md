@@ -65,10 +65,5 @@ and only one of the five file tools was tested on the hosted server. The backend
 
 ## Deferred minors
 
-- On the hosted server, the five file tools' descriptions still speak of the person's disk and offer `folder`. The
-  server instructions correct this, and a call with a folder gets a clear error.
 - Every 401 from the backend says "sign in again", including when the backend does not accept the agent's client
   (see step 5).
-- A relative `TOOLS_MCP_DATA` makes links answer 500. The image sets `/data`.
-- Refused tokens are logged at Information with no rate limit, so garbage requests can push call lines out of the
-  capped logs. `limit_req` in nginx would stop that.
