@@ -32,6 +32,7 @@ internal static class ApprovedWrites
     internal const string Ended = "The call ended before this was written.";
     internal const string Declined = "The person did not confirm this in the window. Nothing was written. Ask them before repeating it.";
     internal const string Neither = "It is neither as it was before nor as requested.";
+    internal const string Already = "The project already has it. Nothing was written.";
     internal const string Unsaved = "A project that has never been saved has no path, and nothing tells it from another new one. Ask the person to save it in ENCY first.";
 
     /// <summary>

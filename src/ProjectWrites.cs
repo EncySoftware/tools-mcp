@@ -18,6 +18,8 @@ internal static partial class EncyIpc
         public Func<string?> Effects { get; init; } = () => null;
         /// <summary>The units of the project by the agent's word, where the numbers of the change rest on them.</summary>
         public string? Claimed { get; init; }
+        /// <summary>The reply where nothing is left to change.</summary>
+        public Func<string> Already { get; init; } = () => ApprovedWrites.Already;
     }
 
     internal static bool Writes(string[] args) =>
@@ -39,7 +41,7 @@ internal static partial class EncyIpc
         if (row.Problem != null) throw new InvalidOperationException(row.Problem);
         if (row.Now == row.Wanted)
         {
-            desk.Out.WriteLine(ApprovedWrites.Reply("unchanged", row.Outcome("unchanged"), "The project already has it. Nothing was written."));
+            desk.Out.WriteLine(ApprovedWrites.Reply("unchanged", row.Outcome("unchanged"), write.Already()));
             return 0;
         }
         // No ENCY lock is held while the person decides.
@@ -425,6 +427,8 @@ internal static partial class EncyIpc
         PlannedWrite Read()
         {
             op = NamedOperation(app, project, path, args[2], id);
+            // Asked before the values are read: with its answer ENCY puts back what the operation works with. A change that was cut short leaves others there.
+            string? own = units(id);
             xml = op.Object("get_XMLProp");
             operation = op.Text("GetName");
             wanted = RequestedCutting(args, xml);
@@ -437,7 +441,7 @@ internal static partial class EncyIpc
             return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), tool, state }),
                 there ? request : state, request, request, words.Cutting(operation, id, tool, now.Speed, now.Feed, wanted, imperial, source),
                 !CuttingSetting.IsPair(wanted) || !wanted.All(w => double.IsFinite(w.Value) && w.Value > 0) ? "Select one positive feed and one positive speed."
-                    : OtherUnits(args[4], units(id)));
+                    : OtherUnits(args[4], own));
         }
 
         string? Write()
@@ -454,9 +458,11 @@ internal static partial class EncyIpc
         return new(Read, Write, () => CuttingReport("applied", args, operation, before, wanted, now))
         {
             Claimed = args[4],
-            // The values stand in the operation as soon as they are set. ENCY works with them only after a call of its own, and nobody can ask it about that.
+            Already = () => units(id) != null ? ApprovedWrites.Already
+                : "The operation shows these values already, so nothing was written. ENCY did not tell whether it works with them: enter them once more in ENCY to be sure.",
+            // The values stand in the operation as soon as they are set. ENCY works with them only after a call of its own.
             Judge = (now, before) => now.Now == before ? new(false) : now.Now == now.Wanted
-                ? new(null, "The operation shows the new speed and feed, but ENCY may not have taken them over. Enter them once more in ENCY: a repeated request finds nothing to change.")
+                ? new(null, "The operation shows the new speed and feed, but ENCY may not have taken them over. Repeat the request: it asks again if ENCY has not.")
                 : new(null, ApprovedWrites.Neither)
         };
     }

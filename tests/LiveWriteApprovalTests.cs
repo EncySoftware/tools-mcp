@@ -730,7 +730,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
         if (what == "speeds")
         {
             _ency.Tools[^1].Overhang = 100;
-            _ency.Operations[0].Values["ConditionsSection.Spindle.Speed.RPM"] = 5000d;
+            _ency.Operations[0].Set("ConditionsSection.Spindle.Speed.RPM", 5000d);
         }
         var outcome = ReadAgain("mill-assign");
         Assert.Equal("applied", (string?)outcome["status"]);
@@ -752,7 +752,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
 
     /** ENCY takes the speeds over in a call of their own, after they were set. Until then the operation works with the old ones. */
     [Theory]
-    [InlineData("LoadFromXmlProp", "may not have taken them over")]
+    [InlineData("LoadFromXmlProp", "may not have taken them over. Repeat the request")]
     [InlineData("SetInteger", "")]
     public void SpeedsThatOnlyStandThereAreNotCalledApplied(string stopAt, string why)
     {
@@ -760,6 +760,35 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal(3000d, _ency.Operations[0].Used["ConditionsSection.Spindle.Speed.RPM"]);
         Assert.Equal(why == "" ? "notApplied" : "stateUnknown", (string?)outcome["status"]);
         Assert.Contains(why, (string?)outcome["detail"] ?? "");
+    }
+
+    /** The speeds that stand in the operation's properties since a change that was cut short. ENCY has not taken them over. */
+    [Theory]
+    [InlineData(5000, 800)] // those of the request
+    [InlineData(4000, 500)]
+    public void SpeedsThatEncyDoesNotWorkWithAreNotTakenForItsOwn(double rpm, double feed)
+    {
+        _ency.Operations[0].Values["ConditionsSection.Spindle.Speed.RPM"] = rpm;
+        _ency.Operations[0].Values["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"] = feed;
+        var reply = JsonNode.Parse(Run("cutting", () => true))!;
+        Assert.Equal("applied", (string?)reply["status"]);
+        Assert.Contains("Now: 3000 rpm · 400 mm/min", _window!.Body);
+        Assert.Equal(5000d, _ency.Operations[0].Used["ConditionsSection.Spindle.Speed.RPM"]);
+    }
+
+    [Fact]
+    public void AnEncyThatDoesNotTellWhatItWorksWithIsNotAnsweredFor()
+    {
+        _ency.Operations[0].Set("ConditionsSection.Spindle.Speed.RPM", 5000d);
+        _ency.Operations[0].Set("ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut", 800d);
+        var reply = JsonNode.Parse(Run("cutting", () => true))!;
+        Assert.Equal(("unchanged", "The project already has it. Nothing was written."), ((string?)reply["status"], (string?)reply["detail"]));
+        _ency.Units = null;
+        reply = JsonNode.Parse(Run("cutting", () => true))!;
+        Assert.Equal("unchanged", (string?)reply["status"]);
+        Assert.Contains("did not tell whether it works with them", (string?)reply["detail"]);
+        Assert.Null(_window);
+        Assert.Empty(_ency.Writes);
     }
 
     [Theory]

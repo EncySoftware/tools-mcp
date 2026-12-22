@@ -247,8 +247,10 @@ public sealed class FakeEncy
         public OperationWalk GetOperations(OperationKind kind) => new(ency.Operations);
         public void ExportOperation(string id, string file)
         {
-            ency.Exported.Add(ency.Find(id).GetId());
+            var operation = ency.Find(id);
+            ency.Exported.Add(operation.GetId());
             File.WriteAllBytes(file, Export(id, ency.Units ?? throw new NotSupportedException("No such export.")));
+            foreach (var (name, value) in operation.Used) operation.Values[name] = value;
         }
     }
 
@@ -268,8 +270,10 @@ public sealed class FakeEncy
     {
         /** The properties, as ENCY's window shows them. */
         public Dictionary<string, object> Values { get; } = values;
-        /** What the operation works with. It takes the properties over when it is told to, and writes its own back over them when the project is saved. */
+        /** What the operation works with. It takes the properties over when it is told to, and writes its own back over them when it is saved or exported. */
         public Dictionary<string, object> Used { get; set; } = new(values);
+        /** The person changes a value in ENCY's window. */
+        public void Set(string key, object value) => Values[key] = Used[key] = value;
         public string? ToolId { get; set; } = toolId;
         public string Name { get; set; } = name;
         public string GetId() => id;
