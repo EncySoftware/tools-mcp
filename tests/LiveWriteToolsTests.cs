@@ -103,11 +103,10 @@ public sealed class LiveWriteToolsTests : IDisposable
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         LiveBatchWorker.Limits.Usual = LiveBatchWorker.Limits.Usual with { Rest = TimeSpan.FromMilliseconds(300) };
         string folder = Environment.GetEnvironmentVariable(Folder)!, answer = Environment.GetEnvironmentVariable(Answer) ?? "";
-        void Signal() => File.WriteAllText(Path.Combine(folder, "signal"), "");
         var ency = new FakeEncy { Pid = int.Parse(args[1], CultureInfo.InvariantCulture) };
         if (args.Contains("drill-assign")) ency.Selected = FakeEncy.Holes;
-        if (answer == "yes, but ENCY is stuck") ency.OnWrite = _ => { Signal(); Thread.Sleep(Timeout.Infinite); };
-        if (answer == "yes, but ENCY is slow") ency.OnWrite = _ => { Signal(); Thread.Sleep(500); };
+        if (answer == "yes, but ENCY is stuck") ency.OnWrite = _ => Thread.Sleep(Timeout.Infinite);
+        if (answer == "yes, but ENCY is slow") ency.OnWrite = _ => Thread.Sleep(500);
         string? window = null;
         int before = 0;
         bool closed = false;
@@ -115,7 +114,6 @@ public sealed class LiveWriteToolsTests : IDisposable
             (window, before) = (text.Body, ency.Writes.Count);
             if (answer == "nowhere to ask") throw new InvalidOperationException("The confirmation window cannot open here.");
             if (answer != "none yet") return answer.StartsWith("yes", StringComparison.Ordinal);
-            Signal();
             closed = SpinWait.SpinUntil(disconnected, TimeSpan.FromSeconds(20));
             return false;
         });
@@ -229,14 +227,16 @@ public sealed class LiveWriteToolsTests : IDisposable
 
     // ------------------------------------------------------------------ a call that is cancelled
 
-    /** Cancels the call once the worker has got as far as the test needs it. */
+    /** Cancels the call once the server has heard that the window is open or, after a yes, that the write has begun. */
     private async Task<string> Cancelled(string tool, string answer)
     {
         Environment.SetEnvironmentVariable(Answer, answer);
+        string until = answer == "none yet" ? LiveBatchWorker.Waiting : "\"starting\"";
+        var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        LiveBatchWorker.Heard.Value = line => { if (line.Contains(until)) heard.TrySetResult(); };
         using var call = new CancellationTokenSource();
         var reply = Call(tool, call.Token);
-        for (var end = DateTime.UtcNow.AddSeconds(20); !File.Exists(Path.Combine(_folder, "signal")) && DateTime.UtcNow < end;) await Task.Delay(20);
-        await Task.Delay(300); // the server hears of the window a moment after the test does
+        await heard.Task.WaitAsync(TimeSpan.FromSeconds(30));
         await call.CancelAsync();
         return await reply;
     }

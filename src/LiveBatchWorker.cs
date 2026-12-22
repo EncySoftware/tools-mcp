@@ -18,6 +18,9 @@ internal static class LiveBatchWorker
             TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(16));
     }
 
+    /// <summary>Hears each line of a worker once the server has taken it in. For the tests: nothing else shows them that moment.</summary>
+    internal static AsyncLocal<Action<string>?> Heard { get; } = new();
+
     internal const string Waiting = "MCP_BATCH_WAITING_FOR_OPERATOR";
     internal const string Approved = "MCP_BATCH_OPERATOR_APPROVED";
     internal const string Proceed = "MCP_BATCH_PROCEED";
@@ -85,6 +88,7 @@ internal static class LiveBatchWorker
                         catch (InvalidOperationException) when (stop.IsCancellationRequested) { /* closed under the pen */ }
                     }
                 } else diagnostics.AppendLine(line);
+                Heard.Value?.Invoke(line);
             }
         }
         async Task SendRequest()
