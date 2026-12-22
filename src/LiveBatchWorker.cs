@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Text;
-using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ToolsMcp;
 
@@ -8,6 +8,19 @@ namespace ToolsMcp;
 internal static class LiveBatchWorker
 {
     internal static readonly TimeSpan OperatorLimit = TimeSpan.FromMinutes(30);
+    /// <summary>
+    /// How long the server waits: for ENCY, for the person's answer, for a write that had begun when the call ended, for the reading after it,
+    /// and for a simulation in a copy of ENCY. Rest is the worker's own: how long it waits before a reading for ENCY to finish with its calls.
+    /// </summary>
+    internal sealed record Limits(TimeSpan Ency, TimeSpan Person, TimeSpan Finish, TimeSpan Rest, TimeSpan ReadAgain, TimeSpan Simulation)
+    {
+        internal static Limits Usual { get; set; } = new(TimeSpan.FromMinutes(4), OperatorLimit, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20),
+            TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(16));
+    }
+
+    /// <summary>Hears each line of a worker once the server has taken it in. For the tests: nothing else shows them that moment.</summary>
+    internal static AsyncLocal<Action<string>?> Heard { get; } = new();
+
     internal const string Waiting = "MCP_BATCH_WAITING_FOR_OPERATOR";
     internal const string Approved = "MCP_BATCH_OPERATOR_APPROVED";
     internal const string Proceed = "MCP_BATCH_PROCEED";
@@ -24,19 +37,31 @@ internal static class LiveBatchWorker
         return permission.GetAwaiter().GetResult() == Proceed;
     }
 
-    internal static async Task<string> Run(ProcessStartInfo start, string input, CancellationToken cancellation,
-        TimeSpan? ipcTimeout = null, TimeSpan? operatorTimeout = null)
+    /// <summary>Whether the call has ended since the go-ahead: the server closes the worker's input when it stops waiting.</summary>
+    internal static Func<bool> Ended(TextReader supervisor)
     {
-        var request = JsonSerializer.Deserialize<ToolPlanRequest>(input, AuditOutput.Json)!;
-        var limit = ipcTimeout ?? TimeSpan.FromMinutes(4);
-        if (cancellation.IsCancellationRequested) return ProjectToolChangePlan.Interrupted(request, "");
-        using var deadline = new CancellationTokenSource(limit);
+        var line = Task.Run(supervisor.ReadLine);
+        return () => line.IsCompleted;
+    }
+
+    /// <summary>Runs the worker of a command that writes: passes on the person's yes and gives the reply, whatever becomes of the worker.</summary>
+    /// <param name="input">One line for the worker, before anyone is asked.</param>
+    /// <param name="targets">What the command is to change, as far as the server knows it.</param>
+    /// <param name="readAgain">Settles, by the project itself, the writes that had begun when the worker ended.</param>
+    internal static async Task<string> Run(ProcessStartInfo start, string input, IReadOnlyList<ChangeOutcome> targets, CancellationToken cancellation,
+        Func<IReadOnlyList<ChangeOutcome>, Task<IReadOnlyList<ChangeOutcome>>>? readAgain = null, Limits? limits = null)
+    {
+        limits ??= Limits.Usual;
+        const string cancelled = "The call was cancelled.";
+        if (cancellation.IsCancellationRequested) return ApprovedWrites.Interrupted(targets, cancelled);
+        using var deadline = new CancellationTokenSource(limits.Ency);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token,cancellation);
         using var worker = Process.Start(start) ?? throw new InvalidOperationException("Could not start ENCY IPC.");
         var stdout = worker.StandardOutput.ReadToEndAsync();
         var diagnostics = new StringBuilder();
         int awaitingOperator = 0;
-        bool released = false;
+        bool released = false, unanswered = false;
+        string? ended = null; // why the server stopped waiting
         var write = SendRequest();
         async Task ReadProgress()
         {
@@ -46,23 +71,24 @@ internal static class LiveBatchWorker
                 if (line == Waiting && !waiting) {
                     waiting = true;
                     Volatile.Write(ref awaitingOperator, 1);
-                    deadline.CancelAfter(operatorTimeout ?? OperatorLimit);
+                    deadline.CancelAfter(limits.Person);
                 } else if (line == Approved && waiting) {
                     waiting = false;
                     Volatile.Write(ref awaitingOperator, 0);
-                    deadline.CancelAfter(limit);
+                    deadline.CancelAfter(limits.Ency);
                     if (!stop.IsCancellationRequested) {
                         try {
                             await write;
                             if (!stop.IsCancellationRequested) {
+                                Volatile.Write(ref released, true);
                                 await worker.StandardInput.WriteLineAsync(Proceed);
-                                released = true;
                             }
                         }
                         catch (IOException) { /* A closed pipe cannot authorize the write. */ }
-                        catch (ObjectDisposedException) when (stop.IsCancellationRequested) { }
+                        catch (InvalidOperationException) when (stop.IsCancellationRequested) { /* closed under the pen */ }
                     }
                 } else diagnostics.AppendLine(line);
+                Heard.Value?.Invoke(line);
             }
         }
         async Task SendRequest()
@@ -74,10 +100,14 @@ internal static class LiveBatchWorker
         try { await worker.WaitForExitAsync(stop.Token); }
         catch (OperationCanceledException)
         {
-            if (Volatile.Read(ref awaitingOperator) == 1)
+            unanswered = Volatile.Read(ref awaitingOperator) == 1;
+            ended = cancellation.IsCancellationRequested ? cancelled : unanswered ? "Nobody answered in the window in time." : "ENCY did not answer in time.";
+            if (unanswered || Volatile.Read(ref released))
             {
-                worker.StandardInput.Close(); // EOF closes our own dialog at its next timer tick.
-                await Task.WhenAny(worker.WaitForExitAsync(),Task.Delay(TimeSpan.FromSeconds(2)));
+                // EOF closes our own dialog at its next timer tick. After the go-ahead it lets the write in hand finish and begins no other.
+                try { worker.StandardInput.Close(); }
+                catch (Exception e) when (e is IOException or InvalidOperationException) { }
+                await Task.WhenAny(worker.WaitForExitAsync(),Task.Delay(unanswered ? TimeSpan.FromSeconds(2) : limits.Finish));
             }
             try { if (!worker.HasExited) worker.Kill(entireProcessTree:true); }
             catch (InvalidOperationException) when (worker.HasExited) { }
@@ -85,7 +115,46 @@ internal static class LiveBatchWorker
         }
         await Task.WhenAll(write,progress);
         string reply = (await stdout).Trim();
-        if (worker.ExitCode == 0 && reply.Length > 0) return reply;
-        return ProjectToolChangePlan.Interrupted(request, released ? diagnostics.ToString() : string.Empty);
+        if (!unanswered && worker.ExitCode == 0 && reply.Length > 0) return reply;
+        string said = diagnostics.ToString();
+        var outcomes = ApprovedWrites.LastKnown(targets, said);
+        var begun = outcomes.Where(o => o.Status == "starting").ToList();
+        // ENCY finishes a write it was given, whatever becomes of the worker: only the project can tell how this one ended.
+        if (begun.Count > 0) outcomes = ApprovedWrites.Settled(outcomes, readAgain == null ? [] : await readAgain(begun));
+        string reason = ended ?? (Reason(said) is { Length: > 0 } last ? last : $"The ENCY worker stopped ({worker.ExitCode}).");
+        return ApprovedWrites.Interrupted(outcomes, reason, unanswered && !cancellation.IsCancellationRequested ? "declined" : "notApplied");
+    }
+
+    private const int ReasonLength = 300;
+    private static readonly Regex InProfile = ProfilePaths();
+
+    private static Regex ProfilePaths()
+    {
+        const string name = @"[^\\/:*?""<>|\r\n]";
+        // Anyone's folder under Users: a longer path first, then the folder alone.
+        string folder = $@"[a-z]:[\\/]users[\\/]{name}+(?=[\\/])", alone = @"[a-z]:[\\/]users[\\/][^\\/:*?""<>|\s]+";
+        // This person's own folder can be anywhere, and its name can hold spaces.
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (home.Length > 3)
+        {
+            home = Regex.Escape(home);
+            folder = $@"{home}(?=[\\/])|{folder}|{home}(?=[\s.,;:)""'\]]|$)";
+        }
+        // The rest of the path ends where the next one starts: "a.stcp to C:\..." is two of them.
+        return new($@"(?:{folder}|{alone})(?<rest>(?:[\\/](?:(?![a-z]:[\\/]){name})*)*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    /// <summary>What the worker said before it stopped: one short line, with only the file's name left of a path in a person's profile.</summary>
+    internal static string Reason(string stderr)
+    {
+        var lines = stderr.Split('\n').Where(l => !l.StartsWith(ApprovedWrites.Checkpoint, StringComparison.Ordinal));
+        string text = InProfile.Replace(string.Join('\n', lines), path =>
+        {
+            string rest = path.Groups["rest"].Value;
+            string file = rest[(rest.LastIndexOfAny(['\\', '/']) + 1)..];
+            return file.Length == 0 || char.IsWhiteSpace(file[0]) ? "~" + file : file;
+        });
+        text = Regex.Replace(text, @"\s+", " ").Trim();
+        return text.Length <= ReasonLength ? text : text[..ReasonLength].TrimEnd() + "…";
     }
 }

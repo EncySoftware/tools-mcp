@@ -4,6 +4,16 @@ namespace ToolsMcp;
 
 internal static partial class EncyIpc
 {
+    /// <summary>The units of an operation by ENCY's own word, or null where it does not say.</summary>
+    private static string? OwnUnits(Handle project, string operationId) => Optional(() => {
+        var tech = project.Object("GetTechnologist");
+        return ResolveOperationUnits(tech, tech.Object("GetOperationById", operationId), "auto", verifySelection: false);
+    });
+
+    /// <summary>Why a change is refused when the agent names other units than ENCY: the feed would be 25 times off, and so would the numbers in the window.</summary>
+    private static string? OtherUnits(string claimed, string? own) => own == null || own == claimed ? null
+        : $"The project is in {(own == "imperial" ? "inches" : "millimetres")}. Use operationUnits {own}.";
+
     private static string ResolveOperationUnits(Handle tech, Handle operation, string units, bool verifySelection = true)
     {
         if(units is "metric" or "imperial")return units;

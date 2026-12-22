@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Runtime.Versioning;
 using ModelContextProtocol.Server;
@@ -21,9 +22,11 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
     public Task<string> ListProjectTools(int? processId = null) => Run("list", processId, []);
 
     [McpServerTool(Name = "import_project_gtc"), Description(
-        "Installs a local GTC zip into the specified open ENCY project in advanced tools mode. Creates a component library, modifies the open project and reports installed tools and skipped reasons. Use list_project_tools to identify the target; never assume a shelf T number is its magazine position. Does not save the project.")]
-    public Task<string> ImportProjectGtc(int processId, string projectPath, string packagePath, string? magazine = null)
-        => WritesOff() is { } off ? Task.FromResult(off) : Run("import", processId, [projectPath, packagePath, magazine ?? ""]);
+        "Installs a local GTC zip into the specified open ENCY project in advanced tools mode. Creates a component library, modifies the open project and reports installed tools and skipped reasons. Use list_project_tools to identify the target; never assume a shelf T number is its magazine position. Does not save the project." + LiveProjectChangeTools.Asks)]
+    public Task<string> ImportProjectGtc(int processId, string projectPath, string packagePath, string? magazine = null,
+        CancellationToken cancellationToken = default)
+        => WritesOff() is { } off ? Task.FromResult(off) :
+            Write("import", processId, [projectPath, packagePath, magazine ?? ""], new(null, "notApplied") { Package = Path.GetFileName(packagePath) }, cancellationToken);
 
     [McpServerTool(Name = "list_tool_operations", ReadOnly = true), Description(
         "Shows the names and ids of operations that use a tool position in a specific magazine of the open ENCY project. Use the magazine name or caption and T number from list_project_tools.")]
@@ -34,16 +37,18 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         "Apply a supplier's speed and feed from one article condition to a named ENCY operation. " +
         "Use get_cutting_data for the condition number and list_tool_operations for the operation id. " +
         "Supply the active operation's displayed measurement system (metric or imperial), the exact speed and feed units from the row, " +
-        "and either minimum or maximum. Supply previewOnly=true for before/after preview. For a constrained pass use review_cutting_conditions, its conditionKey and the same context (fixed rpm/mm/min). Applying returns values re-read from ENCY after writing, without saving the project.")]
+        "and either minimum or maximum. Supply previewOnly=true for before/after preview. For a constrained pass use review_cutting_conditions, its conditionKey and the same context (fixed rpm/mm/min). acceptUnverified=true lets a partly checked condition through to the person, who sees what is unverified. Applying returns values re-read from ENCY after writing, without saving the project." + LiveProjectChangeTools.Asks)]
     public Task<string> ApplyOperationCutting(string id, int condition, string boundary, string speedUnit,
         string feedUnit, int processId, string projectPath, string operationId, string operationUnits,
-        CuttingPass? context=null,string? conditionKey=null,string? personalCorrectionId=null,bool previewOnly=false,bool acceptUnverified=false) =>
+        CuttingPass? context=null,string? conditionKey=null,string? personalCorrectionId=null,bool previewOnly=false,bool acceptUnverified=false,
+        CancellationToken cancellationToken = default) =>
         !previewOnly && WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(id) is not { } cid) return Ids.NotAComponent(id);
             if (boundary is not ("minimum" or "maximum") || operationUnits is not ("metric" or "imperial"))
                 return "ERROR: specify minimum or maximum, and the operation units (metric or imperial).";
             IReadOnlyList<CuttingSetting> settings;
+            CuttingSource source;
             if(context!=null) {
                 if(string.IsNullOrWhiteSpace(conditionKey)||speedUnit!="rpm"||feedUnit!="mm/min")
                     return "ERROR: supply the reviewed condition key; verified fixed pairs use rpm and mm/min.";
@@ -57,6 +62,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                 else pair = ReviewedCorrection(review["personalCorrections"]?.AsArray(), personalCorrectionId, conditionKey);
                 if(pair==null)return "ERROR: no verified fixed pair for this boundary, correction and supplied limits.";
                 settings=[new("rpm",(double)pair["rpm"]!),new("mm/min",(double)pair["feedMmMin"]!)];
+                source=CuttingSource.Of(review,row,context,condition,boundary,personalCorrectionId==null?null:pair);
             } else {
                 if(conditionKey!=null||personalCorrectionId!=null)return "ERROR: provide the matching pass context.";
                 var rows = (await api.GetCompat(cid, token))?.ArticleCutting;
@@ -65,9 +71,15 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                     .Where(s => s.Unit == speedUnit || s.Unit == feedUnit).ToList();
                 if (!CuttingSetting.IsPair(settings) || speedUnit is not ("rpm" or "m/min"))
                     return "ERROR: select one available spindle or cutting speed and one available feed from the condition.";
+                source = CuttingSource.Of(rows[condition - 1], condition, boundary);
             }
-            return await Run(previewOnly?"cutting-preview":"cutting", processId, [projectPath, operationId, operationUnits,
-                .. settings.SelectMany(s => new[] { s.Unit, s.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture) })]);
+            string[] arguments = [projectPath, operationId, operationUnits,
+                .. settings.SelectMany(s => new[] { s.Unit, s.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture) })];
+            if (previewOnly) return await Run("cutting-preview", processId, arguments);
+            if (source.Article == null && (await api.GetComponent(cid, token))?.Component is { } article)
+                source = source with { Maker = article.Maker ?? article.KitName, Article = article.Name };
+            return await Write("cutting", processId, arguments, new(operationId, "notApplied"), cancellationToken,
+                System.Text.Json.JsonSerializer.Serialize(source, AuditOutput.Json));
         });
 
     internal static JsonNode? ReviewedCorrection(JsonArray? corrections, string personalCorrectionId, string conditionKey)
@@ -78,16 +90,17 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
     }
 
     [McpServerTool(Name = "install_shelf_in_project"), Description(
-        "Imports a saved catalogue shelf into an open ENCY project in one call. Use a libraryId from list_libraries and the PID and exact project path from list_project_tools. Creates a component library, installs compatible tools, reports actual holders and positions. Does not save the project.")]
-    public Task<string> InstallShelfInProject(string libraryId, int processId, string projectPath, string? magazine = null) =>
+        "Imports a saved catalogue shelf into an open ENCY project in one call. Use a libraryId from list_libraries and the PID and exact project path from list_project_tools. Creates a component library, installs compatible tools, reports actual holders and positions. Does not save the project." + LiveProjectChangeTools.Asks)]
+    public Task<string> InstallShelfInProject(string libraryId, int processId, string projectPath, string? magazine = null,
+        CancellationToken cancellationToken = default) =>
         WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(libraryId) is not { } id) return Ids.NotALibrary(libraryId);
             var shelf = await LibraryTools.BuildShelfGtc(api, id, token);
             using var package = shelf.Package;
             var file = await SavedFiles.Save(package, null);
-            var result = await ImportProjectGtc(processId, projectPath, file, magazine);
-            return $"{result}\n{shelf.Summary} GTC: {file}";
+            var result = await ImportProjectGtc(processId, projectPath, file, magazine, cancellationToken);
+            return With(result, "package", $"{shelf.Summary} GTC: {file}");
         });
 
     [McpServerTool(Name="get_selected_hole_features",ReadOnly=true),Description("Read ENCY-recognized holes and compound hole stages for selected model geometry before planning operations. Returns reported entrances, thread dimensions and feature-local axial levels in mm. Reads selected faces and recognized features without starting full-project recognition or modifying the model. For a project without a current operation, specify the displayed metric or imperial system.")]
@@ -221,25 +234,30 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         });
     }
 
-    [McpServerTool(Name="assign_installed_operation_tool"),Description("Assign an already installed project or magazine tool, without import. Confirm the target with the user. Repeat the exact search dimensions, ID and Identity from find_tools_for_selected_operation. Does not save the project.")]
+    [McpServerTool(Name="assign_installed_operation_tool"),Description("Assign an already installed project or magazine tool, without import. Confirm the target with the user. Repeat the exact search dimensions, ID and Identity from find_tools_for_selected_operation. With a tool of the project's list ENCY also overwrites the operation's speed, feed and coolant; the reply gives the old ones. Does not save the project." + LiveProjectChangeTools.Asks)]
     public Task<string> AssignInstalledOperationTool(int processId,string projectPath,string operationId,string toolId,string identity,
-        string operationUnits,string mode,double widthMm,double depthMm,double breakthroughMm=0,double? innerRadiusMm=null) =>
+        string operationUnits,string mode,double widthMm,double depthMm,double breakthroughMm=0,double? innerRadiusMm=null,
+        CancellationToken cancellationToken = default) =>
         ProjectToolPlan.HasNonFiniteDimensions(widthMm, depthMm, breakthroughMm, innerRadiusMm) ?
             Task.FromResult("ERROR: assignment dimensions must be finite.") :
         WritesOff() is { } off ? Task.FromResult(off) :
-        Run("machine-assign",processId,[.. GeometryArgs(operationUnits,mode,widthMm,depthMm,breakthroughMm,innerRadiusMm),projectPath,operationId,toolId,identity]);
+        Write("machine-assign",processId,[.. GeometryArgs(operationUnits,mode,widthMm,depthMm,breakthroughMm,innerRadiusMm),projectPath,operationId,toolId,identity],new(operationId,"notApplied"),cancellationToken);
 
-    [McpServerTool(Name="assign_operation_mill"),Description("After user confirmation, assign the selected catalogue end mill or saved assembly to the selected milling operation. Use IDs from get_milling_operation and find_operation_mills. Does not save the project.")]
-    public Task<string> AssignOperationMill(int processId,string projectPath,string operationId,string componentId,string? libraryId=null,string? assemblyId=null) =>
-        AssignCutter(true,processId,projectPath,operationId,componentId,libraryId,assemblyId);
+    private const string Overwrites = " ENCY also overwrites the operation's speed, feed and coolant, and where the project already has this tool it replaces it "
+        + "in every operation that uses it; the reply gives the old values and names those operations.";
+
+    [McpServerTool(Name="assign_operation_mill"),Description("After user confirmation, assign the selected catalogue end mill or saved assembly to the selected milling operation. Use IDs from get_milling_operation and find_operation_mills. Does not save the project." + Overwrites + LiveProjectChangeTools.Asks)]
+    public Task<string> AssignOperationMill(int processId,string projectPath,string operationId,string componentId,string? libraryId=null,string? assemblyId=null,
+        CancellationToken cancellationToken = default) =>
+        AssignCutter(true,processId,projectPath,operationId,componentId,libraryId,assemblyId,cancellationToken);
 
     [McpServerTool(Name = "assign_operation_drill"), Description(
         "Import one selected drill or saved warehouse assembly and assign it to the selected ENCY drilling operation. " +
         "Confirm the change with the user first. Use the processId, projectPath and operationId from get_drilling_operation " +
-        "and the componentId, optional libraryId and assemblyId from find_operation_drills. Does not save the project.")]
+        "and the componentId, optional libraryId and assemblyId from find_operation_drills. Does not save the project." + Overwrites + LiveProjectChangeTools.Asks)]
     public Task<string> AssignOperationDrill(int processId, string projectPath, string operationId, string componentId,
-        string? libraryId = null, string? assemblyId = null) =>
-        AssignCutter(false,processId,projectPath,operationId,componentId,libraryId,assemblyId);
+        string? libraryId = null, string? assemblyId = null, CancellationToken cancellationToken = default) =>
+        AssignCutter(false,processId,projectPath,operationId,componentId,libraryId,assemblyId,cancellationToken);
 
     internal static bool TryWarehouseIds(string? libraryId, string? assemblyId, out string? library, out string? assembly)
     {
@@ -248,19 +266,76 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         return (libraryId == null && assemblyId == null) || (library != null && assembly != null);
     }
 
-    private Task<string> AssignCutter(bool mill,int processId,string projectPath,string operationId,string componentId,string? libraryId,string? assemblyId) =>
+    private Task<string> AssignCutter(bool mill,int processId,string projectPath,string operationId,string componentId,string? libraryId,string? assemblyId,
+        CancellationToken cancellationToken) =>
         WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(componentId) is not { } cid) return Ids.NotAComponent(componentId);
-            if (string.IsNullOrWhiteSpace(projectPath) || !Guid.TryParse(operationId, out _)
-                || !TryWarehouseIds(libraryId, assemblyId, out var library, out var assembly))
+            if (string.IsNullOrWhiteSpace(projectPath)) return "ERROR: specify the project. " + ApprovedWrites.Unsaved;
+            if (!Guid.TryParse(operationId, out _) || !TryWarehouseIds(libraryId, assemblyId, out var library, out var assembly))
                 return "ERROR: specify the selected project and operation, and both warehouse IDs or neither.";
             var file = mill ? await api.ExportMill(cid, library, assembly, token) : await api.ExportDrill(cid, library, assembly, token);
             var path = DrillFileCache.Store(file.Bytes);
-            return await Run(mill ? "mill-assign" : "drill-assign", processId, [projectPath, operationId, path]);
+            return await Write(mill ? "mill-assign" : "drill-assign", processId, [projectPath, operationId, path], new(operationId, "notApplied"), cancellationToken);
         });
 
-    private static async Task<string> Run(string operation, int? pid, string[] arguments, string? input = null,CancellationToken cancellationToken=default)
+    /// <summary>The program that serves as the worker: this one, started again. The tests put one with their own ENCY here.</summary>
+    internal static Func<ProcessStartInfo> Program { get; set; } = () =>
+    {
+        var start = new ProcessStartInfo(Environment.ProcessPath!);
+        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        return start;
+    };
+
+    // Keep each installation's native DLLs and COM objects in a separate short-lived process.
+    private static ProcessStartInfo Worker(string operation, int pid, string[] arguments)
+    {
+        var start = Program();
+        start.UseShellExecute = false;
+        start.RedirectStandardOutput = start.RedirectStandardError = start.CreateNoWindow = true;
+        start.StandardOutputEncoding = start.StandardErrorEncoding = System.Text.Encoding.UTF8;
+        start.ArgumentList.Add("--ency-ipc");
+        start.ArgumentList.Add(operation);
+        start.ArgumentList.Add(pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (var value in arguments) start.ArgumentList.Add(value);
+        return start;
+    }
+
+    /// <summary>The way of every command that changes the open project: its worker asks the person before it writes.</summary>
+    private static async Task<string> Write(string operation, int pid, string[] arguments, IReadOnlyList<ChangeOutcome> targets, string input, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var start = Worker(operation, pid, arguments);
+            start.RedirectStandardInput = true;
+            return await LiveBatchWorker.Run(start, input, targets, cancellationToken, ReadAgain);
+        }
+        catch (Exception e) { return "ERROR: " + e.Message; }
+
+        async Task<IReadOnlyList<ChangeOutcome>> ReadAgain(IReadOnlyList<ChangeOutcome> begun)
+        {
+            string found = await Run("read-again", pid, [operation, .. arguments], $"{input}\n{JsonSerializer.Serialize(begun, AuditOutput.Json)}\n",
+                LiveBatchWorker.Limits.Usual.ReadAgain);
+            try { return JsonSerializer.Deserialize<ChangeOutcome[]>(found, AuditOutput.Json) ?? []; }
+            catch (JsonException) { return begun.Select(b => ApprovedWrites.Unknown(b, found.Replace("ERROR: ", ""))).ToList(); }
+        }
+    }
+
+    private static Task<string> Write(string operation, int pid, string[] arguments, ChangeOutcome target, CancellationToken cancellationToken, string input = "") =>
+        Write(operation, pid, arguments, [target], input, cancellationToken);
+
+    /// <summary>A reply with something more to say. One in JSON stays JSON.</summary>
+    private static string With(string reply, string name, string? text)
+    {
+        if (text == null) return reply;
+        if (!reply.StartsWith('{')) return $"{reply}\n{text}";
+        var json = JsonNode.Parse(reply)!;
+        json[name] = text;
+        return json.ToJsonString(AuditOutput.Json);
+    }
+
+    private static async Task<string> Run(string operation, int? pid, string[] arguments, string? input = null, TimeSpan? limit = null)
     {
         try
         {
@@ -278,18 +353,8 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                 }
                 finally { foreach (var p in instances) p.Dispose(); }
             }
-            // Keep each installation's native DLLs and COM objects in a separate short-lived process.
-            var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false,
-                RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = input != null, CreateNoWindow = true,
-                StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
-            if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-                start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
-            start.ArgumentList.Add("--ency-ipc");
-            start.ArgumentList.Add(operation);
-            start.ArgumentList.Add(pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            foreach (var value in arguments) start.ArgumentList.Add(value);
-            if (operation=="tool-plan" && arguments[0]=="apply" && input!=null)
-                return await LiveBatchWorker.Run(start,input,cancellationToken);
+            var start = Worker(operation, pid.Value, arguments);
+            start.RedirectStandardInput = input != null;
             if (operation == "assembly-simulation") SimulationScratch.Sweep(Path.GetTempPath(), DateTime.UtcNow, TimeSpan.FromHours(1));
             using var worker = Process.Start(start) ?? throw new InvalidOperationException("Could not start ENCY IPC.");
             var stdout = worker.StandardOutput.ReadToEndAsync();
@@ -301,16 +366,18 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                 finally { worker.StandardInput.Close(); }
             }
             var write = SendInput();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(operation == "assembly-simulation" ? 15 : 4));
+            var usual = LiveBatchWorker.Limits.Usual;
+            using var timeout = new CancellationTokenSource(limit ?? (operation == "assembly-simulation" ? usual.Simulation : usual.Ency));
             try { await worker.WaitForExitAsync(timeout.Token); }
             catch (OperationCanceledException)
             {
                 if (!worker.HasExited) worker.Kill(entireProcessTree: operation == "assembly-simulation");
-                return "ERROR: ENCY did not reply in time. Check the magazine before repeating an import.";
+                await worker.WaitForExitAsync();
+                return "ERROR: ENCY did not reply in time.";
             }
             await write;
             var reply = (await stdout).Trim();
-            var detail = (await stderr).Trim();
+            var detail = LiveBatchWorker.Reason(await stderr);
             if (worker.ExitCode == 0) return reply;
             return "ERROR: " + (detail.Length > 0 ? detail : $"ENCY IPC stopped ({worker.ExitCode}). Check the project before retrying.");
         }

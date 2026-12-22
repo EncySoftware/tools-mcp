@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Runtime.Loader;
@@ -28,7 +30,6 @@ internal sealed record SimulationEvidence(bool CachedToolpathCleared,bool Cached
 internal static partial class EncyIpc
 {
     private sealed record SimulationOp(Handle Operation,string Id,string Name,ToolBinding? Tool);
-    private const int LongCall = 13 * 60 * 1000;
 
     private static Dictionary<Guid,SimulationOp> SimulationOperations(Handle project,AssemblyLoadContext runtime,double scale)
     {
@@ -53,9 +54,10 @@ internal static partial class EncyIpc
         return result;
     }
 
-    private static int AssemblySimulation(Handle helper,Handle app,Handle project,AssemblyLoadContext runtime,string path)
+    internal static int AssemblySimulation(Handle helper,Handle app,Handle project,AssemblyLoadContext runtime,string path,
+        string installation,WorkerDesk desk,SimulationLimits limits)
     {
-        var request=JsonSerializer.Deserialize<SimulationRequest>(Console.In.ReadToEnd(),AuditOutput.Json)
+        var request=JsonSerializer.Deserialize<SimulationRequest>(desk.In.ReadToEnd(),AuditOutput.Json)
             ?? throw new ArgumentException("Missing simulation request.");
         if (!request.Valid() || !SameProjectPath(request.ProjectPath,path))
             throw new InvalidOperationException("Verify the project, units and operation IDs before simulation.");
@@ -66,7 +68,7 @@ internal static partial class EncyIpc
         bool modified=project.Count("GetIsModified")!=0;
         string source=request.SnapshotPath??path;
         if (modified && request.Changes==null && (request.SnapshotPath==null || SameProjectPath(source,path))) {
-            Console.WriteLine(JsonSerializer.Serialize(new {status="requiresSnapshot",projectPath=path,
+            desk.Out.WriteLine(JsonSerializer.Serialize(new {status="requiresSnapshot",projectPath=path,
                 detail="Unsaved changes: provide a separate saved snapshot, or the exact previewed changes to simulate on the saved baseline."},AuditOutput.Json));
             return 0;
         }
@@ -75,6 +77,8 @@ internal static partial class EncyIpc
             throw new ArgumentException("Specify a saved ENCY .stcp or .stc project.");
         if(helper.Type.GetMethod("RunNewConsoleApp")==null)
             throw new NotSupportedException("This ENCY SDK cannot simulate an isolated project copy.");
+        int operatorPid=app.Count("get_ProcessId");
+        using var settings=new SimulatorSettings(installation);
         var scratch=Directory.CreateTempSubdirectory(SimulationScratch.Prefix);
         try {
             string copy=Path.Combine(scratch.FullName,"snapshot"+extension);
@@ -85,13 +89,11 @@ internal static partial class EncyIpc
             using(var output=new FileStream(copy,FileMode.CreateNew,FileAccess.Write,FileShare.None)) input.CopyTo(output);
             string sha;
             using(var input=File.OpenRead(copy)) sha=Convert.ToHexString(SHA256.HashData(input));
-            var worker=helper.Object("RunNewConsoleApp","/JOB_MODE");
-            try {
-                WorkerCall(worker,"WaitForStarted",90000);
-                worker.Call("OpenProject",[copy,false]);
-                var model=worker.Object("GetActiveProject");
-                if (!string.Equals(Path.GetFullPath(model.Text("GetFilePath")),Path.GetFullPath(copy),StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Simulation instance did not open the exported snapshot.");
+            string reply;
+            using (var worker=new ConsoleCopy(helper,operatorPid,limits)) {
+                var model=worker.Open(copy);
+                var tech=model.Object("GetTechnologist"); var sim=model.Object("get_Simulator");
+                settings.PutBack(sim); // what a stopped simulation has left
                 var copied=SimulationOperations(model,runtime,scale);
                 if (!original.Keys.ToHashSet().SetEquals(copied.Keys))
                     throw new InvalidOperationException("The saved project has a different operation tree. Supply an up-to-date separate snapshot.");
@@ -101,9 +103,8 @@ internal static partial class EncyIpc
                         throw new InvalidOperationException("Saved and open tool assignments differ for "+original[id].Name+". Supply a separate saved snapshot.");
                 NativePlanReport? plan=null;
                 if (request.Changes!=null) {
-                    int sourcePid=app.Count("get_ProcessId");
                     var replay=new ToolPlanRequest(request.ProjectPath,request.OperationUnits,request.Changes,request.PreviewId,true);
-                    var preview=RunToolPlan(worker,model,runtime,sourcePid,copy,"preview",replay,isolatedCopy:true);
+                    var preview=RunToolPlan(worker.App,model,runtime,operatorPid,copy,"preview",replay,isolatedCopy:true);
                     if (preview.Status!="ready" || preview.PreviewId!=request.PreviewId)
                         throw new InvalidOperationException("The saved copy is not the previewed baseline. Obtain a new preview or supply a suitable separate snapshot.");
                     foreach (var row in preview.Rows) {
@@ -111,50 +112,70 @@ internal static partial class EncyIpc
                         if (!SameSimulationTool(live,row.Before) && !SameSimulationTool(live,row.After))
                             throw new InvalidOperationException("The live assignment no longer matches the preview for "+row.OperationName);
                     }
-                    plan=RunToolPlan(worker,model,runtime,sourcePid,copy,"apply",replay,isolatedCopy:true);
+                    plan=RunToolPlan(worker.App,model,runtime,operatorPid,copy,"apply",replay,isolatedCopy:true);
                     if (plan.Status!="complete") throw new InvalidOperationException("Could not replay the complete plan in the isolated copy: "+plan.Status);
                     copied=SimulationOperations(model,runtime,scale);
                     if(plan.Rows.Any(r=>!SameSimulationTool(copied[Guid.Parse(r.Change.OperationId)].Tool,r.After)))
                         throw new InvalidOperationException("Simulated copy did not confirm every requested tool.");
                 }
-                var tech=model.Object("GetTechnologist"); var sim=model.Object("get_Simulator");
-                // ENCY keeps these in the operator's own settings as soon as they change: put every one back afterwards
-                string[] switches=["CheckHolderCollisions","CheckMachineCollisions","BreakOnErrors","BreakOnEndOfOperation","BreakOnStopCommand"];
-                var operatorSettings=switches.ToDictionary(s=>s,s=>sim.Count("get_"+s)!=0);
-                try {
-                sim.Call("set_CheckHolderCollisions",[true]);sim.Call("set_CheckMachineCollisions",[true]);
-                sim.Call("set_BreakOnErrors",[false]);sim.Call("set_BreakOnEndOfOperation",[false]);sim.Call("set_BreakOnStopCommand",[false]);
-                bool holders=sim.Count("get_CheckHolderCollisions")!=0,machine=sim.Count("get_CheckMachineCollisions")!=0;
                 tech.Call("ResetAllOperationsToolpath",[]);sim.Call("ResetSimulationResults",[]);
                 var cleared=wanted.ToDictionary(id=>id,id=>(Path:copied[id].Operation.Count("GetCalculated")==0,
                                                            Sim:copied[id].Operation.Count("GetSimulated")==0));
-                // a large project takes minutes: these two calls wait up to 13, inside the 15-minute limit of the simulation
-                tech.Call("CalculateAllOperationsToolpath",[true],LongCall);
-                var mode=worker.Type.GetMethod("SetMainWorkMode")!.GetParameters()[0].ParameterType;
-                worker.Call("SetMainWorkMode",[Enum.Parse(mode,"mwmSimulating")]);
-                sim.Call("FastSimulateAllOperations",[],LongCall);
-                var rows=wanted.Select(id=>{
-                    var row=copied[id];var op=row.Operation;
-                    var errors=new List<string>();
-                    foreach(string category in new[]{"Holder","Collision","Rapid","Gouge","Plunge","Travel","Compensation","ToolOverload","TurnDirection"})
-                        if(op.Count("GetIs"+category+"Error")!=0) errors.Add(category);
-                    if (op.Count("GetIsError")!=0 && errors.Count==0) errors.Add("unspecified");
-                    var evidence=new SimulationEvidence(cleared[id].Path,cleared[id].Sim,op.Count("GetCalculated")!=0,
-                        op.Count("GetSimulated")!=0,row.Tool!=null && !string.IsNullOrWhiteSpace(row.Tool.Identity),holders,machine,errors);
-                    return new {operationId=row.Id,operationName=row.Name,assignedTool=row.Tool,evidence};
-                }).ToList();
-                string assessment=rows.Any(r=>r.evidence.Status=="errorsDetected") ? "errorsDetected" :
-                    rows.All(r=>r.evidence.Status=="noErrorsReportedCollisionsUnchecked") ? "noErrorsReportedCollisionsUnchecked" : "verificationIncomplete";
-                Console.WriteLine(JsonSerializer.Serialize(new{status="complete",assessment,
-                    collisionCheck="notPerformed: ENCY's API simulates only fast, and fast simulation does not check holder or machine collisions",
-                    projectPath=path,source=request.SnapshotPath!=null?"providedSavedSnapshot":"savedProjectFile",
-                    sourcePath=source,sourceFileSha256=sha,sourceHadUnsavedChanges=modified,
-                    previewId=plan?.PreviewId,changesReplayedInCopy=plan?.Outcomes,otherUnsavedEditsIncluded=false,
-                    simulatedScope="entireProject",reportedOperations=rows},AuditOutput.Json));
-                return 0;
-                } finally { foreach(var (name,value) in operatorSettings) sim.Call("set_"+name,[value]); }
-            } finally { WorkerCall(worker,"Close",false); }
-        } finally { if(scratch.Exists) scratch.Delete(true); }
+                string late=$"Calculating and simulating the copy takes longer than {limits.Work.TotalMinutes:0} minutes. "+
+                    "Supply a saved copy with fewer operations, or simulate in ENCY itself.";
+                int callLimit=(int)limits.Work.TotalMilliseconds; // ENCY's own, which the waiting here never reaches
+                // the calculation can take most of the time and needs none of the operator's settings changed
+                worker.Within(limits.Left,()=>tech.Call("CalculateAllOperationsToolpath",[true],callLimit),late);
+                settings.Keep(sim);
+                try {
+                    var rows=worker.Within(limits.Left,()=>{
+                        settings.Set(sim);
+                        bool holders=sim.Count("get_CheckHolderCollisions")!=0,machine=sim.Count("get_CheckMachineCollisions")!=0;
+                        var mode=worker.App.Type.GetMethod("SetMainWorkMode")!.GetParameters()[0].ParameterType;
+                        worker.App.Call("SetMainWorkMode",[Enum.Parse(mode,"mwmSimulating")]);
+                        sim.Call("FastSimulateAllOperations",[],callLimit);
+                        return wanted.Select(id=>{
+                            var row=copied[id];var op=row.Operation;
+                            var errors=new List<string>();
+                            foreach(string category in new[]{"Holder","Collision","Rapid","Gouge","Plunge","Travel","Compensation","ToolOverload","TurnDirection"})
+                                if(op.Count("GetIs"+category+"Error")!=0) errors.Add(category);
+                            if (op.Count("GetIsError")!=0 && errors.Count==0) errors.Add("unspecified");
+                            var evidence=new SimulationEvidence(cleared[id].Path,cleared[id].Sim,op.Count("GetCalculated")!=0,
+                                op.Count("GetSimulated")!=0,row.Tool!=null && !string.IsNullOrWhiteSpace(row.Tool.Identity),holders,machine,errors);
+                            return new {operationId=row.Id,operationName=row.Name,assignedTool=row.Tool,evidence};
+                        }).ToList();
+                    },late);
+                    string assessment=rows.Any(r=>r.evidence.Status=="errorsDetected") ? "errorsDetected" :
+                        rows.All(r=>r.evidence.Status=="noErrorsReportedCollisionsUnchecked") ? "noErrorsReportedCollisionsUnchecked" : "verificationIncomplete";
+                    reply=JsonSerializer.Serialize(new{status="complete",assessment,
+                        collisionCheck="notPerformed: ENCY's API simulates only fast, and fast simulation does not check holder or machine collisions",
+                        projectPath=path,source=request.SnapshotPath!=null?"providedSavedSnapshot":"savedProjectFile",
+                        sourcePath=source,sourceFileSha256=sha,sourceHadUnsavedChanges=modified,
+                        previewId=plan?.PreviewId,changesReplayedInCopy=plan?.Outcomes,otherUnsavedEditsIncluded=false,
+                        simulatedScope="entireProject",reportedOperations=rows},AuditOutput.Json);
+                } finally { PutSettingsBack(helper,operatorPid,worker,sim,copy,settings,limits); }
+            }
+            desk.Out.WriteLine(reply);
+            return 0;
+        } finally {
+            try { if(scratch.Exists) scratch.Delete(true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* the next simulation sweeps it */ }
+        }
+    }
+
+    /// <summary>Gives the operator's settings back whatever became of the copy that simulated. What cannot be put back now stays in the note.</summary>
+    private static void PutSettingsBack(Handle helper,int operatorPid,ConsoleCopy worker,Handle sim,string project,SimulatorSettings settings,SimulationLimits limits)
+    {
+        const string late="ENCY did not take its settings back in time.";
+        try {
+            if (worker.Answers) { worker.Within(limits.Answer,()=>settings.PutBack(sim),late); return; }
+        } catch (Exception) { /* a fresh copy takes them */ }
+        if (!worker.Stop()) return; // it could still change them after a fresh copy has put them back
+        try {
+            var clock=Stopwatch.StartNew();
+            using var fresh=new ConsoleCopy(helper,operatorPid,limits);
+            fresh.Within(limits.Restart-clock.Elapsed,()=>settings.PutBack(fresh.Open(project).Object("get_Simulator")),late);
+        } catch (Exception) { /* the reply names them, and the next simulation puts them back */ }
     }
 
     // Angles may have been intentionally skipped during a milling preview.
@@ -163,6 +184,67 @@ internal static partial class EncyIpc
         if (actual==null || expected==null) return actual==null && expected==null;
         return ProjectToolChangePlan.Digest(actual with {PointAngle=expected.PointAngle==null?null:actual.PointAngle})==
             ProjectToolChangePlan.Digest(expected);
+    }
+
+    /// <summary>An ENCY without windows, started for a simulation. ENCY can be busy with one call for as long as it likes, so the waiting ends here.</summary>
+    private sealed class ConsoleCopy : IDisposable
+    {
+        private readonly Process? _process;
+        private readonly TimeSpan _close;
+        internal Handle App { get; }
+        /// <summary>False once a call was late or the copy was stopped: it takes no other one.</summary>
+        internal bool Answers { get; private set; }=true;
+
+        internal ConsoleCopy(Handle helper,int operatorPid,SimulationLimits limits)
+        {
+            _close=limits.Close;
+            App=helper.Object("RunNewConsoleApp","/JOB_MODE");
+            int pid;
+            try { pid=App.Count("get_ProcessId"); }
+            catch (Exception) { Dispose(); throw; } // nobody else knows of this copy
+            if (pid==operatorPid) throw new InvalidOperationException("ENCY did not start a copy of its own.");
+            try { _process=Process.GetProcessById(pid); }
+            catch (ArgumentException) { /* it has ended already, and the next call says so */ }
+        }
+
+        internal Handle Open(string project)
+        {
+            WorkerCall(App,"WaitForStarted",90000);
+            App.Call("OpenProject",[project,false]);
+            var model=App.Object("GetActiveProject");
+            if (!string.Equals(Path.GetFullPath(model.Text("GetFilePath")),Path.GetFullPath(project),StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Simulation instance did not open the exported snapshot.");
+            return model;
+        }
+
+        internal T Within<T>(TimeSpan limit,Func<T> call,string late)
+        {
+            if (limit>TimeSpan.Zero) {
+                var running=Task.Run(call);
+                if (Task.WaitAny([running],limit)==0) return running.GetAwaiter().GetResult();
+                Answers=false;
+            }
+            throw new TimeoutException(late);
+        }
+
+        internal void Within(TimeSpan limit,Action call,string late) => Within(limit,()=>{call();return true;},late);
+
+        /// <returns>Whether the process is gone, so that nothing more can come from it.</returns>
+        internal bool Stop()
+        {
+            Answers=false;
+            if (_process==null) return true;
+            try { _process.Kill(entireProcessTree:true); }
+            catch (Exception e) when (e is InvalidOperationException or Win32Exception or AggregateException) { /* the wait tells */ }
+            return _process.WaitForExit(10000);
+        }
+
+        public void Dispose()
+        {
+            try { if (Answers) Within(_close,()=>WorkerCall(App,"Close",false),"ENCY did not close in time."); else Stop(); }
+            catch (Exception) { Stop(); } // nobody else would end it
+            _process?.Dispose();
+        }
     }
 
     private static void WorkerCall(Handle app,string method,object value) {

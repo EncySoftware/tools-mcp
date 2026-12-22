@@ -69,6 +69,9 @@ internal sealed record CuttingSetting(string Unit, double Value)
     internal double OperationValue(bool imperial) => !imperial || Unit == "rpm" ? Value
         : Unit == "m/min" ? Value / 0.3048 : Value / 25.4;
 
+    /// <summary>The metric value of a number that stands in an operation of an inch project.</summary>
+    internal CuttingSetting OfInches() => this with { Value = Value / (this with { Value = 1 }).OperationValue(true) };
+
     internal static (CuttingSetting? Speed,CuttingSetting? Feed) Read(bool mill,bool imperial,Func<string,bool> exists,
         Func<string,int> mode,Func<string,double> read)
     {
@@ -122,7 +125,8 @@ internal sealed record CuttingSetting(string Unit, double Value)
             }
             catch (Exception rollback)
             {
-                throw new AggregateException("Check the operation: restoring its original values failed.", failure, rollback);
+                // An error from ENCY comes in a wrapper whose own text says nothing.
+                throw new AggregateException("Check the operation: restoring its original values failed.", failure.GetBaseException(), rollback.GetBaseException());
             }
             throw;
         }
