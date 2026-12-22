@@ -183,7 +183,13 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
                         .Append(n.Connected || n.PlugsInto > 0 ? "" : " (no connection: its maker gives no shank or coupling)");
                 reply.AppendLine();
             }
-            if (found.Total == 0) reply.AppendLine("search_options shows what these filters can take.");
+            if (found.Total == 0)
+            {
+                // "0 found" of what holds a part says that nothing does: not so where its maker names no connection
+                if (fits != null && fitDirection != "accepts" && (await WorkflowTools.Unpublished(api, [fits], token)).Count > 0)
+                    reply.AppendLine(WorkflowTools.InterfaceNotPublished + ".");
+                reply.AppendLine("search_options shows what these filters can take.");
+            }
             if (found.Page + 1 < pages)
             {
                 reply.Append($"Next page: repeat find_components with the same filters and page={found.Page + 1}");

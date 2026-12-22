@@ -187,15 +187,57 @@ public class ComponentToolsTests : IDisposable
     public async Task ADeadEndIsNotAnInterfaceNobodyPublished()
     {
         _api.Assemblies[G("c3")] = new AssemblyChain([], false, "nothing here fits a 11.5 mm cylindrical shank");
-        _api.Compats[G("c3")] = new Compat("cyl:11.5", null, [], 0, [], [], 0, null);
+        _api.Counts[G("c3")] = new CompatCounts(0, 0, Connected: true);
         Assert.Equal("Stopped: nothing here fits a 11.5 mm cylindrical shank", await Tools().AssembleToSpindle(G("c3")));
 
-        _api.Compats[G("c3")] = new Compat(null, null, [], 0, [], [], 0, null);
+        _api.Counts[G("c3")] = new CompatCounts(0, 0, Connected: false);
         Assert.StartsWith("Interface not published: ", await Tools().AssembleToSpindle(G("c3")));
 
-        // what the part goes into only explains the stop: without it the site's reason stands
-        _api.Fail[nameof(IToolsApi.GetCompat)] = new ToolsHttpException(503, "");
+        // whether the part names a connection only explains the stop: without it the site's reason stands
+        _api.Fail[nameof(IToolsApi.GetCompatCounts)] = new ToolsHttpException(503, "");
         Assert.Equal("Stopped: nothing here fits a 11.5 mm cylindrical shank", await Tools().AssembleToSpindle(G("c3")));
+    }
+
+    /** A square shank its maker gives by size alone has no main connection (PlugKey), and goes into every block of that size. */
+    [Fact]
+    public async Task AShankGivenBySizeAloneIsAPublishedInterface()
+    {
+        const string stop = "no chain from here reaches a BT40 spindle; the chains here reach VDI40";
+        _api.Assemblies[G("c3")] = new AssemblyChain([], false, stop);
+        _api.Compats[G("c3")] = new Compat(null, null, [Holder(G("h1"), "VDI40 block")], 5, [], [], 0, null);
+        _api.Counts[G("c3")] = new CompatCounts(5, 0, Connected: true);
+
+        Assert.Equal("Stopped: " + stop, await Tools().AssembleToSpindle(G("c3"), "BT40"));
+        Assert.Contains("Goes into 5", await Tools().WhatFits(G("c3"), "holders"));
+    }
+
+    private const string NoInterface =
+        "Interface not published: the catalogue publishes no holder interface for this part, so tools.encycam.com cannot tell what holds it.";
+    private const string BySize = "Take its shank or seat size from the maker's page or measure it, and choose the holder by that";
+
+    /** "Goes into 0" says that no holder fits. Of a part whose maker names no connection nobody knows that. */
+    [Fact]
+    public async Task APartWithoutAPublishedInterfaceIsNotSaidToGoIntoNothing()
+    {
+        string id = G("cutter");
+        _api.Components[id] = new ComponentDetail(Holder(id, "Special form cutter 12"), null);
+        _api.Compats[id] = new Compat(null, null, [], 0, [], [], 0, null);
+        _api.Counts[id] = new CompatCounts(0, 0, Connected: false);
+
+        Assert.Equal($"{NoInterface} {BySize}.", await Tools().WhatFits(id, "holders"));
+        string both = await Tools().WhatFits(id);
+        Assert.StartsWith(NoInterface, both);
+        Assert.Contains("Takes 0:", both);
+        Assert.DoesNotContain("Goes into", both);
+        Assert.DoesNotContain("not published", await Tools().WhatFits(id, "accepts"));
+        Assert.Contains("Connection: not published, so what holds it is not known; takes 0", await Tools().DescribeComponent(id));
+
+        // a connection nothing here fits is another matter, and one that could not be looked up is not judged
+        _api.Counts[id] = new CompatCounts(0, 0, Connected: true);
+        Assert.Contains("Goes into 0:", await Tools().WhatFits(id));
+        Assert.Contains("Connection: not named; goes into 0, takes 0", await Tools().DescribeComponent(id));
+        _api.Fail[nameof(IToolsApi.GetCompatCounts)] = new ToolsHttpException(503, "");
+        Assert.Contains("Goes into 0:", await Tools().WhatFits(id));
     }
 
     [Fact]
@@ -208,6 +250,11 @@ public class ComponentToolsTests : IDisposable
 
         Assert.EndsWith("Spindle not named: the chain ends at Special arbor 22, which publishes no spindle interface.", reply);
         Assert.DoesNotContain("Reaches the spindle", reply);
+
+        // the same chain as the site words it since it was corrected
+        _api.Assemblies[G("c3")] = _api.Assemblies[G("c3")] with
+            { ReachesSpindle = false, StoppedBecause = "the catalogue does not say what Special arbor 22 mounts on" };
+        Assert.EndsWith("Stopped: the catalogue does not say what Special arbor 22 mounts on", await Tools().AssembleToSpindle(G("c3")));
     }
 
     /** Groshev, 2026-10-22: the chain for the machine at hand - the spindle goes to the site, and the reply names it. */
@@ -269,7 +316,72 @@ public class ComponentToolsTests : IDisposable
         string reply = await Tools().CheckFit([G("h1"), G("i1"), G("x1")]);
 
         Assert.Contains("C6-DCLNL takes CNMG 120408", reply);
-        Assert.Contains($"Fit with none of the others: R390 end mill [id {G("x1")}]", reply);
+        Assert.EndsWith($"Fit with none of the others by their published connections: R390 end mill [id {G("x1")}]", reply);
+        Assert.StartsWith("None of these fits another by their published connections.", await Tools().CheckFit([G("i1"), G("x1")]));
+    }
+
+    private void Part(string key, string name, bool connected = true)
+    {
+        _api.Components[G(key)] = new ComponentDetail(Holder(G(key), name), null);
+        _api.Counts[G(key)] = new CompatCounts(0, 0, connected);
+    }
+
+    private const string NotKnown = "Interface not published, so whether one of the others holds it is not known: ";
+
+    /** Only published connections are compared, so a part that has none is held by nothing - and its good holder was called a misfit. */
+    [Fact]
+    public async Task CheckFitCallsNoMisfitWhereAnInterfaceIsNotPublished()
+    {
+        Part("cutter", "Special form cutter 12", connected: false);
+        Part("chuck", "ER32 chuck");
+
+        Assert.Equal($"{NotKnown}Special form cutter 12 [id {G("cutter")}]. {BySize}.", await Tools().CheckFit([G("cutter"), G("chuck")]));
+    }
+
+    [Fact]
+    public async Task CheckFitStillJudgesThePartsThatPublishTheirs()
+    {
+        Part("arbor", "Special arbor 22", connected: false);
+        Part("cutter", "Special form cutter 12", connected: false);
+        Part("mill", "Shell mill 50");
+        Part("chuck", "ER32 chuck");
+        _api.Accepts[G("arbor")] = [G("mill")];
+
+        string[] reply = (await Tools().CheckFit([G("arbor"), G("cutter"), G("mill"), G("chuck")])).Split(Environment.NewLine);
+
+        Assert.Equal(new[]
+        {
+            "Special arbor 22 takes Shell mill 50",
+            $"Fit with none of the others by their published connections: ER32 chuck [id {G("chuck")}]",
+            $"{NotKnown}Special arbor 22 [id {G("arbor")}], Special form cutter 12 [id {G("cutter")}]. {BySize}.",
+        }, reply);
+    }
+
+    /** Which parts publish an interface only explains the answer. */
+    [Fact]
+    public async Task CheckFitKeepsItsAnswerWhereTheInterfacesCannotBeLookedUp()
+    {
+        Part("holder", "C6-DCLNL");
+        Part("insert", "CNMG 120408");
+        Part("mill", "R390 end mill", connected: false);
+        _api.Accepts[G("holder")] = [G("insert")];
+        _api.Fail[nameof(IToolsApi.GetCompatCounts)] = new ToolsHttpException(503, "");
+
+        string reply = await Tools().CheckFit([G("holder"), G("insert"), G("mill")]);
+
+        Assert.StartsWith("C6-DCLNL takes CNMG 120408", reply);
+        Assert.EndsWith($"by their published connections: R390 end mill [id {G("mill")}]", reply);
+    }
+
+    /** The site counts no connection for an id it does not know either. That is a wrong id, not a silent maker. */
+    [Fact]
+    public async Task CheckFitNamesTheIdsThatAreNoComponent()
+    {
+        Part("chuck", "ER32 chuck");
+        _api.Counts[G("gone")] = new CompatCounts(0, 0, Connected: false);
+
+        Assert.Equal($"Not found: {G("gone")} - the id is wrong or it is in a catalogue this account cannot see",
+            await Tools().CheckFit([G("chuck"), G("gone")]));
     }
 
     [Fact]

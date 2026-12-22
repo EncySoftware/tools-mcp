@@ -157,6 +157,22 @@ public class SearchToolsTests
         Assert.Contains("goes into 0, takes 0 (no connection: its maker gives no shank or coupling)", reply);
     }
 
+    /** what_fits sends here for the whole list, and "0 found" of what holds such a part says that no holder fits. */
+    [Theory]
+    [InlineData("both", false, true)]
+    [InlineData("holders", false, true)]
+    [InlineData("accepts", false, false)]
+    [InlineData("holders", true, false)]
+    public async Task NothingFoundThatHoldsAPartIsNoMisfitWhereItNamesNoConnection(string direction, bool connected, bool said)
+    {
+        _api.Counts[G("c1")] = new CompatCounts(0, 0, connected);
+
+        string reply = await Tools().FindComponents(fitsComponentId: G("c1"), fitDirection: direction);
+
+        Assert.StartsWith("0 found", reply);
+        Assert.Equal(said, reply.Contains("Interface not published: the catalogue publishes no holder interface for this part"));
+    }
+
     [Fact]
     public async Task AnUnknownSortIsRefused()
     {

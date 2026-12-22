@@ -313,7 +313,7 @@ public class WorkflowToolsTests
         Assert.Contains("- **Assembled Gauge Length**: Unknown — the catalogue publishes no holder interface for this part", any);
         Assert.DoesNotContain("gaugeLengthMm=", any);
         Assert.Contains("`gaugeLengthMm` is left out: the catalogue publishes no holder interface for this part. Measure the assembled tool on a presetter and pass it.", any);
-        Assert.Contains("pick its holder by size", any);
+        Assert.Contains("choose the holder by that", any);
 
         // asked for a spindle, the site finds no chain, and its chain for any spindle is no chain either
         asked.Clear();
@@ -324,7 +324,7 @@ public class WorkflowToolsTests
         Assert.DoesNotContain("Direct-Mount", bt);
         Assert.DoesNotContain("gaugeLengthMm=", bt);
         Assert.Contains("the part alone — no chain to `BT40`", bt);
-        Assert.Contains("No chain to `BT40` was found", bt);
+        Assert.Contains("choose the holder by that", bt);
 
         // a holder the walk ends at may publish no connection either: its spindle is not named
         string topId = G("no-keys-top");
@@ -349,7 +349,7 @@ public class WorkflowToolsTests
     /** The site used to say that such a part "mounts in the machine spindle"; it now says that it reaches none, and why. */
     [Theory]
     [InlineData(true, "mounts in the machine spindle")]
-    [InlineData(false, "the maker does not publish what this part goes into")]
+    [InlineData(false, "the catalogue does not say what Special form cutter 12 mounts on")]
     public async Task APartWithoutAPublishedInterfaceReadsTheSameInBothAssemblyTools(bool reaches, string because)
     {
         string id = G("no-interface");
@@ -357,24 +357,28 @@ public class WorkflowToolsTests
             Comp(id, "Special form cutter 12", "Paul Horn", "MIL", "Form cutter", dia: 12, len: 80),
             Params("""{"Cutting diameter":"12 mm","Overall length":"80 mm"}"""));
         _api.Compats[id] = new Compat(null, null, [], 0, [], [], 0, null);
+        _api.Counts[id] = new CompatCounts(0, 0, Connected: false);
         _api.AssemblyFor = (_, spindle) => spindle == null
             ? new AssemblyChain([], reaches, because)
             : new AssemblyChain([], false, $"no chain from here reaches a {spindle} spindle");
         const string words = "the catalogue publishes no holder interface for this part, so tools.encycam.com cannot tell what holds it";
+        // no tool that compares published connections helps here: check_fit, what_fits and find_adapter_chain find nothing
+        const string advice = "Take its shank or seat size from the maker's page or measure it, and choose the holder by that: "
+                              + "check_fit cannot tell for this part.";
         var chains = new ComponentTools(_api, new FakeTokens());
 
         string built = await Tools().BuildAssemblyToSpindle(id, overhangMm: 30);
         Assert.Contains("- **Spindle**: **not known** — " + words, built);
         Assert.Contains("- **Assembled Gauge Length**: Unknown — the catalogue publishes no holder interface for this part", built);
-        Assert.Contains("pick its holder by size", built);
-        Assert.Contains("**Chain shown instead**: none — " + words, await Tools().BuildAssemblyToSpindle(id, spindle: "BT40"));
+        Assert.Contains(advice, built);
+        string bt = await Tools().BuildAssemblyToSpindle(id, spindle: "BT40");
+        Assert.Contains("**Chain shown instead**: none — " + words, bt);
+        Assert.Contains(advice, bt);
+        foreach (string tool in new[] { "`check_fit`", "`what_fits`", "`find_adapter_chain`" })
+            Assert.DoesNotContain(tool, built + bt);
 
         foreach (string? spindle in new[] { null, "BT40" })
-        {
-            string chain = await chains.AssembleToSpindle(id, spindle);
-            Assert.StartsWith("Interface not published: " + words, chain);
-            Assert.DoesNotContain("mounts", chain);
-        }
+            Assert.Equal($"Interface not published: {words}. {advice}", await chains.AssembleToSpindle(id, spindle));
     }
 
     [Fact]

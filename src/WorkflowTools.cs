@@ -185,9 +185,16 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
 
     // ------------------------------------------------------------------ 1. build_assembly_to_spindle
 
-    /** The words for a part whose maker names nothing it goes into, the same in every tool that answers with a chain. */
+    /** The words for a part whose maker names nothing it goes into, the same in every tool. */
     internal const string NoHolderInterface =
         "the catalogue publishes no holder interface for this part, so tools.encycam.com cannot tell what holds it";
+
+    /** What there is to do about it. A tool that compares published connections finds no holder of such a part, whatever holds it. */
+    internal const string HolderBySize =
+        "Take its shank or seat size from the maker's page or measure it, and choose the holder by that";
+
+    /** Both, for a reply that has nothing else to say of what holds the part. */
+    internal const string InterfaceNotPublished = "Interface not published: " + NoHolderInterface + ". " + HolderBySize;
 
     /** "mounts in a BT40 spindle": the site names what the chain ends on. "Mounts in the machine spindle" names nothing. */
     internal static bool NamesInterface(AssemblyChain? chain) =>
@@ -196,11 +203,26 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
     /**
      * Whether nothing holds this part because its maker publishes no machine side. The site says it "mounts in the
      * machine spindle", as if it stood there, or, since it was corrected, that the chain reaches none. The second is
-     * also its answer for a part nothing here fits, so there the part's own connection decides.
+     * also its answer for a part nothing here fits, so there it is asked whether the part names a connection at all.
      */
-    internal static bool PublishesNoInterface(AssemblyChain? chain, Compat? compat) =>
-        chain is { Steps.Count: 0 } && !NamesInterface(chain) && string.IsNullOrWhiteSpace(compat?.PlugKey)
-        && (chain.ReachesSpindle || compat != null);
+    internal static async Task<bool> PublishesNoInterface(IToolsApi api, string id, AssemblyChain? chain, string token) =>
+        chain is { Steps.Count: 0 } && !NamesInterface(chain)
+        && (chain.ReachesSpindle || (await Unpublished(api, [id], token)).Count > 0);
+
+    /**
+     * Those of the parts whose makers name no connection they stand on, by the site's own word for it (Connected). A part
+     * without a main connection (PlugKey) need not be one: a square shank given by its size alone has none, and goes into
+     * every block of that size. This only explains another answer: where it cannot be looked up, no part is said to be one.
+     */
+    internal static async Task<HashSet<string>> Unpublished(IToolsApi api, IReadOnlyList<string> ids, string token)
+    {
+        try
+        {
+            var counts = await api.GetCompatCounts(ids, token);
+            return ids.Where(id => counts.TryGetValue(id, out var n) && !n.Connected).ToHashSet();
+        }
+        catch (Exception e) when (e is ToolsHttpException or HttpRequestException or TaskCanceledException) { return []; }
+    }
 
     [McpServerTool(Name = "build_assembly_to_spindle", ReadOnly = true), Description(
         "Builds a spindle-to-cutter tool assembly for a component from the chain tools.encycam.com finds for the requested " +
@@ -282,7 +304,7 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
             // machine spindle" where the part at the top publishes no plug key at all (KitController.assembly): no
             // interface anyone could check, so no direct mount and no gauge length on the strength of it.
             bool namesInterface = NamesInterface(shown) || (steps.Count == 0 && !string.IsNullOrWhiteSpace(compat?.PlugKey));
-            bool noInterface = PublishesNoInterface(shown, compat);
+            bool noInterface = await PublishesNoInterface(api, cid, shown, token);
             bool unnamedTop = reachedSpindle && steps.Count > 0 && !namesInterface;
             bool mountsDirectly = reachedSpindle && steps.Count == 0 && namesInterface;
 
@@ -489,14 +511,14 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
 
             sb.AppendLine();
             sb.AppendLine("### Next Steps");
-            if (!fitsAsked)
-                sb.AppendLine(!reachedSpindle || noInterface
+            if (noInterface)
+                sb.AppendLine($"- The catalogue publishes no holder interface for this part. {HolderBySize}: check_fit cannot tell for this part. Save the assembly with that holder in it.");
+            else if (!fitsAsked)
+                sb.AppendLine(!reachedSpindle
                     ? $"- No chain to `{requested}` was found: find a `{requested}` holder or adaptor (`what_fits`, `find_adapter_chain`) before saving these parts."
                     : shownIsAsked == true
                         ? $"- These parts are the site's chain for any spindle ({shown!.StoppedBecause}); the site did not confirm it for `{requested}`: check it with `assemble_to_spindle` before saving them."
                         : $"- These parts are the site's chain for any spindle ({shown!.StoppedBecause}), not `{requested}`: find a `{requested}` holder or adaptor (`what_fits`, `find_adapter_chain`) before saving them.");
-            else if (noInterface)
-                sb.AppendLine("- The catalogue publishes no holder interface for this part: pick its holder by size (`find_components`, `check_fit`) before saving it as an assembly.");
             sb.AppendLine($"- Save as built assembly: `create_assembly(id=\"<libraryId>\", componentIds=[{idList}], number=\"T1\"{gaugeArg})`");
             if (fitsAsked && gaugeArg.Length == 0)
                 sb.AppendLine($"- `gaugeLengthMm` is left out: {(gauge == null ? gaugeNote : "the figure above is an estimate")}. Measure the assembled tool on a presetter and pass it"

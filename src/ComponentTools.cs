@@ -35,7 +35,9 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
                     reply.AppendLine($"  {kv.Key}: {Text(kv.Value)}");
             }
             if (compat != null)
-                reply.AppendLine($"Connection: {compat.PlugLabel ?? compat.PlugKey ?? "none"}; goes into {compat.PlugsIntoTotal}, "
+                reply.AppendLine("Connection: " + (await NamesNoConnection(cid, compat, token)
+                                     ? "not published, so what holds it is not known; "
+                                     : $"{compat.PlugLabel ?? compat.PlugKey ?? "not named"}; goes into {compat.PlugsIntoTotal}, ")
                                  + $"takes {compat.AcceptsTotal}");
             var files = new List<string>();
             if (c.Model) files.Add("model");
@@ -63,7 +65,16 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             int shown = Math.Clamp(limit, 1, 100);
             var reply = new StringBuilder();
             if (compat.PlugLabel != null) reply.AppendLine("Connection: " + compat.PlugLabel);
-            if (direction is "both" or "holders") Side("Goes into", compat.PlugsIntoTotal, compat.PlugsInto, shown, reply);
+            if (direction is "both" or "holders")
+            {
+                if (await NamesNoConnection(cid, compat, token))
+                {
+                    reply.AppendLine(WorkflowTools.InterfaceNotPublished + ".");
+                    // the whole list of what holds it, which the last line points to, is as empty
+                    if (direction == "holders") return reply.ToString().TrimEnd();
+                }
+                else Side("Goes into", compat.PlugsIntoTotal, compat.PlugsInto, shown, reply);
+            }
             if (direction is "both" or "accepts") Side("Takes", compat.AcceptsTotal, compat.Accepts, shown, reply);
             reply.Append($"All of them: find_components(fitsComponentId: \"{cid}\", fitDirection: \"{direction}\")");
             return reply.ToString();
@@ -170,8 +181,8 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             }
             // which spindle, where the site says: "mounts in a HSK63 spindle"
             bool named = WorkflowTools.NamesInterface(chain);
-            if (chain.Steps.Count == 0 && !named && WorkflowTools.PublishesNoInterface(chain, await TryGetCompat(cid, token)))
-                return $"Interface not published: {WorkflowTools.NoHolderInterface}. Pick its holder by size (find_components, check_fit).";
+            if (await WorkflowTools.PublishesNoInterface(api, cid, chain, token))
+                return WorkflowTools.InterfaceNotPublished + ": check_fit cannot tell for this part.";
             if (chain.Steps.Count == 0 && chain.ReachesSpindle)
                 return "This component mounts directly" + (chain.StoppedBecause is { } mount && mount.StartsWith("mounts in ")
                     ? mount["mounts".Length..] : " in the machine") + ".";
@@ -186,7 +197,8 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
         });
 
     [McpServerTool(Name = "check_fit"), Description(
-        "Checks a hand-picked set of components before building it: which of them takes which. 2 to 50 ids.")]
+        "Checks a hand-picked set of components before building it: which of them takes which, by the connections their " +
+        "makers publish. Of a part that publishes none it says so: that is not a misfit. 2 to 50 ids.")]
     public Task<string> CheckFit([Description("The components' ids")] string[] componentIds) =>
         Replies.WithToken(tokens, async token =>
         {
@@ -200,14 +212,27 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             foreach (var (holder, taken) in takes)
                 foreach (var part in taken)
                 {
-                    reply.AppendLine($"{names.GetValueOrDefault(holder, holder)} takes {names.GetValueOrDefault(part, part)}");
+                    reply.AppendLine($"{names.GetValueOrDefault(holder) ?? holder} takes {names.GetValueOrDefault(part) ?? part}");
                     fitting.Add(holder);
                     fitting.Add(part);
                 }
-            var alone = ids.Where(i => !fitting.Contains(i)).Distinct().ToList();
-            if (fitting.Count == 0) reply.AppendLine("None of these fits another.");
-            if (alone.Count > 0)
-                reply.Append("Fit with none of the others: " + string.Join(", ", alone.Select(i => $"{names[i]} [id {i}]")));
+            // The site finds nothing that holds a part without a published connection, whatever holds it: only the
+            // others are judged, and only against each other.
+            var unpublished = await WorkflowTools.Unpublished(api, ids, token);
+            var asked = ids.Distinct().ToList();
+            var gone = asked.Where(i => names[i] == null).ToList();
+            var unknown = asked.Where(i => names[i] != null && unpublished.Contains(i)).ToList();
+            var judged = asked.Except(gone).Except(unknown).ToList();
+            var alone = judged.Where(i => !fitting.Contains(i)).ToList();
+            string Listed(IEnumerable<string> of) => string.Join(", ", of.Select(i => $"{names[i]} [id {i}]"));
+            if (fitting.Count == 0 && judged.Count == asked.Count)
+                reply.AppendLine("None of these fits another by their published connections.");
+            if (alone.Count > 0 && judged.Count > 1)
+                reply.AppendLine("Fit with none of the others by their published connections: " + Listed(alone));
+            if (unknown.Count > 0)
+                reply.AppendLine("Interface not published, so whether one of the others holds it is not known: "
+                                 + $"{Listed(unknown)}. {WorkflowTools.HolderBySize}.");
+            if (gone.Count > 0) reply.AppendLine($"Not found: {string.Join(", ", gone)} - {WrongOrClosed}");
             return reply.ToString().TrimEnd();
         });
 
@@ -245,15 +270,14 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             return _files.Deliver(file with { FileName = fileName }, folder);
         });
 
-    /** What a part goes into, where it only explains another answer: a failure here must not cost that answer. */
-    private async Task<Compat?> TryGetCompat(string id, string token)
-    {
-        try { return await api.GetCompat(id, token); }
-        catch (Exception e) when (e is ToolsHttpException or HttpRequestException or TaskCanceledException) { return null; }
-    }
+    /** Whether a part goes into nothing only because its maker names no connection: "goes into 0" would say that no holder fits. */
+    private async Task<bool> NamesNoConnection(string id, Compat compat, string token) =>
+        compat.PlugsIntoTotal == 0 && string.IsNullOrWhiteSpace(compat.PlugKey)
+        && (await WorkflowTools.Unpublished(api, [id], token)).Count > 0;
 
-    private static string NoComponent(string id) =>
-        $"ERROR: no component {id} - the id is wrong or it is in a catalogue this account cannot see";
+    private const string WrongOrClosed = "the id is wrong or it is in a catalogue this account cannot see";
+
+    private static string NoComponent(string id) => $"ERROR: no component {id} - {WrongOrClosed}";
 
     private static void Side(string title, long total, IReadOnlyList<Component> parts, int shown, StringBuilder reply)
     {
@@ -266,14 +290,14 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
     private static string Text(JsonNode? value) =>
         value is JsonValue v && v.TryGetValue<string>(out var s) ? s : value?.ToJsonString() ?? "";
 
-    /** The names of the ids, eight lookups at a time; an id that names nothing keeps its id. */
-    private async Task<Dictionary<string, string>> NamesOf(IReadOnlyList<string> ids, string token)
+    /** The names of the ids, eight lookups at a time; null for an id that names nothing. */
+    private async Task<Dictionary<string, string?>> NamesOf(IReadOnlyList<string> ids, string token)
     {
         using var gate = new SemaphoreSlim(8);
         var lookups = ids.Distinct().Select(async id =>
         {
             await gate.WaitAsync();
-            try { return (id, name: (await api.GetComponent(id, token))?.Component.Name ?? id + " (not found)"); }
+            try { return (id, name: (await api.GetComponent(id, token))?.Component.Name); }
             finally { gate.Release(); }
         });
         return (await Task.WhenAll(lookups)).ToDictionary(x => x.id, x => x.name);
