@@ -31,8 +31,8 @@ internal sealed class FakeToolsApi : IToolsApi
     public string Site => "https://tools.test";
 
     public ConcurrentQueue<(string Method, string Token)> Calls { get; } = new();
-    /** A method's name → the refusal it answers with. */
-    public Dictionary<string, ToolsHttpException> Fail { get; } = new();
+    /** A method's name → the refusal, or the lost connection, it answers with. */
+    public Dictionary<string, Exception> Fail { get; } = new();
     public bool Called(string method) => Calls.Any(c => c.Method == method);
 
     private void Saw(string method, string token)

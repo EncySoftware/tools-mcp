@@ -81,9 +81,16 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
             _ => (null, $"ERROR: machineType is mill, milling, lathe or turning, not '{machineType}' - leave it out to search for both"),
         };
 
-    /** What to say where nothing was found in a kit because there is none for this account; the site finds nothing there. */
-    private async Task<string?> NoSuchKit(string? kit, string token) =>
-        string.IsNullOrWhiteSpace(kit) || await api.GetKit(kit.Trim(), token) != null ? null : CatalogueTools.NoKit(kit);
+    /**
+     * What to say where nothing was found in a kit because there is none for this account; the site finds nothing there.
+     * It only explains the empty answer: where the kit cannot be looked up, that answer stands without it.
+     */
+    private async Task<string?> NoSuchKit(string? kit, string token)
+    {
+        if (string.IsNullOrWhiteSpace(kit)) return null;
+        try { return await api.GetKit(kit.Trim(), token) == null ? CatalogueTools.NoKit(kit) : null; }
+        catch (Exception e) when (e is ToolsHttpException or HttpRequestException or TaskCanceledException) { return null; }
+    }
 
     [McpServerTool(Name = "find_components"), Description(
         "Searches components across our kits and the supplier catalogues the account can see. Each row gives the id " +
@@ -170,7 +177,7 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
             if (found.Total == 0 && await NoSuchKit(kit, token) is { } noKit) return noKit;
             var counts = found.Items.Count == 0
                 ? new Dictionary<string, CompatCounts>()
-                : await api.GetCompatCounts(found.Items.Select(c => c.Id).ToList(), token);
+                : await WorkflowTools.TryGetCounts(api, found.Items.Select(c => c.Id).ToList(), token);
 
             int pages = (int)Math.Max(1, (found.Total + size - 1) / size);
             var reply = new StringBuilder($"{found.Total} found, page {found.Page + 1} of {pages}");
@@ -180,10 +187,12 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
             if (unused.Count > 0)
                 reply.AppendLine($"NOTE: {string.Join(" and ", unused)} {(unused.Count == 1 ? "was" : "were")} not applied: "
                                  + $"the site goes by {(IsGiven(classCode) ? "classCode" : "family")} instead.");
+            if (counts == null)
+                reply.AppendLine("NOTE: how many parts each one goes into and takes could not be looked up.");
             foreach (var c in found.Items)
             {
                 reply.Append(Replies.Line(c));
-                if (counts.TryGetValue(c.Id, out var n))
+                if (counts != null && counts.TryGetValue(c.Id, out var n))
                     reply.Append($" - goes into {n.PlugsInto}, takes {n.Accepts}")
                         // SA-11: "goes into 0" read as a missing holder where the maker gave no shank at all
                         .Append(n.Connected || n.PlugsInto > 0 ? "" : " (no connection: its maker gives no shank or coupling)");

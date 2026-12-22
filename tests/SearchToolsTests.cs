@@ -173,6 +173,34 @@ public class SearchToolsTests
         Assert.Equal(said, reply.Contains("Interface not published: the catalogue publishes no holder interface for this part"));
     }
 
+    /** Whether there is such a kit only explains an empty answer: "0 found" was the answer, and it came out as an error. */
+    [Theory]
+    [InlineData(503)]
+    [InlineData(null)]
+    public async Task AFailedKitLookupDoesNotCostAnEmptyAnswer(int? status)
+    {
+        _api.Fail[nameof(IToolsApi.GetKit)] =
+            status is { } code ? new ToolsHttpException(code, "") : (Exception)new HttpRequestException("connection refused");
+
+        Assert.StartsWith("0 found", await Tools().FindComponents(query: "CNMG", kit: "iscar-catalogue"));
+        Assert.Equal("Nothing matches these filters.", await Tools().SearchOptions(query: "CNMG", kit: "iscar-catalogue"));
+    }
+
+    /** Nor do the counts beside the rows, where the rows were found. */
+    [Fact]
+    public async Task FailedCountsDoNotCostTheRowsFound()
+    {
+        _api.Page = new ComponentsPage(1, 0, 20, [Mill(G("c1"))]);
+        _api.Fail[nameof(IToolsApi.GetCompatCounts)] = new ToolsHttpException(503, "");
+
+        string[] reply = (await Tools().FindComponents(query: "mill")).Split(Environment.NewLine);
+
+        Assert.Equal("1 found, page 1 of 1", reply[0]);
+        Assert.Equal("NOTE: how many parts each one goes into and takes could not be looked up.", reply[1]);
+        Assert.Contains($"[id {G("c1")}]", reply[2]);
+        Assert.DoesNotContain("goes into", reply[2]);
+    }
+
     [Fact]
     public async Task AnUnknownSortIsRefused()
     {

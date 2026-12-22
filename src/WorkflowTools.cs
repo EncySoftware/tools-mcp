@@ -212,16 +212,19 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
     /**
      * Those of the parts whose makers name no connection they stand on, by the site's own word for it (Connected). A part
      * without a main connection (PlugKey) need not be one: a square shank given by its size alone has none, and goes into
-     * every block of that size. This only explains another answer: where it cannot be looked up, no part is said to be one.
+     * every block of that size. Where it cannot be looked up, no part is said to be one.
      */
     internal static async Task<HashSet<string>> Unpublished(IToolsApi api, IReadOnlyList<string> ids, string token)
     {
-        try
-        {
-            var counts = await api.GetCompatCounts(ids, token);
-            return ids.Where(id => counts.TryGetValue(id, out var n) && !n.Connected).ToHashSet();
-        }
-        catch (Exception e) when (e is ToolsHttpException or HttpRequestException or TaskCanceledException) { return []; }
+        var counts = await TryGetCounts(api, ids, token);
+        return ids.Where(id => counts != null && counts.TryGetValue(id, out var n) && !n.Connected).ToHashSet();
+    }
+
+    /** What parts go into and take, null where the site did not say: it only adds to an answer, and must not cost it. */
+    internal static async Task<IReadOnlyDictionary<string, CompatCounts>?> TryGetCounts(IToolsApi api, IReadOnlyList<string> ids, string token)
+    {
+        try { return await api.GetCompatCounts(ids, token); }
+        catch (Exception e) when (e is ToolsHttpException or HttpRequestException or TaskCanceledException) { return null; }
     }
 
     [McpServerTool(Name = "build_assembly_to_spindle", ReadOnly = true), Description(
