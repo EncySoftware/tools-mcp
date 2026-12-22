@@ -540,6 +540,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
         _ency.OnWrite = _ => _ency.Occupied = true;
         var outcome = Outcome(command);
         Assert.Equal("stateUnknown", (string?)outcome["status"]);
+        Assert.Contains("Error reading answer : Timeout", (string?)outcome["detail"]);
         Assert.EndsWith(Waits, (string?)outcome["detail"]);
     }
 

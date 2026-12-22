@@ -125,7 +125,8 @@ internal sealed record CuttingSetting(string Unit, double Value)
             }
             catch (Exception rollback)
             {
-                throw new AggregateException("Check the operation: restoring its original values failed.", failure, rollback);
+                // An error from ENCY comes in a wrapper whose own text says nothing.
+                throw new AggregateException("Check the operation: restoring its original values failed.", failure.GetBaseException(), rollback.GetBaseException());
             }
             throw;
         }
