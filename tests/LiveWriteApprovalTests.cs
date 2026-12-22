@@ -382,11 +382,13 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains("Units: the agent says that the project is in inches.", Window("cutting"));
         Assert.Contains("Единицы: по словам агента, проект в дюймах.", Window("cutting", russian: true));
         _ency.Units = "imperial";
-        Run("cutting", () => true);
+        var reply = JsonNode.Parse(Run("cutting", () => true))!;
         Assert.DoesNotContain("the agent says", _window!.Body);
         Assert.Contains("Now: 3000 rpm · 10160 mm/min (400 in/min)", _window.Body);
         Assert.Contains("New: 5000 rpm · 800 mm/min (31.4961 in/min)", _window.Body);
-        Assert.Equal(800 / 25.4, (double)_ency.Operations[0].Used["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"], 9);
+        Assert.Equal("applied", (string?)reply["status"]);
+        // 31.49606299 in/min, as far as ENCY's interface carries it
+        Assert.Equal(31.49606, (double)_ency.Operations[0].Used["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"]);
     }
 
     /** ENCY writes a file for its answer and turns to that operation meanwhile. */

@@ -19,11 +19,15 @@ public interface IEncyStrings
  * An open ENCY project in memory. The worker calls it by the names ENCY's interfaces have; every change is written down.
  * It behaves as ENCY does where that matters: a file of a tool that is in the list already replaces that tool wherever it is used,
  * a tool brings its own speeds into the operation, what is set in an operation's properties stands there at once, and a change that
- * got no answer in time is made later all the same, while readings are answered meanwhile.
+ * got no answer in time is made later all the same, while readings are answered meanwhile. A number crosses its interface with seven digits.
  */
 [SupportedOSPlatform("windows")]
 public sealed class FakeEncy
 {
+    /** A number on its way through ENCY's interface, in or out: a text of seven digits, and none at all under a millionth. */
+    public static double Carried(double value) =>
+        Math.Abs(value) < 1e-6 ? 0 : double.Parse(value.ToString("G7", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+
     public const string Slot = "0f8fad5b-d9cb-469f-a165-70867728950e", Holes = "7c9e6679-7425-40de-944b-e07fc1f90ae7",
         Side = "550e8400-e29b-41d4-a716-446655440000";
     public const string OldMill = "End mill 8 old", NewMill = "End mill 12 new";
@@ -300,11 +304,11 @@ public sealed class FakeEncy
         public string get_Name() => type;
         public bool get_PropExists(string key) => Values.ContainsKey(key);
         public int GetInteger(string key) => (int)Values[key];
-        public double GetFloat(string key) => (double)Values[key];
+        public double GetFloat(string key) => Carried((double)Values[key]);
         public bool GetBoolean(string key) => (bool)Values[key];
         public string GetString(string key) => (string)Values[key];
         public void SetInteger(string key, int value) => ency.Wrote("SetInteger", () => Values[key] = value);
-        public void SetFloat(string key, double value) => ency.Wrote("SetFloat", () => Values[key] = value);
+        public void SetFloat(string key, double value) => ency.Wrote("SetFloat", () => Values[key] = Carried(value));
         public ActiveTools GetArray(string key) => new(operation.ToolId);
     }
 
@@ -348,7 +352,7 @@ public sealed class FakeEncy
     public sealed class Sizes(Dictionary<string, object> values)
     {
         public bool get_PropExists(string key) => values.ContainsKey(key);
-        public double GetFloat(string key) => (double)values[key];
+        public double GetFloat(string key) => Carried((double)values[key]);
         public string GetCalculatedString(string key) => Convert.ToString(values[key], CultureInfo.InvariantCulture)!;
     }
 

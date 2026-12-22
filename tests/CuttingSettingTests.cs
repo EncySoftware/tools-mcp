@@ -1,6 +1,8 @@
+using System.Runtime.Versioning;
 using Xunit;
 using ToolsMcp;
 
+[SupportedOSPlatform("windows")]
 public class CuttingSettingTests
 {
     [Fact]
@@ -37,6 +39,39 @@ public class CuttingSettingTests
         Assert.Equal(feed, values[pair[1].Paths(milling).ValuePath]);
         Assert.Equal(speedMode, modes[pair[0].Paths(milling).ModePath]);
         Assert.Equal(feedMode, modes[pair[1].Paths(milling).ModePath]);
+    }
+
+    private static int Set(CuttingSetting[] pair, bool imperial, Dictionary<string, double> values, Func<double, double> kept)
+    {
+        var modes = new Dictionary<string, int>();
+        int commits = 0;
+        CuttingSetting.Apply(pair, true, imperial, _ => true, k => modes.GetValueOrDefault(k), (k, v) => modes[k] = v,
+            k => FakeEncy.Carried(values.GetValueOrDefault(k)), (k, v) => values[k] = kept(FakeEncy.Carried(v)), () => commits++);
+        return commits;
+    }
+
+    /** ENCY's interface passes seven digits: 200 m/min on a cutter of 10 mm are 6366.19772 rpm and come back as 6366.198. */
+    [Theory]
+    [InlineData(false, 6366.19772, 1273.239544)]
+    [InlineData(true, 5000, 800)] // 31.49606299 in/min
+    [InlineData(false, 1000.0005, 100.00005)] // no number loses more than one that begins with a 1
+    public void WhatSevenDigitsLeaveOfAValueIsThatValue(bool imperial, double rpm, double feed)
+    {
+        var values = new Dictionary<string, double>();
+        Assert.Equal(1, Set([new("rpm", rpm), new("mm/min", feed)], imperial, values, v => v));
+        Assert.Equal(FakeEncy.Carried(rpm), values["ConditionsSection.Spindle.Speed.RPM"]);
+    }
+
+    [Theory]
+    [InlineData(0.99999)]
+    [InlineData(1.00001)]
+    public void AValueThatEncyHasChangedWasNotRetained(double change)
+    {
+        var values = new Dictionary<string, double>();
+        var refusal = Assert.Throws<InvalidOperationException>(() =>
+            Set([new("rpm", 5000), new("mm/min", 800)], false, values, v => v == 5000 ? v * change : v));
+        Assert.Contains("did not retain", refusal.Message);
+        Assert.All(values.Values, v => Assert.Equal(0, v)); // what was there before
     }
 
     [Fact]

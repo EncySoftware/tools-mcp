@@ -432,7 +432,7 @@ internal static partial class EncyIpc
             var (node, listed) = Assignment(op, xml, assemblyType);
             // The speeds belong to the tool as much as to the operation: another tool makes this another question.
             var tool = HeldTool(project, node, listed);
-            bool there = wanted.All(w => new[] { now.Speed, now.Feed }.Any(n => n?.Unit == w.Unit && Math.Abs(n.Value - w.Value) <= w.Value * 1e-6));
+            bool there = wanted.All(w => new[] { now.Speed, now.Feed }.Any(n => n?.Unit == w.Unit && SevenDigits.Same(n.Value, w.Value)));
             string request = ProjectToolChangePlan.Digest(wanted), state = ProjectToolChangePlan.Digest(new { now.Speed, now.Feed });
             return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), tool, state }),
                 there ? request : state, request, request, words.Cutting(operation, id, tool, now.Speed, now.Feed, wanted, imperial, source),

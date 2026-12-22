@@ -109,7 +109,7 @@ internal sealed record CuttingSetting(string Unit, double Value)
             }
             commit();
             foreach (var c in changes)
-                if (getMode(c.ModePath) != c.Mode || !(Math.Abs(getValue(c.ValuePath) - c.Value) <= c.Value * 1e-8))
+                if (getMode(c.ModePath) != c.Mode || !SevenDigits.Same(getValue(c.ValuePath), c.Value))
                     throw new InvalidOperationException("ENCY did not retain the selected cutting conditions.");
         }
         catch (Exception failure)
