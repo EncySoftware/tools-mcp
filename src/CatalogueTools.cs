@@ -108,5 +108,6 @@ public class CatalogueTools(IToolsApi api, TokenProvider tokens, IFileSink? file
             return _files.Deliver(await api.DownloadKit(slug, token), folder);
         });
 
-    private static string NoKit(string slug) => $"ERROR: no kit '{slug}' - list_kits shows the slugs this account can see";
+    /** For a kit that does not exist and for one this account may not see alike: which it is cannot be told, here or on the site. */
+    internal static string NoKit(string slug) => $"ERROR: no kit '{slug}' - list_kits shows the slugs this account can see";
 }

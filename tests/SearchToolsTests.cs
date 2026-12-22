@@ -59,6 +59,51 @@ public class SearchToolsTests
         Assert.Null(_api.LastQuery!.Buildable);
     }
 
+    /** The site knows a machine as mill or lathe and takes any other word for no filter: "milling" listed every part there is. */
+    [Theory]
+    [InlineData("mill", "mill")]
+    [InlineData("Milling", "mill")]
+    [InlineData("lathe", "lathe")]
+    [InlineData(" turning ", "lathe")]
+    [InlineData(" ", null)]
+    public async Task AMachineGoesToTheSiteInItsOwnWord(string asked, string? sent)
+    {
+        await Tools().FindComponents(query: "q", machineType: asked);
+        Assert.Equal(sent, _api.LastQuery!.MachineType);
+
+        await Tools().SearchOptions(query: "q", machineType: asked);
+        Assert.Equal(sent, _api.LastQuery!.MachineType);
+    }
+
+    [Theory]
+    [InlineData("mill-turn")]
+    [InlineData("mill,lathe")]
+    public async Task AMachineTheSiteDoesNotKnowIsRefused(string asked)
+    {
+        string refusal = $"ERROR: machineType is mill, milling, lathe or turning, not '{asked}' - leave it out to search for both";
+        Assert.Equal(refusal, await Tools().FindComponents(machineType: asked));
+        Assert.Equal(refusal, await Tools().SearchOptions(machineType: asked));
+        Assert.Empty(_api.Calls);
+    }
+
+    /**
+     * A kit that does not exist and one the account may not see are the same to the site, and read as "0 found". Both
+     * are said in describe_kit's words; a kit that is there and holds nothing of the kind still finds nothing.
+     */
+    [Fact]
+    public async Task AKitTheAccountDoesNotSeeIsSaidToBeNone()
+    {
+        const string none = "ERROR: no kit 'dril' - list_kits shows the slugs this account can see";
+        Assert.Equal(none, await new CatalogueTools(_api, new FakeTokens()).DescribeKit("dril"));
+        Assert.Equal(none, await Tools().FindComponents(query: "tap", kit: "dril"));
+        Assert.Equal(none, await Tools().SearchOptions(query: "tap", kit: "dril"));
+
+        _api.KitDetails["drills"] = new KitDetail("drills", "Drills", "Hole-making tools", "MILLING", 3, "mkit", null, 37, [], []);
+        // with spaces round it too: the site trims a kit to search in
+        Assert.StartsWith("0 found, page 1 of 1", await Tools().FindComponents(query: "tap", kit: " drills "));
+        Assert.Equal("Nothing matches these filters.", await Tools().SearchOptions(query: "tap", kit: "drills"));
+    }
+
     [Fact]
     public async Task EachRowSaysWhatItGoesIntoAndTakes()
     {

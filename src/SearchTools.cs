@@ -71,6 +71,20 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
 
     private static readonly string[] Sorts = ["name", "diameter", "length"];
 
+    /** The machine in the site's word for it, mill or lathe. It takes any other for no filter at all, so that is refused here. */
+    private static (string? Machine, string? Refused) MachineOf(string? machineType) =>
+        machineType?.Trim().ToLowerInvariant() switch
+        {
+            null or "" => (null, null),
+            "mill" or "milling" => ("mill", null),
+            "lathe" or "turning" => ("lathe", null),
+            _ => (null, $"ERROR: machineType is mill, milling, lathe or turning, not '{machineType}' - leave it out to search for both"),
+        };
+
+    /** What to say where nothing was found in a kit because there is none for this account; the site finds nothing there. */
+    private async Task<string?> NoSuchKit(string? kit, string token) =>
+        string.IsNullOrWhiteSpace(kit) || await api.GetKit(kit.Trim(), token) != null ? null : CatalogueTools.NoKit(kit);
+
     [McpServerTool(Name = "find_components"), Description(
         "Searches components across our kits and the supplier catalogues the account can see. Each row gives the id " +
         "every other tool takes, the class code, the size, whether it can go into a kit, and how many parts it goes " +
@@ -84,7 +98,7 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
         [Description("Only in this kit or catalogue (its slug, from list_kits)")] string? kit = null,
         [Description("A class code, e.g. INSI, MIL, TRNGEI - search_options lists them")] string? classCode = null,
         [Description("A family, e.g. Milling cutter, Drill - search_options lists them")] string? family = null,
-        [Description("What the machine is: mill or lathe")] string? machineType = null,
+        [Description("What the machine is: mill (or milling), lathe (or turning)")] string? machineType = null,
         [Description("Who makes it, e.g. Sandvik Coromant; Generic for our own kits")] string? maker = null,
         [Description("A coating, as search_options names it")] string? coating = null,
         [Description("Coolant through the tool: true or false")] string? coolant = null,
@@ -141,14 +155,17 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
             string? iso = string.IsNullOrWhiteSpace(isoMaterial) ? null : isoMaterial.Trim().ToUpperInvariant();
             if (iso != null && iso is not ("P" or "M" or "K" or "N" or "S" or "H"))
                 return "ERROR: isoMaterial must be one of P, M, K, N, S, H";
+            var (machine, refused) = MachineOf(machineType);
+            if (refused != null) return refused;
             int size = Math.Clamp(pageSize, 1, MaxPageSize);
-            var search = new ComponentQuery(query, kit, classCode, family, machineType, maker, coating, coolant, shank,
+            var search = new ComponentQuery(query, kit, classCode, family, machine, maker, coating, coolant, shank,
                 minDiameterMm, maxDiameterMm, fits, buildableOnly ? true : null, encyVersion,
                 string.IsNullOrWhiteSpace(sort) ? null : sort,
                 descending, Math.Max(0, page), size, string.IsNullOrWhiteSpace(thread) ? null : thread.Trim(),
                 pitchMm is > 0 ? pitchMm : null, exact, fitDirection == "both" ? null : fitDirection,
                 minLength, maxLength, minLd, maxLd, flutes, minCuttingLength, cornerRadius, iso);
             var found = await api.FindComponents(search, token);
+            if (found.Total == 0 && await NoSuchKit(kit, token) is { } noKit) return noKit;
             var counts = found.Items.Count == 0
                 ? new Dictionary<string, CompatCounts>()
                 : await api.GetCompatCounts(found.Items.Select(c => c.Id).ToList(), token);
@@ -186,7 +203,7 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
         [Description("Only in this kit or catalogue (its slug)")] string? kit = null,
         [Description("A class code")] string? classCode = null,
         [Description("A family")] string? family = null,
-        [Description("mill or lathe")] string? machineType = null,
+        [Description("mill (or milling), lathe (or turning)")] string? machineType = null,
         [Description("Who makes it")] string? maker = null,
         [Description("A coating")] string? coating = null,
         [Description("Coolant through the tool: true or false")] string? coolant = null,
@@ -202,9 +219,11 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
                 return "ERROR: diameter must be finite and non-negative";
             if (minDiameterMm is double minD && maxDiameterMm is double maxD && minD > maxD)
                 return "ERROR: minDiameterMm cannot exceed maxDiameterMm";
+            var (machine, refused) = MachineOf(machineType);
+            if (refused != null) return refused;
             // no "fits" here: the facet routes ignore it, and the facets of the whole search would pass for
             // what fits one component (final review, 2026-10-22)
-            var values = await api.GetFilterValues(new ComponentQuery(query, kit, classCode, family, machineType, maker,
+            var values = await api.GetFilterValues(new ComponentQuery(query, kit, classCode, family, machine, maker,
                 coating, coolant, shank, minDiameterMm, maxDiameterMm, null, buildableOnly ? true : null,
                 encyVersion), token);
             var reply = new StringBuilder();
@@ -216,7 +235,8 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
             List("Shanks (shank)", values.Shanks, s => $"{s.Title ?? s.Section} ({s.Section}): {s.Count}", reply);
             if (values.Diameters.Min is { } min && values.Diameters.Max is { } max)
                 reply.AppendLine($"Diameters: Ø {Replies.Mm(min)}–{Replies.Mm(max)} mm");
-            return reply.Length == 0 ? "Nothing matches these filters." : reply.ToString().TrimEnd();
+            if (reply.Length == 0) return await NoSuchKit(kit, token) ?? "Nothing matches these filters.";
+            return reply.ToString().TrimEnd();
         });
 
     private static void List(string title, IReadOnlyList<SectionCount> values, Func<SectionCount, string> line, StringBuilder reply)
