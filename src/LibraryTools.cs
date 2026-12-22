@@ -246,7 +246,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         });
 
     [McpServerTool(Name = "export_shelf_gtc"), Description(
-        "Builds one GTC zip from the catalogue parts in a shelf's saved assemblies, like Tools catalogue → Add to project. Gives a download or local file; use import_project_gtc locally or Equipment → Load GTC in ENCY.")]
+        "Builds one GTC zip from the catalogue parts in a shelf's saved assemblies, like Tools catalogue → Add to project. Says how many parts it left out and why: loose components are not in it. Gives a download or local file; use import_project_gtc locally or Equipment → Load GTC in ENCY.")]
     public Task<string> ExportShelfGtc(string id, string? folder = null) =>
         Replies.WithToken(tokens, async token =>
         {
@@ -263,11 +263,34 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         var parts = library.Items.Where(i => i.Assembly != null).SelectMany(i => i.Assembly!.Parts).ToList();
         var ids = parts.Where(p => p.Present && p.Component != null).Select(p => p.Component!)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (ids.Count == 0) throw new ArgumentException("The saved assemblies have no available catalogue components.");
+        if (ids.Count == 0)
+            throw new ArgumentException("The saved assemblies have no available catalogue components." + NotPackaged(library, ids, 0));
         if (ids.Count > 500) throw new ArgumentException("A GTC package holds at most 500 distinct components.");
         var gtc = await api.BuildGtcPackage(library.Name, ids, token);
-        var unavailable = parts.Count(p => !p.Present || p.Component == null);
-        return (gtc, $"Packaged {ids.Count - gtc.LeftOut}/{ids.Count} catalogue components. Missing or custom part entries: {unavailable}.{gtc.ModelNotice}");
+        return (gtc, $"Packaged {ids.Count - gtc.LeftOut}/{ids.Count} catalogue components of its assemblies."
+                     + NotPackaged(library, ids, gtc.LeftOut) + gtc.ModelNotice);
+    }
+
+    /**
+     * What of a library is not in its GTC package, and why; nothing where all of it is. Of the parts sent to be packed
+     * the site leaves out those with no place in GTC.
+     */
+    private static string NotPackaged(Library library, IReadOnlyCollection<string> packed, int noPlace)
+    {
+        var items = library.Items.Concat(library.Items.SelectMany(i => i.Assembly?.Parts ?? [])).ToList();
+        int gone = items.Where(i => i.Component != null && !i.Present).Select(i => i.Component!)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        int custom = items.Count(i => i.Custom != null);
+        int loose = library.Items.Where(i => i.Component != null && i.Present).Select(i => i.Component!)
+            .Except(packed, StringComparer.OrdinalIgnoreCase).Count();
+        var reasons = new List<string>();
+        if (noPlace > 0) reasons.Add($"{noPlace} with no place in GTC (our own components and catalogue rows with no GTC class)");
+        if (gone > 0) reasons.Add($"{gone} gone from the catalogue");
+        if (custom > 0) reasons.Add($"{custom} custom {(custom == 1 ? "tool" : "tools")}, which GTC does not carry");
+        if (loose > 0)
+            reasons.Add($"{loose} loose {(loose == 1 ? "component, which is" : "components, which are")} in no assembly "
+                        + "(build_gtc_package packs components by id)");
+        return reasons.Count == 0 ? "" : " Left out: " + string.Join("; ", reasons) + ".";
     }
 
     [McpServerTool(Name = "export_library"), Description(
@@ -280,8 +303,15 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         {
             _files.Check(folder);
             if (Ids.Of(id) is not { } lid) return Ids.NotALibrary(id);
-            var file = await api.ExportLibrary(lid, token);
-            return $"{_files.Deliver(file, folder)}. " + BuildTools.ImportHint;
+            var export = await api.ExportLibrary(lid, token);
+            string missing = export.Missing switch
+            {
+                null => "The server did not report whether any part is missing from the file. ",
+                0 => "",
+                1 => "1 part is gone from the catalogue and is not in the file (show_library marks it). ",
+                var n => $"{n} parts are gone from the catalogue and are not in the file (show_library marks them). ",
+            };
+            return $"{_files.Deliver(export.File, folder)}. {missing}" + BuildTools.ImportHint;
         });
 
     /** The items to put in or take out, with every component id as the server spells it - or why there are none. */

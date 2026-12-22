@@ -63,6 +63,8 @@ public record Library(string Id, string Name, DateTimeOffset CreatedAt, DateTime
 public record LibrarySummary(string Id, string Name, int ItemCount, int MissingCount, DateTimeOffset UpdatedAt, bool Shared=false, string? Role=null);
 public record DownloadedFile(string FileName, byte[] Bytes);
 public record ToolListExport(DownloadedFile File, int? Exported, int? LeftOut);
+/// <summary>A library as one kit. Missing: how many of its parts the catalogue no longer has, so the kit has not either.</summary>
+public record LibraryExport(DownloadedFile File, int? Missing);
 public record AssemblyPatch(string? Name, string? Number, string? Place, string? Spindle, double? GaugeLengthMm, ShelfSetup? Setup = null);
 public record CuttingRow(string Group, string? Hardness, IReadOnlyList<string> Numbers, double Vc, long Rpm,
     IReadOnlyDictionary<string,double> Fz, IReadOnlyDictionary<string,long> Vf);
@@ -121,7 +123,7 @@ public interface IToolsApi
     Task<Library> RemoveFromLibrary(string id, IReadOnlyList<LibraryEntry> items, string token);
     Task<Library> RenameLibrary(string id, string name, string token);
     Task DeleteLibrary(string id, string token);
-    Task<DownloadedFile> ExportLibrary(string id, string token);
+    Task<LibraryExport> ExportLibrary(string id, string token);
     Task<ToolListExport> ExportToolList(string id, string token);
     Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token);
     Task<DownloadedFile> ExportAssembly(string library, string assembly, string token);
@@ -321,17 +323,24 @@ public class ToolsApi : IToolsApi
         await EnsureOk(response);
     }
 
-    public async Task<DownloadedFile> ExportLibrary(string id, string token) =>
-        await FileOf(await SendForFile(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/pull", token, new { }), "Library.mKit");
+    public async Task<LibraryExport> ExportLibrary(string id, string token)
+    {
+        var response = await SendForFile(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/pull", token, new { });
+        int? missing = Count(response, "X-Missing");
+        return new LibraryExport(await FileOf(response, "Library.mKit"), missing);
+    }
 
     public async Task<ToolListExport> ExportToolList(string id, string token)
     {
         var response = await SendForFile(HttpMethod.Get, "/me/libraries/" + Esc(id) + "/tools.tom", token);
-        int? Count(string header) => response.Headers.TryGetValues(header, out var values)
-            && int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
-        int? exported = Count("X-Exported"), leftOut = Count("X-Left-Out");
+        int? exported = Count(response, "X-Exported"), leftOut = Count(response, "X-Left-Out");
         return new ToolListExport(await FileOf(response, "Tools.tom"), exported, leftOut);
     }
+
+    /** A number the site gives beside a file, or null where it gives none. */
+    private static int? Count(HttpResponseMessage response, string header) =>
+        response.Headers.TryGetValues(header, out var values)
+        && int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
 
     public Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token) =>
         Send<Library>(HttpMethod.Put, $"/me/libraries/{Esc(library)}/assemblies/{Esc(assembly)}", token, patch);

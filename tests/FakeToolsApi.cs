@@ -326,11 +326,14 @@ internal sealed class FakeToolsApi : IToolsApi
         return Task.FromResult(new DownloadedFile("T15.sc12tool", [42]));
     }
 
-    public Task<DownloadedFile> ExportLibrary(string id, string token)
+    /** As the server counts them: each part that is gone once, an assembly's parts among them. */
+    public Task<LibraryExport> ExportLibrary(string id, string token)
     {
         Saw(nameof(ExportLibrary), token);
         LastBuild = (Libraries[id].Name, [], []);
-        return Task.FromResult(new DownloadedFile(Libraries[id].Name + ".mKit", [9]));
+        int missing = Libraries[id].Items.Concat(Libraries[id].Items.SelectMany(i => i.Assembly?.Parts ?? []))
+            .Where(i => i.Component != null && !i.Present).Select(i => i.Component).Distinct().Count();
+        return Task.FromResult(new LibraryExport(new DownloadedFile(Libraries[id].Name + ".mKit", [9]), missing));
     }
 
     /** As the server matches a custom tool to take out: by its numbers, and by name and shank only where given. */

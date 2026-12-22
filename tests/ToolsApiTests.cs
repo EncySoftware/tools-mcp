@@ -304,10 +304,25 @@ public class ToolsApiTests
         var stub = new StubHandler().On("POST", "/api/me/libraries/L1/pull", HttpStatusCode.OK, "kit-bytes",
             "attachment; filename*=UTF-8''%D0%A2%D0%BE%D0%BA%D0%B0%D1%80%D0%BA%D0%B0.mKit", "application/octet-stream");
 
-        var file = await StubHandler.Api(stub).ExportLibrary("L1", "t");
+        var file = (await StubHandler.Api(stub).ExportLibrary("L1", "t")).File;
 
         Assert.Equal("Токарка.mKit", file.FileName);
         Assert.Equal("kit-bytes"u8.ToArray(), file.Bytes);
+    }
+
+    /** The site leaves a part the catalogue no longer has out of the kit, and answers 200 all the same. */
+    [Theory]
+    [InlineData("7", 7)]
+    [InlineData("0", 0)]
+    [InlineData(null, null)]
+    public async Task ALibraryAsAKitSaysHowManyPartsAreNotInIt(string? header, int? missing)
+    {
+        var headers = new Dictionary<string, string>();
+        if (header != null) headers["X-Missing"] = header;
+        var stub = new StubHandler().On("POST", "/api/me/libraries/L1/pull", HttpStatusCode.OK, "kit",
+            "attachment; filename=\"Shelf.mKit\"", "application/octet-stream", headers);
+
+        Assert.Equal(missing, (await StubHandler.Api(stub).ExportLibrary("L1", "t")).Missing);
     }
 
     /** A GTC package says how many of the picks had no place in it: our own parts, a supplier's row with no class. */

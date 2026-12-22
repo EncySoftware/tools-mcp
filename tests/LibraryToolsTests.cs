@@ -101,10 +101,61 @@ public class LibraryToolsTests : IDisposable
         Assert.Contains("article 52102127", detail);
         Assert.Contains("overall minus shank 39 mm (calculated)", detail);
         string exported = await Tools().ExportShelfGtc(G("shelf"), _folder);
-        Assert.Contains("Packaged 1/1", exported);
-        Assert.Contains("Missing or custom part entries: 1", exported);
+        Assert.Contains("Packaged 1/1 catalogue components of its assemblies.", exported);
+        Assert.Contains("1 gone from the catalogue", exported);
         Assert.Equal(new[] { G("cutter") }, _api.LastGtc!.Value.Ids);
         Assert.True(File.Exists(Path.Combine(_folder, "Shelf-gtc.zip")));
+    }
+
+    private static LibraryItem Built(string id, params LibraryItem[] parts) =>
+        new(null, "Assembly", null, true, null, null, null, null, null, new LibraryAssembly(G(id), "T1", null, parts));
+
+    private static LibraryItem CustomDrill() =>
+        new(null, null, null, true, "drill", "Custom", 6.8, 70, new CustomTool("drill", 6.8, 70));
+
+    /** Only a shelf's assemblies go into its GTC package. Its 12 loose drills used to be left out without a word. */
+    [Fact]
+    public async Task ShelfGtcSaysWhatItLeftOutAndWhy()
+    {
+        var loose = Enumerable.Range(1, 12).Select(i => Item(G("loose" + i), "Drill " + i, true));
+        _api.Libraries[G("shelf")] = Lib(G("shelf"), "Shelf",
+        [
+            .. loose, CustomDrill(),
+            Built("a", Item(G("chuck"), "Chuck", true), Item(G("collet"), "Collet", true), Item(G("mill"), "Mill", true)),
+            Built("b", Item(G("chuck"), "Chuck", true), Item(G("gone"), "Gone collet", false), CustomDrill()),
+            Built("c", Item(G("gone"), "Gone collet", false)),
+        ]);
+        _api.GtcLeftOut = 1;
+
+        string reply = await Tools().ExportShelfGtc(G("shelf"), _folder);
+
+        Assert.Contains("Packaged 2/3 catalogue components of its assemblies. Left out: "
+                        + "1 with no place in GTC (our own components and catalogue rows with no GTC class); "
+                        + "1 gone from the catalogue; "
+                        + "2 custom tools, which GTC does not carry; "
+                        + "12 loose components, which are in no assembly (build_gtc_package packs components by id).", reply);
+    }
+
+    [Fact]
+    public async Task ShelfGtcCountsAPartAsLooseOnlyWhereNoAssemblyHasIt()
+    {
+        _api.Libraries[G("shelf")] = Lib(G("shelf"), "Shelf", Item(G("mill"), "Mill", true),
+            Built("a", Item(G("chuck"), "Chuck", true), Item(G("mill"), "Mill", true)));
+
+        string reply = await Tools().ExportShelfGtc(G("shelf"), _folder);
+
+        Assert.Contains("Packaged 2/2 catalogue components of its assemblies.", reply);
+        Assert.DoesNotContain("Left out", reply);
+    }
+
+    [Fact]
+    public async Task AShelfWithoutAssembliesHasNothingForGtcAndSaysWhy()
+    {
+        _api.Libraries[G("shelf")] = Lib(G("shelf"), "Shelf", Item(G("c1"), "Drill", true), Item(G("c2"), "Mill", true));
+
+        Assert.Equal("ERROR: The saved assemblies have no available catalogue components. Left out: 2 loose components, which are "
+                     + "in no assembly (build_gtc_package packs components by id).", await Tools().ExportShelfGtc(G("shelf"), _folder));
+        Assert.False(_api.Called(nameof(IToolsApi.BuildGtcPackage)));
     }
 
     [Fact]
@@ -197,6 +248,20 @@ public class LibraryToolsTests : IDisposable
         string reply = await Tools().ExportLibrary(G("L1"), folder: _folder);
 
         Assert.Contains("Saved: " + Path.Combine(_folder, "Turning.mKit"), reply);
+        Assert.DoesNotContain("gone from the catalogue", reply);
+    }
+
+    [Theory]
+    [InlineData(1, "1 part is gone from the catalogue and is not in the file (show_library marks it).")]
+    [InlineData(7, "7 parts are gone from the catalogue and are not in the file (show_library marks them).")]
+    public async Task ExportSaysHowManyPartsAreNotInTheFile(int gone, string said)
+    {
+        _api.Libraries[G("L1")] = Lib(G("L1"), "Shelf",
+            [Item(G("c0"), "Drill", true), .. Enumerable.Range(1, gone).Select(i => Item(G("c" + i), "Gone " + i, false))]);
+
+        string reply = await Tools().ExportLibrary(G("L1"), folder: _folder);
+
+        Assert.Contains($"Shelf.mKit. {said} ", reply);
     }
 
     [Fact]
