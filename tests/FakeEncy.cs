@@ -3,6 +3,8 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Runtime.Loader;
 using System.Runtime.Versioning;
+using System.Text;
+using System.Xml.Linq;
 using ToolsMcp;
 using Xunit;
 
@@ -13,7 +15,12 @@ public interface IEncyStrings
     string Get(int index);
 }
 
-/** An open ENCY project in memory. The worker calls it by the names ENCY's interfaces have; every change is written down. */
+/**
+ * An open ENCY project in memory. The worker calls it by the names ENCY's interfaces have; every change is written down.
+ * It behaves as ENCY does where that matters: a file of a tool that is in the list already replaces that tool wherever it is used,
+ * a tool brings its own speeds into the operation, what is set in an operation's properties stands there at once, and a change that
+ * got no answer in time is made later all the same, while readings are answered meanwhile.
+ */
 [SupportedOSPlatform("windows")]
 public sealed class FakeEncy
 {
@@ -21,6 +28,15 @@ public sealed class FakeEncy
         Side = "550e8400-e29b-41d4-a716-446655440000";
     public const string OldMill = "End mill 8 old", NewMill = "End mill 12 new";
     public static readonly string ProjectPath = Path.GetFullPath("/parts/bracket.stcp");
+
+    /** The calls of one write, by the worker's command. */
+    public static string[] OneWrite(string command) => command switch
+    {
+        "import" => ["ImportGTC"],
+        "cutting" => ["SetInteger", "SetFloat", "SetInteger", "SetFloat", "LoadFromXmlProp"],
+        "mill-assign" or "drill-assign" => ["ImportToolsFromFile"],
+        _ => ["SetOperationTool"]
+    };
 
     /** No real process has a number this high, so the lock of a test is nobody else's. */
     public int Pid { get; init; } = Random.Shared.Next(1_000_000_000, int.MaxValue);
@@ -38,21 +54,42 @@ public sealed class FakeEncy
     public List<Node> Installed { get; } = [];
     /** ENCY takes the call, but the project stays as it was. */
     public bool Ignores { get; set; }
+    /** The person has started something long: a change waits in line, and whoever asked for it is told that the time is up. */
+    public bool Occupied { get; set; }
+    private readonly Queue<Action> _line = [];
+    /** What happens when ENCY is asked whether it still has a call, when a test sets it. */
+    public Action? OnAsked { get; set; }
+    /** An ENCY from before one could ask. */
+    public bool CannotTellWhetherItIsBusy { get; set; }
+    /** The project's measurement system; null in an ENCY that does not export operations. */
+    public string? Units { get; set; } = "metric";
+    /** The operations whose export was asked for. */
+    public List<string> Exported { get; } = [];
+    /** The project has a machine kit, ENCY's advanced tools mode. */
+    public bool MachineKit { get; set; }
 
     public FakeEncy()
     {
-        Tools = [new("41", "guid-41", OldMill, "TST.EndMill", 8, 25, 3), new("42", "guid-42", NewMill, "TST.EndMill", 12, 30, 5),
-            new("43", "guid-43", "Drill 6 old", "TST.Drill", 6, 40, 7)];
-        Operations = [new(this, Slot, "Slot roughing", "TST2DContouringOp", "41") { Values = {
-                ["ConditionsSection.Spindle.Speed.Mode"] = 0, ["ConditionsSection.Spindle.Speed.RPM"] = 3000d,
-                ["ConditionsSection.Feeds.WorkFeed.Measurement"] = 0, ["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"] = 400d } },
-            new(this, Holes, "Bolt holes", "TSTHoleMachiningOp", "43") { Values = { ["DrillingType"] = 0 } },
-            new(this, Side, "Side finishing", "TST2DContouringOp", "41")];
+        Tools = [new("41", "guid-41", OldMill, "TST.EndMill", 8, 25, 3) { Speeds = Speeds(3000, 400, "Tool") },
+            new("42", "guid-42", NewMill, "TST.EndMill", 12, 30, 5) { Speeds = Speeds(200, 200, "Flood") },
+            new("43", "guid-43", "Drill 6 old", "TST.Drill", 6, 40, 7) { Speeds = Speeds(1500, 150, "Flood") }];
+        Operations = [new(this, Slot, "Slot roughing", "TST2DContouringOp", "41", Speeds(3000, 400, "Tool")),
+            new(this, Holes, "Bolt holes", "TSTHoleMachiningOp", "43", new(Speeds(1500, 150, "Flood")) { ["DrillingType"] = 0 }),
+            new(this, Side, "Side finishing", "TST2DContouringOp", "41", Speeds(6000, 900, "Flood", "Mist"))];
     }
 
-    internal EncyIpc.Handle App => new(new Application(this), typeof(Application));
+    /** What ENCY keeps with a tool as much as with an operation. */
+    public static Dictionary<string, object> Speeds(double rpm, double feed, params string[] coolant) => new()
+    {
+        ["ConditionsSection.Spindle.Speed.Mode"] = 0, ["ConditionsSection.Spindle.Speed.RPM"] = rpm,
+        ["ConditionsSection.Feeds.WorkFeed.Measurement"] = 0, ["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"] = feed,
+        ["ConditionsSection.Coolant.Flood"] = coolant.Contains("Flood"), ["ConditionsSection.Coolant.Mist"] = coolant.Contains("Mist"),
+        ["ConditionsSection.Coolant.Tool"] = coolant.Contains("Tool")
+    };
+
+    internal EncyIpc.Handle App => new(new Application(this), CannotTellWhetherItIsBusy ? typeof(OlderApplication) : typeof(Application));
     /** Only a project with a machine kit has magazines; asking for one loads ENCY's own assemblies, which no test has. */
-    internal EncyIpc.Handle Project(string command) => command == "import"
+    internal EncyIpc.Handle Project(string command) => command == "import" || MachineKit
         ? new(new AdvancedProject(this), typeof(AdvancedProject)) : new(new OpenProject(this), typeof(OpenProject));
 
     internal int Run(string[] args, WorkerDesk desk) =>
@@ -64,18 +101,39 @@ public sealed class FakeEncy
     {
         Writes.Add(call);
         OnWrite?.Invoke(call);
-        if (!Ignores) change();
+        if (Ignores) return;
+        if (!Occupied) { change(); return; }
+        _line.Enqueue(change);
+        throw new InvalidOperationException("Error reading answer : Timeout");
+    }
+
+    /** ENCY comes to the changes that waited. */
+    public void CatchUp()
+    {
+        Occupied = false;
+        while (_line.TryDequeue(out var change)) change();
+    }
+
+    /** A tool of the list goes into an operation with its speeds. With a machine kit ENCY leaves the operation as it is and tells only its log. */
+    private void Give(string operationId, string toolId)
+    {
+        if (MachineKit) return;
+        var operation = Find(operationId);
+        operation.ToolId = toolId;
+        foreach (var (name, value) in Tools.Single(t => t.get_ToolID() == toolId).Speeds) operation.Values[name] = value;
+        operation.Used = new(operation.Values);
     }
 
     private Operation Find(string id) => Operations.FirstOrDefault(o => o.GetId() == id) ?? throw new InvalidOperationException("No such operation.");
 
     // ------------------------------------------------------------------ what a request needs on the disk
-    public static string ToolFile(string folder, string name = "Walter MC326 12", double diameter = 12)
+    /** A tool as the site gives it. It names its origin, so the same cutter is the same tool to ENCY whatever the file is called. */
+    public static string ToolFile(string folder, string name = "Walter MC326 12", double diameter = 12, string? origin = null)
     {
         string path = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".sc12tool");
         File.WriteAllText(path, string.Create(CultureInfo.InvariantCulture, $"""
             <?xml version="1.0" encoding="utf-8"?>
-            <TSTMillAxisTool><Comment>{name}</Comment><ToolID>1</ToolID><Number>15</Number><Properties>
+            <TSTMillAxisTool Provenance="tools.encycam.com assembly {origin ?? name}"><Comment>{name}</Comment><ToolID>1</ToolID><Number>15</Number><Properties>
             <ToolType>EndMill</ToolType><Diameter>{diameter}</Diameter><Length>83</Length><ShankDiameter>12</ShankDiameter>
             <TeethCount>4</TeethCount><HolderName>HSK63A ER32</HolderName></Properties></TSTMillAxisTool>
             """));
@@ -91,9 +149,49 @@ public sealed class FakeEncy
         return path;
     }
 
+    /** An operation's export as ENCY packs it: a signature, the files one after the other, and at the end the list of what is inside. */
+    private static byte[] Export(string operationId, string units)
+    {
+        (string Name, string Text)[] files = [("ActiveSnapshot.ref", "1.snp"),
+            ("1.snp", $"<SCProject><UnitsSystem>{(units == "imperial" ? "Imperial" : "Metric")}</UnitsSystem><Technology><FilePath>tree.xml</FilePath></Technology></SCProject>"),
+            ("tree.xml", $"<SCTechOpList><Operations><SCTechOperation><InstanceID>{operationId}</InstanceID></SCTechOperation></Operations></SCTechOpList>")];
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.Write(0xA0B1C2D3E4F50617UL);
+        writer.Write("STFilesInStreamStorage");
+        writer.Write(new byte[128 - buffer.Length]);
+        var starts = new List<long>();
+        foreach (var file in files) { starts.Add(buffer.Position); writer.Write(Encoding.UTF8.GetBytes(file.Text)); }
+        long list = buffer.Position;
+        writer.Write(0);
+        writer.Write(1 + 2 * files.Length);
+        writer.Write((byte)0);
+        for (int i = 0; i < files.Length; i++)
+        {
+            long size = Encoding.UTF8.GetByteCount(files[i].Text);
+            writer.Write((byte)2); writer.Write(0); writer.Write(-1); writer.Write(2 * i + 2); writer.Write(new byte[20]); // the file, and its first block
+            writer.Write(files[i].Name.Length); writer.Write(Encoding.Unicode.GetBytes(files[i].Name)); writer.Write(size); writer.Write((byte)0);
+            writer.Write((byte)1); writer.Write(0); writer.Write(-1); writer.Write((byte)0); writer.Write(starts[i]); writer.Write(size); // the block
+        }
+        buffer.Position = 51;
+        writer.Write(list);
+        return buffer.ToArray();
+    }
+
     // ------------------------------------------------------------------ ENCY's side, with ENCY's names
 #pragma warning disable IDE1006
-    public sealed class Application(FakeEncy ency)
+    public sealed class Application(FakeEncy ency) : OlderApplication(ency)
+    {
+        private readonly FakeEncy _ency = ency;
+        /** ENCY counts the calls it has in hand and in line, whoever has made them. What the person does there is no call. */
+        public bool get_IsBusy()
+        {
+            _ency.OnAsked?.Invoke();
+            return _ency._line.Count > 0;
+        }
+    }
+
+    public class OlderApplication(FakeEncy ency)
     {
         public OpenProject GetActiveProject()
         {
@@ -105,11 +203,15 @@ public sealed class FakeEncy
 
         public Strings ImportToolsFromFile(IEncyStrings files, string operationId)
         {
-            string file = files.Get(0), id = (100 + ency.Tools.Count).ToString(CultureInfo.InvariantCulture);
+            string file = files.Get(0), origin = XElement.Load(file).Attribute("Provenance")?.Value ?? "ImportedFile: " + file;
+            var listed = ency.Tools.FirstOrDefault(t => t.Origin.Equals(origin, StringComparison.OrdinalIgnoreCase));
+            string id = listed?.get_ToolID() ?? (100 + ency.Tools.Count).ToString(CultureInfo.InvariantCulture);
             ency.Wrote("ImportToolsFromFile", () => {
                 var tool = ToolsMcp.ToolFile.Read(file);
-                ency.Tools.Add(new(id, Guid.NewGuid().ToString(), tool.Name, tool.Type, tool.Diameter, 30, tool.Number));
-                ency.Find(operationId).ToolId = id;
+                if (listed != null) listed.Become(tool);
+                else ency.Tools.Add(new(id, Guid.NewGuid().ToString(), tool.Name, tool.Type, tool.Diameter, 30, ency.Tools.Max(t => t.get_ToolNumber()) + 1) {
+                    Origin = origin, Holder = tool.Holder ?? "", Speeds = Speeds(200, ency.Units == "imperial" ? 5 : 200, "Flood") });
+                ency.Give(operationId, id);
             });
             return new([id]);
         }
@@ -123,7 +225,7 @@ public sealed class FakeEncy
         public Technologist GetTechnologist() => new(ency);
         public ToolsList get_ToolsList() => new(ency.Tools);
         public void SetOperationTool(string operationId, string toolId) =>
-            ency.Wrote("SetOperationTool", () => ency.Find(operationId).ToolId = toolId);
+            ency.Wrote("SetOperationTool", () => ency.Give(operationId, toolId));
     }
 
     public sealed class AdvancedProject(FakeEncy ency) : OpenProject(ency)
@@ -137,6 +239,11 @@ public sealed class FakeEncy
         public Operation GetOperationById(string id) => ency.Find(id);
         public Operation get_CurrentOperation() => ency.Find(ency.Selected);
         public OperationWalk GetOperations(OperationKind kind) => new(ency.Operations);
+        public void ExportOperation(string id, string file)
+        {
+            ency.Exported.Add(ency.Find(id).GetId());
+            File.WriteAllBytes(file, Export(id, ency.Units ?? throw new NotSupportedException("No such export.")));
+        }
     }
 
     public enum OperationKind { All }
@@ -151,19 +258,21 @@ public sealed class FakeEncy
         public Operation Current() => operations[_at];
     }
 
-    public sealed class Operation(FakeEncy ency, string id, string name, string type, string? toolId)
+    public sealed class Operation(FakeEncy ency, string id, string name, string type, string? toolId, Dictionary<string, object> values)
     {
-        public Dictionary<string, object> Values { get; set; } = [];
+        /** The properties, as ENCY's window shows them. */
+        public Dictionary<string, object> Values { get; } = values;
+        /** What the operation works with. It takes the properties over when it is told to, and writes its own back over them when the project is saved. */
+        public Dictionary<string, object> Used { get; set; } = new(values);
         public string? ToolId { get; set; } = toolId;
         public string Name { get; set; } = name;
         public string GetId() => id;
         public string GetName() => Name;
         public Assignments get_ModelFormerJobAssignment() => new();
-        // a copy: what is set in it stays out of the project until it is loaded back
-        public Properties get_XMLProp() => new(type, new(Values), ToolId);
-        public void LoadFromXmlProp(Properties xml) => ency.Wrote("LoadFromXmlProp", () => Values = new(xml.Values));
+        public Properties get_XMLProp() => new(ency, this, type);
+        public void LoadFromXmlProp(Properties xml) => ency.Wrote("LoadFromXmlProp", () => Used = new(xml.Values));
 
-        public Operation Copy() => new(ency, id, Name, type, ToolId) { Values = new(Values) };
+        public Operation Copy() => new(ency, id, Name, type, ToolId, new(Values));
         public bool Calculated { get; set; }
         public bool Simulated { get; set; }
         public bool GetCalculated() => Calculated;
@@ -182,17 +291,19 @@ public sealed class FakeEncy
 
     public sealed class Assignments { public int get_Count() => 0; }
 
-    public sealed class Properties(string type, Dictionary<string, object> values, string? toolId)
+    /** The operation's own properties, not a copy: what is set here stands there at once. */
+    public sealed class Properties(FakeEncy ency, Operation operation, string type)
     {
-        public Dictionary<string, object> Values => values;
+        public Dictionary<string, object> Values => operation.Values;
         public string get_Name() => type;
-        public bool get_PropExists(string key) => values.ContainsKey(key);
-        public int GetInteger(string key) => (int)values[key];
-        public double GetFloat(string key) => (double)values[key];
-        public string GetString(string key) => (string)values[key];
-        public void SetInteger(string key, int value) => values[key] = value;
-        public void SetFloat(string key, double value) => values[key] = value;
-        public ActiveTools GetArray(string key) => new(toolId);
+        public bool get_PropExists(string key) => Values.ContainsKey(key);
+        public int GetInteger(string key) => (int)Values[key];
+        public double GetFloat(string key) => (double)Values[key];
+        public bool GetBoolean(string key) => (bool)Values[key];
+        public string GetString(string key) => (string)Values[key];
+        public void SetInteger(string key, int value) => ency.Wrote("SetInteger", () => Values[key] = value);
+        public void SetFloat(string key, double value) => ency.Wrote("SetFloat", () => Values[key] = value);
+        public ActiveTools GetArray(string key) => new(operation.ToolId);
     }
 
     public sealed class ActiveTools(string? toolId)
@@ -211,6 +322,16 @@ public sealed class FakeEncy
 
     public sealed class Tool(string id, string guid, string caption, string type, double diameter, double reach, int number)
     {
+        /** Where the tool was imported from. ENCY goes by it, but its API does not tell it. */
+        public string Origin { get; init; } = "";
+        public string Holder { get; set; } = "";
+        public double Overhang { get; set; } = 100;
+        /** The speed, feed and coolant ENCY keeps with the tool. Its API does not tell them either. */
+        public Dictionary<string, object> Speeds { get; init; } = [];
+
+        /** The tool of a file with the same origin takes this one's place. The id and the number stay. */
+        internal void Become(ToolFile file) => (caption, type, diameter, Holder, Overhang) = (file.Name, file.Type, file.Diameter, file.Holder ?? "", 100);
+
         public string get_ToolID() => id;
         public string get_ToolGUID() => guid;
         public string get_ToolCaption() => caption;
@@ -218,13 +339,15 @@ public sealed class FakeEncy
         public string get_ConnectorID() => "";
         public int get_MagazineNumber() => 0;
         public int get_ToolNumber() => number;
-        public Sizes get_ToolProperties() => new(new() { ["Diameter"] = diameter, ["Length"] = 100, ["WorkingLength"] = reach, ["ShoulderLength"] = reach });
+        public Sizes get_ToolProperties() => new(new() { ["Properties.Diameter"] = diameter, ["Properties.Length"] = 100d, ["Properties.WorkingLength"] = reach,
+            ["Properties.ShoulderLength"] = reach, ["Properties.HolderName"] = Holder, ["AxialOverhang"] = Overhang });
     }
 
-    public sealed class Sizes(Dictionary<string, double> values)
+    public sealed class Sizes(Dictionary<string, object> values)
     {
-        public bool get_PropExists(string key) => values.ContainsKey(key["Properties.".Length..]);
-        public double GetFloat(string key) => values[key["Properties.".Length..]];
+        public bool get_PropExists(string key) => values.ContainsKey(key);
+        public double GetFloat(string key) => (double)values[key];
+        public string GetCalculatedString(string key) => Convert.ToString(values[key], CultureInfo.InvariantCulture)!;
     }
 
     public sealed class Magazines(FakeEncy ency)

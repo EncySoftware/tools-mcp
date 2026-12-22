@@ -29,7 +29,12 @@ internal static partial class EncyIpc
         if (!LiveProjectChangeTools.Enabled) throw new InvalidOperationException("Writing to the open ENCY project is disabled.");
         string path = project.Text("GetFilePath");
         if (args[0] == "tool-plan") return ToolPlanCommand(app, project, runtime, pid, path, args[2], desk);
-        var write = SingleWrite(args, app, project, runtime, path, desk.Words, desk.In.ReadLine() ?? "");
+        (bool Read, string? Units) own = default;
+        var write = SingleWrite(args, app, project, runtime, path, desk.Words, desk.In.ReadLine() ?? "", id => {
+            // ENCY has to write an export for it. That is done once, before anyone is asked.
+            if (!own.Read) own = (true, OwnUnits(project, id));
+            return own.Units;
+        });
         var row = write.Read();
         if (row.Problem != null) throw new InvalidOperationException(row.Problem);
         if (row.Now == row.Wanted)
@@ -54,14 +59,16 @@ internal static partial class EncyIpc
         return 0;
     }
 
-    // The server sends what the site says about the request; the arguments come from the agent.
-    private static ProjectWrite SingleWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words, string input) =>
+    /// <summary>The write behind a command. The server sends what the site says about the request; the arguments come from the agent.</summary>
+    /// <param name="units">The units of an operation by ENCY's own word.</param>
+    private static ProjectWrite SingleWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words, string input,
+        Func<string, string?> units) =>
         args[0] switch
         {
             "import" => PackageWrite(args, app, project, path, words),
             "cutting" => CuttingWrite(args, app, project, runtime, path, words, input.Length == 0 ? null : JsonSerializer.Deserialize<CuttingSource>(input, AuditOutput.Json)),
-            "machine-assign" => InstalledToolWrite(args, app, project, runtime, path, words),
-            _ => ToolFileWrite(args, app, project, runtime, path, words)
+            "machine-assign" => InstalledToolWrite(args, app, project, runtime, path, words, units),
+            _ => ToolFileWrite(args, app, project, path, words, units)
         };
 
     /// <summary>
@@ -84,7 +91,7 @@ internal static partial class EncyIpc
         }
         else
         {
-            var write = SingleWrite(command, app, project, runtime, path, desk.Words, input);
+            var write = SingleWrite(command, app, project, runtime, path, desk.Words, input, _ => null);
             var now = write.Read();
             outcomes = begun.Select(b => ApprovedWrites.Settle(now, b, write.Arrived, write.Found));
         }
@@ -180,24 +187,63 @@ internal static partial class EncyIpc
             {
                 var tool = tools.Object("get_ToolInfo", i);
                 if (tool.Text("get_ToolID") != listId) continue;
-                return Named(tool.Text("get_ToolGUID"), tool.Text("get_ToolCaption"), tool.Text("get_ToolType"),
-                    tool.Count("get_MagazineNumber").ToString(CultureInfo.InvariantCulture), tool.Count("get_ToolNumber"));
+                return Binding(tool);
             }
             return null;
         }
     }
 
-    private static ProjectWrite ToolFileWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words)
+    /// <summary>The operations that hold a tool of the project's list. ENCY tells only which tool an operation has.</summary>
+    private static List<OperationName> OperationsWith(Handle project, string toolId)
     {
+        var tech = project.Object("GetTechnologist");
+        var walk = tech.Object("GetOperations", Enum.ToObject(tech.Type.GetMethod("GetOperations")!.GetParameters()[0].ParameterType, 0));
+        var found = new List<OperationName>();
+        OperationTree.Walk(() => walk.Count("MoveToChild") != 0, () => walk.Count("MoveToSibling") != 0, () => walk.Count("MoveToParent") != 0,
+            _ => walk.Object("Current"), (_, setup) => setup, (op, group) => {
+                if (!group && Optional(() => ListedTool(op.Object("get_XMLProp"))) == toolId) found.Add(new(op.Text("GetId"), op.Text("GetName")));
+            });
+        return found;
+    }
+
+    private static readonly string[] ToolValues = ["Properties.Diameter", "Properties.Length", "Properties.WorkingLength", "Properties.ShoulderLength",
+        "Properties.ShankDiameter", "Properties.TeethCount", "Properties.HolderName", "AxialOverhang"];
+
+    /// <summary>The tools of the project's list, each with a digest of what an import can change in it.</summary>
+    private static List<ToolInList> ToolList(Handle project)
+    {
+        var tools = project.Object("get_ToolsList");
+        var list = new List<ToolInList>();
+        for (int i = 0, count = tools.Count("get_Count"); i < count; i++)
+        {
+            var tool = tools.Object("get_ToolInfo", i);
+            var properties = tool.Object("get_ToolProperties");
+            var binding = Binding(tool);
+            list.Add(new(binding, ProjectToolChangePlan.Digest(new { binding,
+                values = ToolValues.Select(key => Has(properties, key) ? properties.Text("GetCalculatedString", key) : null) }), []));
+        }
+        return list;
+    }
+
+    private static ToolBinding Binding(Handle tool) => new(tool.Text("get_ToolID"), tool.Text("get_ToolGUID"), "projectToolList", tool.Text("get_ToolCaption"),
+        tool.Text("get_ToolType"), tool.Count("get_MagazineNumber").ToString(CultureInfo.InvariantCulture), tool.Count("get_ToolNumber"), null, null, null, null);
+
+    private static ProjectWrite ToolFileWrite(string[] args, Handle app, Handle project, string path, ApprovalWords words, Func<string, string?> units)
+    {
+        // ENCY would put the tool into the list there, give it to no operation and tell only its log.
+        if (project.Type.GetMethod("get_MachineTools") != null && project.Call("get_MachineTools", []).Value != null)
+            throw new InvalidOperationException("The project has a machine kit, where ENCY gives an operation no tool from a file. "
+                + "Install the tool with install_shelf_in_project or import_project_gtc, then use assign_installed_operation_tool.");
         bool mill = args[0] == "mill-assign";
-        string id = args[3], fileName = Path.GetFullPath(args[4]), operation = "", imported = "";
+        string id = args[3], fileName = Path.GetFullPath(args[4]), operation = "", reply = "";
         if (!File.Exists(fileName) || !Path.GetExtension(fileName).Equals(".sc12tool", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Missing tool exchange file.");
         var listType = app.Type.GetMethod("ImportToolsFromFile")?.GetParameters()[0].ParameterType
             ?? throw new NotSupportedException("Update ENCY to assign a tool from a file.");
-        var assemblyType = OperationAssemblyType(project, runtime);
         ToolBinding? held = null;
         ToolFile? file = null;
+        OperationSpeeds? speeds = null;
+        List<ToolInList> list = [];
 
         PlannedWrite Read()
         {
@@ -205,40 +251,56 @@ internal static partial class EncyIpc
             var xml = op.Object("get_XMLProp");
             operation = op.Text("GetName");
             file = ToolFile.Read(fileName);
-            string? node = Assignment(op, xml, assemblyType).NodeId, listed = ListedTool(xml);
-            held = HeldTool(project, node, listed);
+            string? listed = ListedTool(xml);
+            held = HeldTool(project, null, listed);
+            speeds = Speeds(xml, units(id));
+            list = ToolList(project);
+            var sameName = list.Where(t => t.Tool.Caption.Trim().Equals(file.Name, StringComparison.OrdinalIgnoreCase))
+                .Select(t => t with { Operations = OperationsWith(project, t.Tool.Id) }).ToList();
             bool selected = IsSelected(project, id), suitable = SuitableCycle(xml, mill);
-            // ENCY gives the new tool its id, so only the write can name the state it leaves.
-            return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, node, listed, held, file }),
-                $"{node}|{listed}", null, file.Hash, words.ToolFromFile(operation, id, held, file),
+            // ENCY gives a new tool its id, so only the write can name the state it leaves.
+            return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, held, speeds, sameName, file }),
+                listed ?? "", null, file.Hash, words.ToolFromFile(operation, id, held, file, speeds, sameName),
                 !selected ? NotSelected : suitable ? null : mill ? "Select a supported milling operation." : "Select a drilling operation first.");
         }
 
         string? Write()
         {
+            var before = speeds!;
             var files = DispatchProxy.Create(listType, typeof(ToolFileList));
             ((ToolFileList)files).FileName = fileName;
             var tools = app.Strings("ImportToolsFromFile", files, id);
             if (tools.Count != 1 || string.IsNullOrWhiteSpace(tools[0])) throw new InvalidOperationException("ENCY did not report a single assigned tool.");
-            imported = tools[0];
-            if (!string.Equals(ListedTool(NamedOperation(app, project, path, args[2], id).Object("get_XMLProp")), imported, StringComparison.OrdinalIgnoreCase))
+            string imported = tools[0];
+            var xml = NamedOperation(app, project, path, args[2], id).Object("get_XMLProp");
+            if (!string.Equals(ListedTool(xml), imported, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"Tool {imported} was imported, but ENCY did not confirm the assignment to {id}.");
+            bool replaced = list.Any(t => t.Tool.Id == imported);
+            reply = $"Assigned project tool {imported} to {operation} [{id}]." + Overwritten(before, Optional(() => Speeds(xml, before.Units)), isNew: !replaced);
+            if (replaced)
+            {
+                var others = Optional(() => OperationsWith(project, imported))?.Where(o => o.Id != id).Select(o => $"{o.Name} [{o.Id}]").ToList();
+                reply += " The project already had this tool: ENCY replaced it, with its overhang and holder"
+                    + (others == null ? "; which other operations use it could not be read." : others.Count == 0 ? "." : $", also in {string.Join(", ", others)}.");
+            }
             return null;
         }
 
-        return new(Read, Write, () => $"Assigned project tool {imported} to {operation} [{id}].")
+        return new(Read, Write, () => reply)
         {
             Arrived = (now, before) => now.Now == before ? false : held?.Caption == file?.Name ? true : null,
             Remains = "The tool may be in the project's tool list."
         };
     }
 
-    private static ProjectWrite InstalledToolWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words)
+    private static ProjectWrite InstalledToolWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words,
+        Func<string, string?> units)
     {
         var search = InstalledSearch.Of(args);
-        string id = args[9], operation = "";
+        string id = args[9], operation = "", overwritten = "";
         var assemblyType = OperationAssemblyType(project, runtime);
         Installed? choice = null;
+        OperationSpeeds? speeds = null; // a machine kit leaves them alone
 
         PlannedWrite Read()
         {
@@ -250,21 +312,24 @@ internal static partial class EncyIpc
             var (node, listed) = Assignment(op, xml, assemblyType);
             var before = AssignedTool(inventory, node, listed) is { } held ? Binding(held) : HeldTool(project, node, listed);
             var after = choice == null ? null : Binding(choice);
+            speeds = choice is { Node: false } ? Speeds(xml, units(id)) : null;
             bool selected = IsSelected(project, id), suitable = SuitableCycle(xml, search.Mill);
-            return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, before, after }),
+            return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, before, after, speeds }),
                 before == null ? "none" : ProjectToolChangePlan.Digest(before), after == null ? null : ProjectToolChangePlan.Digest(after),
-                ProjectToolChangePlan.Digest(after), words.ToolChange(operation, id, before, after),
+                ProjectToolChangePlan.Digest(after), words.ToolChange(operation, id, before, after, speeds),
                 !selected ? NotSelected : !suitable ? "Selected operation does not match the search." : after == null ? "Installed tool or geometry changed." : null);
         }
 
         string? Write()
         {
             // SetInstalled reads the assignment back.
-            SetInstalled(project, runtime, NamedOperation(app, project, path, args[8], id), id, choice!.ID, choice.Node);
+            var op = NamedOperation(app, project, path, args[8], id);
+            SetInstalled(project, runtime, op, id, choice!.ID, choice.Node);
+            if (speeds is { } before) overwritten = "." + Overwritten(before, Optional(() => Speeds(op.Object("get_XMLProp"), before.Units)), isNew: false);
             return null;
         }
 
-        return new(Read, Write, () => $"{operation} [{id}] → {choice!.Magazine} T#{choice.Position} {choice.Caption}")
+        return new(Read, Write, () => $"{operation} [{id}] → {choice!.Magazine} T#{choice.Position} {choice.Caption}{overwritten}")
         {
             Effects = () => words.SideEffects([choice!.Node ? "machineMagazine" : "projectToolList"])
         };
@@ -276,6 +341,26 @@ internal static partial class EncyIpc
 
     private static (CuttingSetting? Speed, CuttingSetting? Feed) CuttingValues(Handle xml, bool imperial) =>
         CuttingSetting.Read(Mills(xml), imperial, key => Has(xml, key), key => xml.Count("GetInteger", key), key => Float(xml, key));
+
+    private static readonly string[] Tubes = ["Flood", "Mist", "Tool", .. Enumerable.Range(4, 17).Select(n => "Coolant" + n)];
+
+    /// <summary>What ENCY overwrites when it gives an operation a tool of the project's list.</summary>
+    private static OperationSpeeds Speeds(Handle xml, string? units)
+    {
+        var (speed, feed) = CuttingValues(xml, imperial: false);
+        string section = Mills(xml) ? "ConditionsSection.Coolant." : "Coolants.";
+        bool[] tubes = Tubes.TakeWhile(t => Has(xml, section + t)).Select(t => Convert.ToBoolean(xml.Call("GetBoolean", [section + t]).Value)).ToArray();
+        return new(speed, feed, tubes.Length == 0 ? null : Enumerable.Range(1, tubes.Length).Where(n => tubes[n - 1]).ToArray(), units);
+    }
+
+    /// <summary>What the operation had, for the reply: once ENCY has overwritten it, nobody can read it there any more.</summary>
+    private static string Overwritten(OperationSpeeds before, OperationSpeeds? now, bool isNew)
+    {
+        var english = new ApprovalWords(false);
+        return $" The operation's speed, feed and coolant were {english.Speeds(before)}. " + (now == null ? "What they are now could not be read."
+                : $"They are now {english.Speeds(now)}, {(isNew ? "ENCY's defaults: the tool's file has no cutting data" : "which ENCY keeps with this tool")}.")
+            + " apply_operation_cutting sets a speed and feed from the cutting data of a cutter; the old ones, and the coolant, can be entered in ENCY.";
+    }
 
     /// <summary>The speed and the feed of a request, which the operation has to know.</summary>
     private static List<CuttingSetting> RequestedCutting(string[] args, Handle xml)

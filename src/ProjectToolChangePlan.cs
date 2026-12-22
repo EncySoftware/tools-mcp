@@ -29,15 +29,16 @@ internal sealed record ChangeOutcome([property: JsonIgnore(Condition = JsonIgnor
 internal static class ProjectToolChangePlan
 {
     /// <summary>
-    /// What ENCY changes besides the tool when it assigns one: a project tool list carries the feed, spindle speed,
-    /// coolant and holder of the tool's other operation; a machine kit resets the operation's correctors to Auto.
+    /// What ENCY changes besides the tool when it assigns one: with a tool of the project's list go the feed, spindle speed,
+    /// coolant and holder that ENCY keeps with it; a machine kit resets the operation's correctors to Auto.
     /// </summary>
     internal static string? SideEffects(IEnumerable<ToolChangeRow> rows) => SideEffects(rows.Select(r => r.After?.Source));
 
     internal static string? SideEffects(IEnumerable<string?> sources)
     {
         var notes = Sources(sources).Select(s => s == "projectToolList"
-            ? "from a project tool list ENCY copies the feed, spindle speed, coolant and holder of the tool's other operation"
+            ? "from a project tool list ENCY copies the feed, spindle speed, coolant and holder it keeps with the tool "
+                + "(for a tool that no operation uses they are often ENCY's defaults, 200 rpm and 200 mm/min or 5 in/min)"
             : "from a machine kit ENCY resets the operation's correctors to Auto").ToList();
         return notes.Count == 0 ? null : "Assigning changes more than the tool: " + string.Join("; ", notes) + ". Check them after applying.";
     }
@@ -45,7 +46,8 @@ internal static class ProjectToolChangePlan
     internal static string? SideEffectsRu(IEnumerable<string?> sources)
     {
         var notes = Sources(sources).Select(s => s == "projectToolList"
-            ? "из списка инструментов проекта ENCY переносит подачу, обороты, СОЖ и держатель другой операции этого инструмента"
+            ? "из списка инструментов проекта ENCY переносит подачу, обороты, СОЖ и держатель, которые хранит с инструментом "
+                + "(если он не стоит ни в одной операции, это часто значения по умолчанию: 200 об/мин и 200 мм/мин или 5 in/min)"
             : "из кита станка ENCY сбрасывает корректоры операции в Auto").ToList();
         return notes.Count == 0 ? null : "ENCY при замене меняет не только инструмент: " + string.Join("; ", notes) + ". Проверьте их после замены.";
     }

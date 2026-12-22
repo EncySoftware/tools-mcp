@@ -5,8 +5,8 @@ namespace ToolsMcp;
 
 internal static class DrillFileCache
 {
-    // ENCY uses the full source path as file provenance. Identical geometry needs a stable path
-    // across searches and retries; a changed assembly has its own file and project tool.
+    // The path does not decide which tool this is to ENCY: the site's file names its own origin, and a file that comes from the same
+    // cutter or assembly replaces the tool that is in the project, changed or not. The hash keeps identical exports to one file.
     internal static string Store(byte[] bytes)
     {
         var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

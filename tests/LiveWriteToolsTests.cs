@@ -188,7 +188,10 @@ public sealed class LiveWriteToolsTests : IDisposable
         var worked = Worked();
         Assert.NotNull((string?)worked["window"]);
         Assert.Equal(0, (int)worked["before"]!);
-        Assert.Single(worked["writes"]!.AsArray());
+        Assert.Equal(FakeEncy.OneWrite(tool switch {
+            "import_project_gtc" or "install_shelf_in_project" => "import", "apply_operation_cutting" => "cutting",
+            "assign_operation_mill" => "mill-assign", "assign_operation_drill" => "drill-assign", _ => "machine-assign" }),
+            worked["writes"]!.AsArray().Select(w => (string)w!));
         Assert.DoesNotContain("ERROR", reply);
         Assert.DoesNotContain("declined", reply);
     }

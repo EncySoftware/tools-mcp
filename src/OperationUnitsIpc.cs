@@ -4,6 +4,12 @@ namespace ToolsMcp;
 
 internal static partial class EncyIpc
 {
+    /// <summary>The units of an operation by ENCY's own word, or null where it does not say.</summary>
+    private static string? OwnUnits(Handle project, string operationId) => Optional(() => {
+        var tech = project.Object("GetTechnologist");
+        return ResolveOperationUnits(tech, tech.Object("GetOperationById", operationId), "auto", verifySelection: false);
+    });
+
     private static string ResolveOperationUnits(Handle tech, Handle operation, string units, bool verifySelection = true)
     {
         if(units is "metric" or "imperial")return units;

@@ -16,6 +16,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     private readonly string _folder = Directory.CreateTempSubdirectory("tools-mcp-writes").FullName;
     private readonly FakeEncy _ency = new();
     private ApprovalText? _window;
+    private string _toolName = "Walter MC326 12";
 
     public LiveWriteApprovalTests() => Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, "1");
 
@@ -40,7 +41,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
                 JsonSerializer.Serialize(new CuttingSource("Walter", "MC326-12", 3, "P steel", "Slot milling", null, "maximum", null, null,
                     ["material", "limits"]), AuditOutput.Json)),
             "machine-assign" => (["machine-assign", "7", "metric", "slot", "12", "20", "0", "", path, FakeEncy.Slot, "42", "guid-42"], ""),
-            "mill-assign" => (["mill-assign", "7", path, FakeEncy.Slot, FakeEncy.ToolFile(_folder)], ""),
+            "mill-assign" => (["mill-assign", "7", path, FakeEncy.Slot, FakeEncy.ToolFile(_folder, _toolName, origin: "cutter-1")], ""),
             "drill-assign" => (["drill-assign", "7", path, FakeEncy.Holes, FakeEncy.ToolFile(_folder, "Walter DC150 6", 6)], ""),
             "tool-plan" => (["tool-plan", "7", "apply"], JsonSerializer.Serialize(Confirmed(), AuditOutput.Json)),
             _ => throw new ArgumentException(name)
@@ -76,7 +77,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Run(command, () => { before = [.. _ency.Writes]; return true; });
         Assert.NotNull(before); // the window did open
         Assert.Empty(before);
-        Assert.Single(_ency.Writes);
+        Assert.Equal(FakeEncy.OneWrite(command), _ency.Writes);
     }
 
     [Theory, MemberData(nameof(Commands))]
@@ -135,7 +136,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
         };
         Run("cutting", () => true);
         Assert.Contains("Another change is being", refusal?.Message);
-        Assert.Single(_ency.Writes);
+        Assert.Equal(FakeEncy.OneWrite("cutting"), _ency.Writes);
     }
 
     [Theory, MemberData(nameof(Commands))]
@@ -184,14 +185,120 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains($"Now: {FakeEncy.OldMill} · T#3 · ID 41", body);
         Assert.Contains("New: Walter MC326 12 · Ø12 mm · length 83 mm · shank Ø12 mm · teeth: 4", body);
         Assert.Contains("Holder: HSK63A ER32", body);
-        Assert.Contains("T number: 15 in the file", body);
+        // the file says 15, and ENCY does not look at it
+        Assert.Contains("T number: ENCY gives the next one after the largest in the list", body);
         foreach (string command in new[] { "machine-assign", "tool-plan" })
         {
             body = Window(command);
             Assert.Contains($"Now: {FakeEncy.OldMill} · Ø8 mm · working length 25 mm · T#3 · ID 41", body);
             Assert.Contains($"New: {FakeEncy.NewMill} · Ø12 mm · working length 30 mm · T#5 · ID 42", body);
-            Assert.Contains("ENCY copies the feed, spindle speed, coolant and holder", body);
+            Assert.Contains("ENCY copies the feed, spindle speed, coolant and holder it keeps with the tool", body);
+            Assert.Contains("for a tool that no operation uses they are often ENCY's defaults, 200 rpm and 200 mm/min", body);
         }
+        Assert.Contains("Speed, feed and coolant now: 3000 rpm · 400 mm/min · coolant 3 (Tool)", Window("machine-assign"));
+    }
+
+    // ------------------------------------------------------------------ what a tool from a file changes besides the tool
+
+    /** The file of a tool has no speeds, so ENCY puts its defaults in the place of the operation's own. */
+    [Theory]
+    [InlineData("mill-assign", "metric", "3000 rpm · 400 mm/min · coolant 3 (Tool)", "200 rpm · 200 mm/min · coolant 1 (Flood)")]
+    [InlineData("drill-assign", "metric", "1500 rpm · 150 mm/min · coolant 1 (Flood)", "200 rpm · 200 mm/min · coolant 1 (Flood)")]
+    [InlineData("mill-assign", "imperial", "3000 rpm · 10160 mm/min (400 in/min) · coolant 3 (Tool)", "200 rpm · 127 mm/min (5 in/min) · coolant 1 (Flood)")]
+    [InlineData("mill-assign", null, "3000 rpm · 400 mm/min or in/min · coolant 3 (Tool)", "200 rpm · 200 mm/min or 5 in/min · coolant 1 (Flood)")]
+    public void TheWindowSaysWhichSpeedsAreLostAndWhichCome(string command, string? units, string now, string after)
+    {
+        _ency.Units = units;
+        string body = Window(command);
+        Assert.Contains("Speed, feed and coolant now: " + now, body);
+        Assert.Contains($"After the change: {after}. These are ENCY's defaults: the tool's file has no cutting data.", body);
+    }
+
+    /** The cutter has been in the project since an earlier import. The person has set its overhang, and another operation uses it too. */
+    private void ImportBefore()
+    {
+        Run("mill-assign", () => true);
+        _ency.Operations[2].ToolId = "103";
+        _ency.Tools[^1].Overhang = 62;
+        _ency.Writes.Clear();
+    }
+
+    [Fact]
+    public void AToolOfTheSameNameIsNamedWithEveryOperationThatUsesIt()
+    {
+        Assert.DoesNotContain("already has a tool of this name", Window("mill-assign"));
+        ImportBefore();
+        string body = Window("mill-assign");
+        Assert.Contains("The project already has a tool of this name: Walter MC326 12 · T#8 · ID 103", body);
+        Assert.Contains($"  Slot roughing ({FakeEncy.Slot})", body);
+        Assert.Contains($"  Side finishing ({FakeEncy.Side})", body);
+        Assert.Contains("ENCY may replace it in these operations by the new one, with its overhang and holder", body);
+        Assert.Contains("the speed, feed and coolant that ENCY keeps with it, not the defaults", body);
+    }
+
+    /** ENCY goes by where a tool comes from, and nobody can ask it that. */
+    [Fact]
+    public void AToolThatIsThereUnderAnotherNameIsSpokenOfToo() =>
+        Assert.Contains("If the project has this tool from an earlier import under another name, ENCY replaces that one, in every operation that uses it.",
+            Window("mill-assign"));
+
+    [Theory]
+    [InlineData("speed")]
+    [InlineData("coolant")]
+    [InlineData("overhang")]
+    [InlineData("operation")]
+    public void WhatAnImportTakesAwayIsCheckedAgainBeforeTheWrite(string edited)
+    {
+        ImportBefore();
+        var reply = JsonNode.Parse(Run("mill-assign", () => {
+            // someone works in the project while the window is open
+            if (edited == "speed") _ency.Operations[0].Values["ConditionsSection.Spindle.Speed.RPM"] = 5000d;
+            if (edited == "coolant") _ency.Operations[0].Values["ConditionsSection.Coolant.Mist"] = true;
+            if (edited == "overhang") _ency.Tools[^1].Overhang = 70;
+            if (edited == "operation") _ency.Operations[2].ToolId = "42";
+            return true;
+        }))!;
+        Assert.Equal("stale", (string?)reply["status"]);
+        Assert.Empty(_ency.Writes);
+    }
+
+    [Fact]
+    public void TheReplyGivesTheOldSpeedsAndSaysHowToSetThem()
+    {
+        string reply = Run("mill-assign", () => true);
+        Assert.Contains("speed, feed and coolant were 3000 rpm · 400 mm/min · coolant 3 (Tool)", reply);
+        Assert.Contains("They are now 200 rpm · 200 mm/min · coolant 1 (Flood), ENCY's defaults: the tool's file has no cutting data.", reply);
+        Assert.Contains("apply_operation_cutting", reply);
+        Assert.DoesNotContain("already had this tool", reply);
+        reply = Run("machine-assign", () => true);
+        Assert.Contains("speed, feed and coolant were 200 rpm · 200 mm/min · coolant 1 (Flood)", reply);
+    }
+
+    [Theory]
+    [InlineData("Walter MC326 12")]
+    [InlineData("T1 slot")] // a saved assembly that was renamed since is the same tool to ENCY
+    public void TheReplySaysWhereElseTheToolWasReplaced(string name)
+    {
+        ImportBefore();
+        _toolName = name;
+        string reply = Run("mill-assign", () => true);
+        Assert.StartsWith($"Assigned project tool 103 to Slot roughing [{FakeEncy.Slot}].", reply);
+        Assert.Contains($"The project already had this tool: ENCY replaced it, with its overhang and holder, also in Side finishing [{FakeEncy.Side}].", reply);
+        Assert.Equal((100d, name), (_ency.Tools[^1].Overhang, _ency.Tools[^1].get_ToolCaption()));
+    }
+
+    /** With a machine kit ENCY adds the tool of a file to its list, gives it to no operation and tells only its log. */
+    [Theory]
+    [InlineData("mill-assign")]
+    [InlineData("drill-assign")]
+    public void AToolFileIsRefusedWhereTheProjectHasAMachineKit(string command)
+    {
+        _ency.MachineKit = true;
+        string refusal = Assert.ThrowsAny<Exception>(() => Run(command, () => true)).GetBaseException().Message;
+        Assert.Contains("machine kit", refusal);
+        Assert.Contains("install_shelf_in_project", refusal);
+        Assert.Null(_window);
+        Assert.Empty(_ency.Writes);
     }
 
     [Fact]
@@ -223,6 +330,12 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains("Станет: 5000 об/мин · 800 мм/мин", body);
         Assert.Contains("Не проверено для этой операции: материал, пределы станка и оснастки", body);
         Assert.Equal(("Применить", "Отмена"), (_window!.Apply, _window.Cancel));
+        ImportBefore();
+        body = Window("mill-assign", russian: true);
+        Assert.Contains("Обороты, подача и СОЖ сейчас: 200 об/мин · 200 мм/мин · СОЖ 1 (Flood)", body);
+        Assert.Contains("Это значения ENCY по умолчанию: в файле инструмента режимов нет.", body);
+        Assert.Contains("В проекте уже есть инструмент с таким именем: Walter MC326 12 · T#8 · ID 103", body);
+        Assert.Contains("ENCY может заменить его в этих операциях новым, вместе с вылетом и держателем", body);
     }
 
     /** A name is data from a file or a site: it must not look like a line of the window. */
@@ -241,14 +354,14 @@ public sealed class LiveWriteApprovalTests : IDisposable
     [Fact]
     public void TheRepliesOfMadeChangesStayAsTheyWere()
     {
-        Assert.Equal($"Assigned project tool 103 to Slot roughing [{FakeEncy.Slot}].", Run("mill-assign", () => true));
-        Assert.Equal($"Slot roughing [{FakeEncy.Slot}] →  T#5 {FakeEncy.NewMill}", Run("machine-assign", () => true));
         var cutting = JsonNode.Parse(Run("cutting", () => true))!;
         Assert.Equal("applied", (string?)cutting["status"]);
         Assert.Equal(3000, (double?)cutting["before"]!["speed"]!["value"]);
         Assert.Equal(5000, (double?)cutting["actual"]!["speed"]!["value"]);
         Assert.Equal(800, (double?)cutting["actual"]!["feed"]!["value"]);
         Assert.True((bool?)cutting["readBack"]);
+        Assert.StartsWith($"Assigned project tool 103 to Slot roughing [{FakeEncy.Slot}].", Run("mill-assign", () => true));
+        Assert.StartsWith($"Slot roughing [{FakeEncy.Slot}] →  T#5 {FakeEncy.NewMill}", Run("machine-assign", () => true));
         string import = Run("import", () => true);
         Assert.StartsWith("ENCY PID 7 | Project: " + FakeEncy.ProjectPath, import);
         Assert.Contains("Installed: 2", import);

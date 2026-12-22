@@ -121,10 +121,12 @@ public class ProjectToolChangePlanTests
     [Fact] public void ThePreviewSaysWhatEncyChangesBesidesTheTool() {
         var classic=Row(Change());
         var kit=classic with {After=Binding("new") with {Source="machineMagazine"}};
-        Assert.Contains("feed, spindle speed, coolant and holder",ProjectToolChangePlan.SideEffects([classic]));
+        Assert.Contains("feed, spindle speed, coolant and holder it keeps with the tool",ProjectToolChangePlan.SideEffects([classic]));
+        Assert.Contains("ENCY's defaults",ProjectToolChangePlan.SideEffects([classic]));
         Assert.DoesNotContain("Auto",ProjectToolChangePlan.SideEffects([classic]));
         Assert.Contains("correctors to Auto",ProjectToolChangePlan.SideEffects([kit]));
         Assert.Contains("СОЖ",ProjectToolChangePlan.SideEffectsRu([classic.After!.Source,kit.After!.Source]));
+        Assert.Contains("по умолчанию",ProjectToolChangePlan.SideEffectsRu([classic.After!.Source]));
         Assert.Contains("Auto",ProjectToolChangePlan.SideEffectsRu([classic.After!.Source,kit.After!.Source]));
         Assert.Null(ProjectToolChangePlan.SideEffects([classic with {After=null}]));
     }

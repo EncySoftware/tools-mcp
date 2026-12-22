@@ -234,7 +234,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         });
     }
 
-    [McpServerTool(Name="assign_installed_operation_tool"),Description("Assign an already installed project or magazine tool, without import. Confirm the target with the user. Repeat the exact search dimensions, ID and Identity from find_tools_for_selected_operation. Does not save the project." + LiveProjectChangeTools.Asks)]
+    [McpServerTool(Name="assign_installed_operation_tool"),Description("Assign an already installed project or magazine tool, without import. Confirm the target with the user. Repeat the exact search dimensions, ID and Identity from find_tools_for_selected_operation. With a tool of the project's list ENCY also overwrites the operation's speed, feed and coolant; the reply gives the old ones. Does not save the project." + LiveProjectChangeTools.Asks)]
     public Task<string> AssignInstalledOperationTool(int processId,string projectPath,string operationId,string toolId,string identity,
         string operationUnits,string mode,double widthMm,double depthMm,double breakthroughMm=0,double? innerRadiusMm=null,
         CancellationToken cancellationToken = default) =>
@@ -243,7 +243,10 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         WritesOff() is { } off ? Task.FromResult(off) :
         Write("machine-assign",processId,[.. GeometryArgs(operationUnits,mode,widthMm,depthMm,breakthroughMm,innerRadiusMm),projectPath,operationId,toolId,identity],new(operationId,"notApplied"),cancellationToken);
 
-    [McpServerTool(Name="assign_operation_mill"),Description("After user confirmation, assign the selected catalogue end mill or saved assembly to the selected milling operation. Use IDs from get_milling_operation and find_operation_mills. Does not save the project." + LiveProjectChangeTools.Asks)]
+    private const string Overwrites = " ENCY also overwrites the operation's speed, feed and coolant, and where the project already has this tool it replaces it "
+        + "in every operation that uses it; the reply gives the old values and names those operations.";
+
+    [McpServerTool(Name="assign_operation_mill"),Description("After user confirmation, assign the selected catalogue end mill or saved assembly to the selected milling operation. Use IDs from get_milling_operation and find_operation_mills. Does not save the project." + Overwrites + LiveProjectChangeTools.Asks)]
     public Task<string> AssignOperationMill(int processId,string projectPath,string operationId,string componentId,string? libraryId=null,string? assemblyId=null,
         CancellationToken cancellationToken = default) =>
         AssignCutter(true,processId,projectPath,operationId,componentId,libraryId,assemblyId,cancellationToken);
@@ -251,7 +254,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
     [McpServerTool(Name = "assign_operation_drill"), Description(
         "Import one selected drill or saved warehouse assembly and assign it to the selected ENCY drilling operation. " +
         "Confirm the change with the user first. Use the processId, projectPath and operationId from get_drilling_operation " +
-        "and the componentId, optional libraryId and assemblyId from find_operation_drills. Does not save the project." + LiveProjectChangeTools.Asks)]
+        "and the componentId, optional libraryId and assemblyId from find_operation_drills. Does not save the project." + Overwrites + LiveProjectChangeTools.Asks)]
     public Task<string> AssignOperationDrill(int processId, string projectPath, string operationId, string componentId,
         string? libraryId = null, string? assemblyId = null, CancellationToken cancellationToken = default) =>
         AssignCutter(false,processId,projectPath,operationId,componentId,libraryId,assemblyId,cancellationToken);
