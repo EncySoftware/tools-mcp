@@ -10,66 +10,132 @@ that library through the Tools catalogue extension. It is the tools.encycam.com 
 
 Version 0.13.2 fixes tool assignments in ENCY projects, handles published cutting ranges and keeps in-progress downloads readable when a link expires. Internal turning uses radial cut depth and axial reach separately. The minimum bore diameter for internal turning is 1 mm.
 
+## What you can ask for
+
+Your agent picks the tools; the tables show what there is, by what you want done. Whatever asks the site - the catalogue, your
+shelves, a file - runs with your sign-in. The calculators and most of the commands for the open ENCY project need none.
+
+### Find a tool
+
+| Tool | What it does |
+|---|---|
+| `find_components` | Searches every kit and catalogue the account can see: words or a designation, kit, class code, family, machine type, maker, coating, coolant, shank, diameter range, what fits a given component, only what can go into a kit, and sorting. A thread is found however a catalogue writes it (`M10`, `1/4-20 UNC`, `thread=`, `pitchMm=`), and a whole part number with `exact=true`. A row gives the id, class, size, whether it can go into a kit, the files, and "goes into N, takes M" - with "no connection" where the maker gives no shank. At most 50 rows a page. |
+| `search_options` | The values the search filters can take for the current search: classes with codes, families, makers, coatings, coolant, shanks and the diameter range. |
+| `bulk_lookup_articles` | Looks up a list of up to 200 part numbers: which are in the catalogue, which have several candidates and which were not found. |
+| `describe_component` | One component by id: every parameter its supplier publishes, its connection, and which files exist. |
+| `compare_components` | Two to four components side by side, parameter by parameter, with the differences marked. |
+| `find_component_analogs` | What could stand in for a component, from the same maker or another: candidates ranked by how well they match, with what differs. |
+| `list_kits` | Our ready kits and the supplier catalogues, with items, how many can go into a kit, and downloads. A supplier catalogue is marked as one: pick from it with `find_components`. |
+| `describe_kit` | One kit or catalogue: its description, its classes with codes and counts, and for our own kits every item with its parameters. |
+
+### Put it together
+
+| Tool | What it does |
+|---|---|
+| `what_fits` | What a component goes into and what it takes, with totals. |
+| `check_fit` | Which of 2 to 50 hand-picked components takes which, checked before they are built. |
+| `find_adapter_chain` | Finds a direct fit or a shortest chain of catalogued adapters between two component IDs, in either order. Resolve part numbers with `find_components` first. |
+| `assemble_to_spindle` | The chain up to the part that mounts in the machine, with the number of other choices at each step, or why it stopped. Given the machine's spindle or turret station (HSK63, HSK-F63, HSK-T63, SK40, CAT40, BT40, Capto C6, VDI40, BMT55...), the shortest chain that ends on it, of parts that can all go into a kit wherever there is one. A turret block is the chain's last part. |
+| `build_assembly_to_spindle` | The same chain worked out as a tool ready to keep on a shelf: its parts from the spindle down, the estimated gauge length, how rigid the stickout is, and whether the cutter is long enough for the depth you name. |
+
+### Choose tools for an operation
+
+| Tool | What it does |
+|---|---|
+| `find_tools_for_operation` | Tools for one operation from its dimensions in mm, before ENCY is opened: drilling, milling, countersinking, tapping, thread milling, reaming, turning, grooving and parting. It asks for the dimensions that are missing and says what it could not check. |
+| `find_operation_drills` | Search by hole diameter and depth in mm. Returns compatible working lengths, matching personal assemblies first, and permitted supplier data for the requested material. Choose tip, full-diameter blind, or through depth with breakout. |
+| `find_operation_mills` | Slot and shoulder milling. Enter available cutter width, depth and optionally the smallest inside corner radius and spindle interface. Larger fitting square end mills are shown first within each source. Follow `nextCursor` while `hasMore` is true. |
+| `plan_tools_for_operations` | Plan tools for a sequence before creating operations. Supply an operation ID, geometry and machine for each step. It looks for a shared set within the catalogue pages requested and reports unanswered questions or additional pages. |
+
+### Speeds and feeds
+
+| Tool | What it does |
+|---|---|
+| `get_cutting_data` | Reads the manufacturer's cutting table for a component, optionally filtered by material group or material number. |
+| `get_cutting_stats` | What shops have recorded for a component, without names: the median and the range of cutting speed, feed per tooth and depths of cut for each material and operation. |
+| `review_cutting_conditions` | Match the supplier's article or series to the pass material, operation, axial/radial engagement and coolant. Review derived fixed pairs against documented machine limits and the rated components in a personal assembly. Staff access required. |
+| `save_personal_cutting_setting` | Keep an operator-confirmed fixed RPM and feed with a test date and source for the exact personal setup. |
+
+### Calculate
+
+These need no sign-in: they work from the numbers you give.
+
+| Tool | What it does |
+|---|---|
+| `calculate_cutting` | Spindle speed, table feed, chip thinning, removal rate, power and torque of a milling pass, with a warning where it is more than the machine has. |
+| `check_assembly_clearance` | Whether an assembly will do: its stickout against the reach you need, how deep the shank is clamped, the risk of deflection, and the magazine's length and diameter limits. |
+| `plan_linked_operations` | The steps a thread, a reamed hole, a pocket or a bore takes, in order and with their sizes - the tap drill, the reaming allowance - ready for `find_tools_for_operation`. |
+
+### Keep tools on your shelves
+
+A shelf is a library in your account. Every reply that leaves something in one ends with how to open it in ENCY: the Tools
+catalogue extension lists the account's libraries.
+
 | Tool | What it does |
 |---|---|
 | `whoami` | Who the agent works as: the account whose supplier catalogues and libraries it sees. |
-| `list_kits` | Our ready kits and the supplier catalogues, with items, how many can go into a kit, and downloads. A supplier catalogue is marked as one: pick from it with `find_components`. |
-| `describe_kit` | One kit or catalogue: its description, its classes with codes and counts, and for our own kits every item with its parameters. |
-| `download_kit` | Saves one of **our** kits' files (`.mKit` / `.db`). It refuses a supplier catalogue: its file is raw catalogue data, which ENCY cannot open. |
-| `find_components` | Searches every kit and catalogue the account can see: words or a designation, kit, class code, family, machine type, maker, coating, coolant, shank, diameter range, what fits a given component, only what can go into a kit, and sorting. A thread is found however a catalogue writes it (`M10`, `1/4-20 UNC`, `thread=`, `pitchMm=`), and a whole part number with `exact=true`. A row gives the id, class, size, whether it can go into a kit, the files, and "goes into N, takes M" - with "no connection" where the maker gives no shank. At most 50 rows a page. |
-| `search_options` | The values the search filters can take for the current search: classes with codes, families, makers, coatings, coolant, shanks and the diameter range. |
-| `describe_component` | One component by id: every parameter its supplier publishes, its connection, and which files exist. |
-| `what_fits` | What a component goes into and what it takes, with totals. |
-| `assemble_to_spindle` | The chain up to the part that mounts in the machine, with the number of other choices at each step, or why it stopped. Given the machine's spindle or turret station (HSK63, HSK-F63, HSK-T63, SK40, CAT40, BT40, Capto C6, VDI40, BMT55...), the shortest chain that ends on it, of parts that can all go into a kit wherever there is one. A turret block is the chain's last part. |
-| `check_fit` | Which of 2 to 50 hand-picked components takes which, checked before they are built. |
-| `save_component_file` | Saves the supplier's STEP model, drawing or photo, named after the component. |
-| `build_kit` | Builds the chosen components plus custom tools into one `.mKit` and saves it. Up to 500. An insert picked with the holder it seats in gives the holder its corner radius. |
-| `build_gtc_package` | The chosen components as a GTC package - ISO 13399 p21 data, 3D models and pictures - for ENCY Equipment → Load GTC and other systems that read GTC. Only supplier catalogues' components with a GTC class go in; our own are left out and counted. Up to 500. |
-| `build_custom_tool` | A tool the catalogue lacks, built by its numbers as an `.mKit`: drill, end mill (with a corner radius), ball nose, torus, face mill, spot or centre drill, countersink, chamfer mill, tap, reamer. A size may be given as a setup sheet writes it (`1/4in`, `#7`, `F`) and a tap by its thread (`M10`, `1/4-20 UNC`). |
 | `list_libraries` | The person's libraries, with how many items each holds and how many of them are gone from the catalogue. |
 | `show_library` | What a library holds, marking items the supplier has since withdrawn. |
 | `create_library` | Creates a library, empty or with items. A library of the same name stops it unless `force=true`. |
 | `add_to_library` | Adds components, custom tools and assemblies (`assemblies=[...]`) to a library and keeps what it holds. |
 | `create_assembly` | Keeps a tool as it stands built at the machine - cutter in collet in chuck - as one item: its parts in the order they fit (the machine end first), T number, place, spindle (MAIN/SUB) and measured gauge length. |
+| `update_assembly` | Changes the name, T number, place, spindle or measured gauge length of a saved assembly. |
 | `remove_from_library` | Takes the named items out - components, custom tools, assemblies by their id - and keeps every other item as it is. Only on the person's request. |
 | `rename_library` | Renames a library. |
 | `delete_library` | Deletes a library for good. Only on the person's explicit request. |
-| `export_shelf_gtc` | Exports the available catalogue parts of saved assemblies to a GTC zip. |
-| `list_project_tools` | Local Windows stdio: read a running ENCY project's actual magazines, positions and tool captions. With multiple instances specify the process ID. |
-| `install_shelf_in_project` | Local Windows: install a saved shelf directly, returning magazine positions and the actual adapters from cutter to machine. Writes only when `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES=1` is set; otherwise it refuses. |
-| `apply_operation_cutting` | Local Windows: apply a speed and feed from a numbered article condition to a specific operation in the open project. Select the endpoint, units and project measurement system. Applying writes only when `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES=1` is set; the preview always runs. |
-| `list_tool_operations` | Local Windows: find operation names and IDs by magazine and tool position. |
-| `import_project_gtc` | Local Windows stdio: import a GTC zip (absolute path) into the indicated open project. Pass the PID and project path from `list_project_tools`. Reports the created library, actual slots and skipped tools. Save in ENCY to keep the changes. Writes only when `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES=1` is set; otherwise it refuses. |
-| `export_library` | Saves a library as one `.mKit`. |
-| `export_tool_list` | Saves the library's ENCY tool list as a `.tom` file and reports how many assemblies were exported or omitted. |
-| `export_assembly` | Downloads one saved assembly as an ENCY `.sc12tool` file. |
-| `update_assembly` | Changes the name, T number, place, spindle or measured gauge length of a saved assembly. |
-| `find_adapter_chain` | Finds a direct fit or a shortest chain of catalogued adapters between two component IDs, in either order. Resolve part numbers with `find_components` first. |
-| `plan_tools_for_operations` | Plan tools for a sequence before creating operations. Supply an operation ID, geometry and machine for each step. It looks for a shared set within the catalogue pages requested and reports unanswered questions or additional pages. |
-| `remember_project_tool_answers` (local Windows) | Save or forget shop-supplied dimensions by operation ID on this computer. A change of the saved project or job geometry invalidates those answers. |
-| `plan_project_tools` (local Windows) | Read the project's assigned tooling and geometry, fill missing dimensions by operation ID, and plan reuse in operation order. The project question list groups operations by missing field and machine/setup. Pass one setupAnswers entry per machine to fill missing material and spindle values. The result includes inputs for previewing installed replacements and identifies catalogue and personal shelf choices that still need installation. |
-| `plan_project_tools` (local Windows) | Read the project's assigned tooling and geometry, fill missing dimensions by operation ID, and plan reuse in operation order. The result includes inputs for previewing installed replacements and identifies catalogue and personal shelf choices that still need installation. |
-| `review_cutting_conditions` | Match the supplier's article or series to the pass material, operation, axial/radial engagement and coolant. Review derived fixed pairs against documented machine limits and the rated components in a personal assembly. Staff access required. |
-| `save_personal_cutting_setting` | Keep an operator-confirmed fixed RPM and feed with a test date and source for the exact personal setup. |
-| `get_operation_cutting_context` (local Windows) | Inspect the current ENCY modes and units. Use `apply_operation_cutting` with `previewOnly=true` before applying a reviewed condition or personal correction. |
-| `find_tools_for_operation` | Plan drilling, slot/shoulder milling, countersinking, metric tapping and reaming before opening ENCY. Pass known dimensions in mm. The response lists missing geometry or returns matches. Hole finishing screens catalogue geometry and identifies unchecked constraints. |
-| `find_operation_mills` | Slot and shoulder milling. Enter available cutter width, depth and optionally the smallest inside corner radius and spindle interface. Larger fitting square end mills are shown first within each source. Follow `nextCursor` while `hasMore` is true. |
-| `get_milling_operation` (local Windows) | Read the selected operation and recognized feature height and inside radius; unknown dimensions require input. |
-| `preview_project_tool_changes` (local Windows) | Preview replacements by installed tool ID and identity for each operation. Use the preview ID to simulate the proposed changes on a copy. |
-| `apply_project_tool_changes` (local Windows, opt-in) | Disabled by default. To enable, set `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES=1` in the local MCP process environment and restart it. One independent, scrollable Windows dialog shows every before/after pair. The operator has 30 minutes to respond, separate from the four-minute ENCY IPC timeout. Closing the dialog or cancelling the request before writing reports notApplied. After approval the worker revalidates the fingerprint and each assignment. On failure, the report lists per-operation outcomes, including uncertain results. Previously completed changes remain in memory. |
-| `simulate_project_tool_assemblies` (local Windows) | Recalculate and fast-simulate a temporary copy and report ENCY's error flags (holder and machine collisions are not checked: ENCY's API simulates only fast) of a saved project or supplied snapshot. Provide changes and previewId to simulate a proposed plan on its saved baseline. The result identifies the checked file by SHA-256. Report actual status per operation. The open project is untouched. |
-| `audit_project_tools` (local Windows) | Review all project operations, assigned tools, groups of holes, missing geometry and reasons a tool fails. Pass a personal library ID to compare recorded tools and magazine positions. |
-| `export_project_setup_sheet` (local Windows) | Save the open project's tooling setup sheet as a CSV for the operator. |
-| `find_tools_for_selected_operation` (local Windows) | Search installed tools, then matching personal assemblies and catalogue tools. Specify ENCY units. Recognized geometry comes from the selected project. Supply missing dimensions or confirm there is no inside corner. Each match reports required and available reach. |
-| `assign_installed_operation_tool` (local Windows) | Assign an existing project tool or magazine node, without importing it again. Rechecks the project, operation, geometry and tool identity. Writes only when `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES=1` is set; otherwise it refuses. |
-| `assign_operation_mill` (local Windows) | Import the selected end mill or warehouse assembly into the selected milling operation after confirmation. Writes only when `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES=1` is set; otherwise it refuses. |
-| `find_operation_drills` | Search by hole diameter and depth in mm. Returns compatible working lengths, matching personal assemblies first, and permitted supplier data for the requested material. Choose tip, full-diameter blind, or through depth with breakout. |
-| `get_drilling_operation` (local Windows) | Read the selected ENCY drilling cycle, hole dimensions and workpiece material when set. Supply the project's displayed units. |
-| `assign_operation_drill` (local Windows) | After confirming the target operation and drill, assign the selected component or saved assembly in the open project. Pass its IDs from the search and operation readout. Writes only when `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES=1` is set; otherwise it refuses. |
-| `get_cutting_data` | Reads the manufacturer's cutting table for a component, optionally filtered by material group or material number. |
+| `audit_warehouse_shelf` | Goes through a shelf for trouble: two tools on one T number or pocket, parts gone from the catalogue, assemblies that do not fit the spindle you name, the same tool twice. |
+| `check_shelf_assembly_gap` | The joint between two neighbouring parts of a saved assembly: the connections on both sides, the adapters that close it, and which of them the shelf holds. |
+| `find_shelf_replacements` | What could replace a component on a shelf, also one that is gone from the catalogue, with what differs. |
 
-Every reply that leaves something in a library ends with how to open it in ENCY: the Tools catalogue extension
-lists the account's libraries.
+### Take a file with you
+
+| Tool | What it does |
+|---|---|
+| `build_kit` | Builds the chosen components plus custom tools into one `.mKit` and saves it. Up to 500. An insert picked with the holder it seats in gives the holder its corner radius. |
+| `build_gtc_package` | The chosen components as a GTC package - ISO 13399 p21 data, 3D models and pictures - for ENCY Equipment → Load GTC and other systems that read GTC. Only supplier catalogues' components with a GTC class go in; our own are left out and counted. Up to 500. |
+| `build_custom_tool` | A tool the catalogue lacks, built by its numbers as an `.mKit`: drill, end mill (with a corner radius), ball nose, torus, face mill, spot or centre drill, countersink, chamfer mill, tap, reamer. A size may be given as a setup sheet writes it (`1/4in`, `#7`, `F`) and a tap by its thread (`M10`, `1/4-20 UNC`). |
+| `download_kit` | Saves one of **our** kits' files (`.mKit` / `.db`). It refuses a supplier catalogue: its file is raw catalogue data, which ENCY cannot open. |
+| `save_component_file` | Saves the supplier's STEP model, drawing or photo, named after the component. |
+| `export_library` | Saves a library as one `.mKit` and says how many of its parts are gone from the catalogue. |
+| `export_shelf_gtc` | The catalogue parts of a shelf's saved assemblies as one GTC package, with what was left out and why. |
+| `export_tool_list` | Saves the library's ENCY tool list as a `.tom` file and reports how many assemblies were exported or omitted. |
+| `export_assembly` | Saves one saved assembly as an ENCY `.sc12tool` file. |
+
+### Look into the open ENCY project
+
+On the Windows computer where ENCY has the project open; the hosted server does not have these. They need no sign-in, except
+where a row says so.
+
+| Tool | What it does |
+|---|---|
+| `list_project_tools` | Read a running ENCY project's actual magazines, positions and tool captions. With multiple instances specify the process ID. |
+| `list_tool_operations` | Find operation names and IDs by magazine and tool position. |
+| `get_drilling_operation` | Read the selected ENCY drilling cycle, hole dimensions and workpiece material when set. Supply the project's displayed units. |
+| `get_milling_operation` | Read the selected operation and recognized feature height and inside radius; unknown dimensions require input. |
+| `get_selected_hole_features` | The holes ENCY recognizes in the selected geometry, before there is an operation: each stage with its depth, the entrance and the thread, in mm. |
+| `get_operation_cutting_context` | An operation's current speed and feed with their units, its material, machine and tool. Use `apply_operation_cutting` with `previewOnly=true` before applying a reviewed condition or personal correction. |
+| `find_tools_for_selected_operation` | Search installed tools, then matching personal assemblies and catalogue tools. Specify ENCY units. Recognized geometry comes from the selected project. Supply missing dimensions or confirm there is no inside corner. Each match reports required and available reach. Needs the sign-in. |
+| `audit_project_tools` | Review all project operations, assigned tools, groups of holes, missing geometry and reasons a tool fails. Pass a personal library ID to compare recorded tools and magazine positions; that needs the sign-in. |
+| `plan_project_tools` | Read the project's assigned tooling and geometry, fill missing dimensions by operation ID, and plan reuse in operation order. The project question list groups operations by missing field and machine/setup. Pass one setupAnswers entry per machine to fill missing material and spindle values. The result includes inputs for previewing installed replacements. With `includeCatalogue` it also looks for catalogue and personal shelf choices that still need installation; that needs the sign-in. |
+| `remember_project_tool_answers` | Save or forget shop-supplied dimensions by operation ID on this computer. A change of the saved project or job geometry invalidates those answers. |
+| `export_project_setup_sheet` | Save the open project's tooling setup sheet as a CSV for the operator. |
+| `preview_project_tool_changes` | Preview replacements by installed tool ID and identity for each operation. Use the preview ID to simulate the proposed changes on a copy. |
+| `simulate_project_tool_assemblies` | Recalculate and fast-simulate a temporary copy of the saved project, or of a snapshot you name, and report ENCY's error flags for each operation. Holder and machine collisions are not checked: ENCY's API simulates only fast. Provide changes and previewId to simulate a proposed plan on its saved baseline. The result identifies the checked file by SHA-256. The open project is untouched. |
+
+### Change the open ENCY project
+
+On the same computer, and off by default: these write only when `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES=1` is set in the local MCP
+process environment (restart it after); otherwise they refuse. None of them saves the project: save it in ENCY to keep the changes.
+
+| Tool | What it does |
+|---|---|
+| `install_shelf_in_project` | Install a saved shelf directly, returning magazine positions and the actual adapters from cutter to machine. Needs the sign-in. |
+| `import_project_gtc` | Import a GTC zip (absolute path) into the indicated open project. Pass the PID and project path from `list_project_tools`. Reports the created library, actual slots and skipped tools. |
+| `assign_installed_operation_tool` | Assign an existing project tool or magazine node, without importing it again. Rechecks the project, operation, geometry and tool identity. |
+| `assign_operation_drill` | After confirming the target operation and drill, assign the selected component or saved assembly in the open project. Pass its IDs from the search and operation readout. Needs the sign-in. |
+| `assign_operation_mill` | Import the selected end mill or warehouse assembly into the selected milling operation after confirmation. Needs the sign-in. |
+| `apply_operation_cutting` | Apply a speed and feed from a numbered article condition to a specific operation in the open project. Select the endpoint, units and project measurement system. The preview (`previewOnly=true`) always runs. Needs the sign-in. |
+| `apply_project_tool_changes` | Assign the replacements of a preview, all in one go; it is listed only with the setting above. One independent, scrollable Windows dialog shows every before/after pair. The operator has 30 minutes to respond, separate from the four-minute ENCY IPC timeout. Closing the dialog or cancelling the request before writing reports notApplied. After approval the worker revalidates the fingerprint and each assignment. On failure, the report lists per-operation outcomes, including uncertain results. Previously completed changes remain in memory. |
 
 ## What it looks like
 
@@ -111,7 +177,8 @@ During NuGet indexing you can also install the `.nupkg` attached to the
 **Sign-in.** `tools-mcp login` opens the ENCY sign-in page in your browser.
 - Use the same account as on tools.encycam.com.
 - The tool keeps only a refresh token, in `%APPDATA%\tools-mcp\auth.json`, and never sees your password.
-- Supplier catalogues are visible only to ENCY staff accounts (an encycam.com, encycam.io or sprut.ru address, or the ENCY company); any other sign-in sees ENCY's own open kits, as a guest does. Every tool needs the sign-in.
+- Supplier catalogues are visible only to ENCY staff accounts (an encycam.com, encycam.io or sprut.ru address, or the ENCY company); any other sign-in sees ENCY's own open kits, as a guest does.
+- The calculators and most of the commands for the open ENCY project work without it: the tables above say which.
 
 **Something not working?** Run `tools-mcp doctor`. It prints one line per check:
 - the sign-in;
@@ -156,7 +223,7 @@ never written over: a second `Kit.mKit` becomes `Kit (2).mKit`. The hosted serve
   - A kit or a library holds at most 500 items, as the server allows.
 - **Change or delete a library you did not ask about.**
 - **Overwrite a file.**
-- **Work without a sign-in.**
+- **Reach the catalogue or a shelf without a sign-in.**
 
 ## Settings
 
@@ -166,6 +233,7 @@ never written over: a second `Kit.mKit` becomes `Kit (2).mKit`. The hosted serve
 | `TOOLS_TOKEN` | a ready access token instead of the stored sign-in, for debugging and CI. It lives minutes. |
 | `TOOLS_CLIENT_ID`, `TOOLS_KEYCLOAK_TOKEN_ENDPOINT` | another Keycloak client or server |
 | `TOOLS_AUTH_FILE` | where the refresh token is kept (tests) |
+| `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES` | `1` lets the commands that change the open ENCY project write; without it they refuse |
 
 ## Hosted server (for Hermes)
 
@@ -210,7 +278,7 @@ tools server it answers at **`https://tools.encycam.com/mcp`**.
     cp deploy/tools-mcp.env.example /opt/tools-mcp/tools-mcp.env && chmod 600 /opt/tools-mcp/tools-mcp.env
     install -m 0644 deploy/tools-mcp.service /etc/systemd/system/
     systemctl daemon-reload && systemctl enable tools-mcp
-    sh deploy/update.sh 0.11.3
+    sh deploy/update.sh <version>
 
 The unit logs to the journal namespace `tools`, which `/etc/systemd/journald@tools.conf` (`deploy/journald@tools.conf`
 in tools-encycam-com) keeps 14 days. Then put `deploy/nginx-tools-mcp.conf` into the site's `server` block
@@ -228,7 +296,7 @@ The design and the plan it was built from are in `docs/superpowers/`.
 
 ## Releases
 
-Push a version tag (`v0.1.0`). `publish-tool.yml` then:
+Push a version tag (`v<version>`). `publish-tool.yml` then:
 - tests;
 - packs with that version;
 - attaches the package to the GitHub release;

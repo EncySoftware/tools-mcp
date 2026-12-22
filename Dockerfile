@@ -1,6 +1,6 @@
 # The hosted tools-mcp (`tools-mcp serve`): the dotnet tool exactly as published on nuget.org, on the ASP.NET Core
 # runtime. Nothing is compiled on the server: its memory belongs to the backend.
-#   docker build --pull --build-arg VERSION=0.2.0 -t tools-mcp:0.2.0 https://github.com/EncySoftware/tools-mcp.git#v0.2.0
+#   docker build --pull --build-arg VERSION=<version> -t tools-mcp:<version> https://github.com/EncySoftware/tools-mcp.git#v<version>
 FROM alpine:3.20 AS package
 ARG VERSION
 RUN test -n "$VERSION" \
