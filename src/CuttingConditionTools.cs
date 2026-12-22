@@ -18,7 +18,8 @@ public partial class ComponentTools
         "Returns publisher ranges, conversions, checked limits and separately the caller's private tested corrections. Staff permission required.")]
     public Task<string> ReviewCuttingConditions(string id,CuttingPass context) => Replies.WithToken(tokens,async token=>{
         if(Ids.Of(id) is not { } cid)return Ids.NotAComponent(id);
-        return (await api.ReviewCutting(cid,context,token)).ToJsonString();
+        try{return (await api.ReviewCutting(cid,context,token)).ToJsonString();}
+        catch(ToolsHttpException e) when(Replies.IsNotFound(e)){return NoConditions(cid,context);}
     });
 
     [McpServerTool(Name="save_personal_cutting_setting"),Description(
@@ -29,6 +30,12 @@ public partial class ComponentTools
         string source,DateOnly verifiedOn,bool confirmed=false) => Replies.WithToken(tokens,async token=>{
         if(Ids.Of(id) is not { } cid)return Ids.NotAComponent(id);
         if(!confirmed)return "ERROR: confirm the personally tested speed/feed, context, date and source.";
-        return (await api.SavePersonalCutting(cid,new(context,conditionKey,rpm,feedMmMin,source,verifiedOn,true),token)).ToJsonString();
+        try{return (await api.SavePersonalCutting(cid,new(context,conditionKey,rpm,feedMmMin,source,verifiedOn,true),token)).ToJsonString();}
+        catch(ToolsHttpException e) when(Replies.IsNotFound(e)){return NoConditions(cid,context);}
     });
+
+    /** The site does not say which of them it is; get_cutting_stats words it the same way. */
+    private static string NoConditions(string id,CuttingPass context) =>
+        $"ERROR: cutting conditions for component {id} are unavailable. Check the component id"+
+        (context.AssemblyId==null?" and":", the assembly id and")+" the account's access to cutting data.";
 }

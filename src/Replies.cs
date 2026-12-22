@@ -44,9 +44,17 @@ internal static class Replies
     public static string Explain(ToolsHttpException e, string signInFix)
     {
         if (e.Status == 401) return "ERROR: the sign-in has expired or was refused - " + signInFix;
+        if (IsNotFound(e)) return "ERROR: not found - an id is wrong, or it names something this account cannot see";
         string reason = ServerMessage(e.Body);
         return "ERROR: " + (reason.Length > 0 ? reason : "tools.encycam.com answered " + e.Status);
     }
+
+    /// <summary>
+    /// The site's 404 for an id, which it gives for one that names nothing and for one that names what the account may not
+    /// see. Its words for the two have differed by route and by release: the difference is not for a reply to pass on.
+    /// </summary>
+    public static bool IsNotFound(ToolsHttpException e) =>
+        e.Status == 404 && ServerMessage(e.Body) is "" or "404 NOT_FOUND" or "not found" or "component not found";
 
     /// <summary>The "message" of the backend's error JSON ({"status":400,"message":"…"}), else the body itself.</summary>
     public static string ServerMessage(string body)

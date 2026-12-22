@@ -96,7 +96,8 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             if (Ids.Of(id) is not { } cid) return Ids.NotAComponent(id);
             if (page < 1) return "ERROR: page must be at least 1.";
             var compat = await api.GetCompat(cid, token);
-            if (compat?.ArticleCutting is { Count: > 0 } article)
+            if (compat == null) return NoComponent(cid);
+            if (compat.ArticleCutting is { Count: > 0 } article)
             {
                 var query = material?.Trim() ?? "";
                 var matches = article.Select((row, index) => (row, condition: index + 1)).Where(entry => entry.row.Material.Contains(query, StringComparison.OrdinalIgnoreCase)

@@ -39,6 +39,7 @@ public class ComponentToolsTests : IDisposable
     {
         var feeds = new Dictionary<string, double> { ["Slot"] = 0.0239 };
         var speeds = new Dictionary<string, long> { ["Slot"] = 191 };
+        _api.Compats[G("c1")] = new Compat(null, null, [], 0, [], [], 0, null);
         _api.Cutting = new CuttingData("SER", "maker.pdf", 6, 5.9, 2, ["Slot"],
             [new("STEEL", "180 HB", ["1.0503"], 100, 4000, feeds, speeds),
              new("ALUMINIUM", null, [], 200, 8000, feeds, speeds)], new Dictionary<string,string> { ["Slot"] = "Full slot" }, null);
@@ -47,6 +48,62 @@ public class ComponentToolsTests : IDisposable
             Assert.Contains(term, reply);
         Assert.DoesNotContain("ALUMINIUM", reply);
         Assert.Contains("No matching material", await Tools().GetCuttingData(G("c1"), "Titanium"));
+    }
+
+    private static ToolsHttpException NotFound(string siteSays) =>
+        new(404, $$"""{"status":404,"message":"{{siteSays}}"}""");
+
+    /** An id that is wrong read as a part whose maker publishes no table, and an agent looked no further. */
+    [Fact]
+    public async Task CuttingDataOfAPartThatIsNotThereSaysThatItIsNot()
+    {
+        Assert.Equal($"ERROR: no component {G("gone")} - the id is wrong or it is in a catalogue this account cannot see",
+            await Tools().GetCuttingData(G("gone")));
+
+        _api.Compats[G("c1")] = new Compat(null, null, [], 0, [], [], 0, null);
+        Assert.StartsWith("No manufacturer's cutting table is available", await Tools().GetCuttingData(G("c1")));
+    }
+
+    /**
+     * The site answers 404 where the account may not read cutting data and where it may not see the part, and tells
+     * neither from a wrong id: it gives no reason at all, or says "component not found".
+     */
+    [Theory]
+    [InlineData("404 NOT_FOUND")]
+    [InlineData("component not found")]
+    public async Task CuttingConditionsThatAreNotOpenAreRefusedInOneSentence(string siteSays)
+    {
+        _api.Fail[nameof(IToolsApi.ReviewCutting)] = _api.Fail[nameof(IToolsApi.SavePersonalCutting)] = NotFound(siteSays);
+        string refusal = $"ERROR: cutting conditions for component {G("c1")} are unavailable. ";
+
+        Assert.Equal(refusal + "Check the component id and the account's access to cutting data.",
+            await Tools().ReviewCuttingConditions(G("c1"), new CuttingPass("P")));
+        Assert.Equal(refusal + "Check the component id, the assembly id and the account's access to cutting data.",
+            await Tools().SavePersonalCuttingSetting(G("c1"), new CuttingPass("P", LibraryId: G("L1"), AssemblyId: G("a1")),
+                "key", 1000, 200, "test cut", new DateOnly(2026, 12, 1), confirmed: true));
+    }
+
+    [Fact]
+    public async Task ACuttingReviewKeepsTheSitesOtherReasons()
+    {
+        _api.Fail[nameof(IToolsApi.ReviewCutting)] = NotFound("library not found");
+        Assert.Equal("ERROR: library not found", await Tools().ReviewCuttingConditions(G("c1"), new CuttingPass(LibraryId: G("L1"), AssemblyId: G("a1"))));
+        _api.Fail[nameof(IToolsApi.ReviewCutting)] = new ToolsHttpException(400, """{"status":400,"message":"Missing machining context"}""");
+        Assert.Equal("ERROR: Missing machining context", await Tools().ReviewCuttingConditions(G("c1"), new CuttingPass()));
+    }
+
+    /** One route words a closed part "not found" and a wrong id "404 NOT_FOUND", another otherwise. The reply is one. */
+    [Theory]
+    [InlineData("404 NOT_FOUND")]
+    [InlineData("not found")]
+    [InlineData("component not found")]
+    public async Task AWrongIdAndAPartThatMayNotBeSeenReadTheSame(string siteSays)
+    {
+        _api.Fail[nameof(IToolsApi.GetAdapterChain)] = _api.Fail[nameof(IToolsApi.FindComponents)] = NotFound(siteSays);
+        const string refusal = "ERROR: not found - an id is wrong, or it names something this account cannot see";
+
+        Assert.Equal(refusal, await Tools().FindAdapterChain(G("a"), G("b")));
+        Assert.Equal(refusal, await new SearchTools(_api, new FakeTokens()).FindComponents(fitsComponentId: G("a")));
     }
 
     [Fact]

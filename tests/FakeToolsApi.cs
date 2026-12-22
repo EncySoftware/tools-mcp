@@ -255,6 +255,13 @@ internal sealed class FakeToolsApi : IToolsApi
         return Task.FromResult(Libraries.GetValueOrDefault(id));
     }
 
+    /** The library as the server finds it for a change: one that is not there and one shared only to read are both 404. */
+    private Library Changeable(string id, bool ownerOnly = false) =>
+        Libraries.TryGetValue(id, out var library)
+        && (library.Role is null or "owner" || library.Role == "editor" && !ownerOnly)
+            ? library
+            : throw new ToolsHttpException(404, """{"status":404,"message":"library not found"}""");
+
     public Task<Library> CreateLibrary(string name, IReadOnlyList<LibraryEntry> items, string token)
     {
         Saw(nameof(CreateLibrary), token);
@@ -271,7 +278,7 @@ internal sealed class FakeToolsApi : IToolsApi
     {
         Saw(nameof(AddToLibrary), token);
         LastAdded = items;
-        var library = Libraries[id];
+        var library = Changeable(id);
         var kept = library.Items.ToList();
         foreach (var item in items.Select(ItemOf))
             if (item.Assembly != null || !kept.Any(k => k.Component == item.Component && k.Custom == item.Custom)) kept.Add(item);
@@ -281,7 +288,7 @@ internal sealed class FakeToolsApi : IToolsApi
     public Task<Library> RemoveFromLibrary(string id, IReadOnlyList<LibraryEntry> items, string token)
     {
         Saw(nameof(RemoveFromLibrary), token);
-        var library = Libraries[id];
+        var library = Changeable(id);
         var kept = library.Items
             .Where(i => !items.Any(e => (e.Component != null && e.Component == i.Component)
                                         || (e.Custom != null && i.Custom != null && SameTool(e.Custom, i.Custom))
@@ -293,13 +300,13 @@ internal sealed class FakeToolsApi : IToolsApi
     public Task<Library> RenameLibrary(string id, string name, string token)
     {
         Saw(nameof(RenameLibrary), token);
-        return Task.FromResult(Libraries[id] = Libraries[id] with { Name = name });
+        return Task.FromResult(Libraries[id] = Changeable(id) with { Name = name });
     }
 
     public Task DeleteLibrary(string id, string token)
     {
         Saw(nameof(DeleteLibrary), token);
-        Libraries.Remove(id);
+        Libraries.Remove(Changeable(id, ownerOnly: true).Id);
         return Task.CompletedTask;
     }
 
@@ -312,7 +319,9 @@ internal sealed class FakeToolsApi : IToolsApi
     public Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token)
     {
         Saw(nameof(UpdateAssembly), token);
-        var shelf = Libraries[library];
+        var shelf = Changeable(library);
+        if (shelf.Items.All(i => i.Assembly?.Id != assembly))
+            throw new ToolsHttpException(404, """{"status":404,"message":"assembly not found"}""");
         var rows = shelf.Items.Select(i => i.Assembly?.Id == assembly
             ? i with { Name = patch.Name ?? i.Name, Assembly = i.Assembly with { Number = patch.Number ?? i.Assembly.Number,
                 Place = patch.Place ?? i.Assembly.Place, GaugeLengthMm = patch.GaugeLengthMm ?? i.Assembly.GaugeLengthMm,

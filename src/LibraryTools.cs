@@ -93,6 +93,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             if (entries.Count == 0) return "ERROR: name at least one component id, custom tool or assembly to add";
             var before = await api.GetLibrary(lid, token);
             if (before == null) return NoLibrary(lid);
+            if (OnlyToRead(before)) return ReadNotChange;
             var after = await api.AddToLibrary(lid, entries, token);
             var reply = new StringBuilder($"'{after.Name}' [id {after.Id}] now holds {after.Items.Count} items (was {before.Items.Count}).");
             foreach (var item in after.Items.Where(i => i.Assembly != null).TakeLast(built.Count))
@@ -153,8 +154,11 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
                 return "ERROR: specify at least one assembly field to change";
             if (gaugeLengthMm is { } g && (!double.IsFinite(g) || g < 0 || g > 1000))
                 return "ERROR: gaugeLengthMm must be between 0 and 1000 mm (zero clears it)";
-            var updated = await api.UpdateAssembly(lib, aid, new AssemblyPatch(name, number, place, spindle, gaugeLengthMm, setup), token);
-            return "Updated " + Assembly(updated.Items.Single(item => item.Assembly?.Id == aid));
+            return await Change(lib, token, async () =>
+            {
+                var updated = await api.UpdateAssembly(lib, aid, new AssemblyPatch(name, number, place, spindle, gaugeLengthMm, setup), token);
+                return "Updated " + Assembly(updated.Items.Single(item => item.Assembly?.Id == aid));
+            });
         });
 
     [McpServerTool(Name="find_shelf_replacements", ReadOnly=true),Description("Find alternatives for a saved component, including withdrawn articles with dimensional snapshots. Results report differences, unverified fields and catalogue pagination. The default diameter tolerance is zero mm.")]
@@ -212,6 +216,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             if (entries.Count == 0) return "ERROR: name at least one component id or custom tool to take out";
             var before = await api.GetLibrary(lid, token);
             if (before == null) return NoLibrary(lid);
+            if (OnlyToRead(before)) return ReadNotChange;
             var after = await api.RemoveFromLibrary(lid, entries, token);
             // what was named but not there: a remove that found nothing said nothing, and read as done (final review)
             var absent = entries.Where(e => !before.Items.Any(i => Holds(i, e))).Select(Describe).ToList();
@@ -229,8 +234,11 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(id) is not { } lid) return Ids.NotALibrary(id);
-            var library = await api.RenameLibrary(lid, name, token);
-            return $"Renamed to '{library.Name}' [id {library.Id}]. " + Replies.InEncy;
+            return await Change(lid, token, async () =>
+            {
+                var library = await api.RenameLibrary(lid, name, token);
+                return $"Renamed to '{library.Name}' [id {library.Id}]. " + Replies.InEncy;
+            });
         });
 
     [McpServerTool(Name = "delete_library"), Description(
@@ -241,6 +249,8 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             if (Ids.Of(id) is not { } lid) return Ids.NotALibrary(id);
             var library = await api.GetLibrary(lid, token);
             if (library == null) return NoLibrary(lid);
+            if (OnlyToRead(library)) return ReadNotChange;
+            if (library.Role == "editor") return "ERROR: you can change this shelf but not delete it - only its owner can";
             await api.DeleteLibrary(lid, token);
             return $"Deleted '{library.Name}'.";
         });
@@ -476,6 +486,24 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     }
 
     private static string NoLibrary(string id) => $"ERROR: no library {id}";
+
+    private const string ReadNotChange = "ERROR: you can read this shelf but not change it - create_library makes one of your own";
+
+    /** Shared with the person for reading. The site refuses a change to it with "library not found", as if they did not see it. */
+    private static bool OnlyToRead(Library library) => library.Role is not (null or "owner" or "editor");
+
+    /** A change to a library nobody has read here yet: where the site finds none to change, it is read to say why. */
+    private async Task<string> Change(string id, string token, Func<Task<string>> change)
+    {
+        try { return await change(); }
+        catch (ToolsHttpException e) when (e.Status == 404)
+        {
+            var library = await api.GetLibrary(id, token);
+            if (library == null) return NoLibrary(id);
+            if (OnlyToRead(library)) return ReadNotChange;
+            throw;
+        }
+    }
 
     private static string PartName(LibraryItem item)
     {

@@ -240,6 +240,45 @@ public class LibraryToolsTests : IDisposable
         Assert.Equal("ERROR: an account holds up to 50 libraries — delete one first", await Tools().CreateLibrary("New"));
     }
 
+    /** The site answers a change to a shelf shared to read with "library not found", though the person has it in front of them. */
+    [Fact]
+    public async Task AShelfSharedToReadCannotBeChangedAndTheReplySaysSo()
+    {
+        const string refusal = "ERROR: you can read this shelf but not change it - create_library makes one of your own";
+        var shelf = _api.Libraries[G("L1")] = Lib(G("L1"), "Team", Item(G("c1"), "Drill", true),
+            Built("a1", Item(G("c1"), "Drill", true))) with { Shared = true, Role = "reader" };
+
+        Assert.Equal(refusal, await Tools().AddToLibrary(G("L1"), [G("c2")]));
+        Assert.Equal(refusal, await Tools().CreateAssembly(G("L1"), [G("c2")]));
+        Assert.Equal(refusal, await Tools().UpdateAssembly(G("L1"), G("a1"), number: "T2"));
+        Assert.Equal(refusal, await Tools().RemoveFromLibrary(G("L1"), [G("c1")]));
+        Assert.Equal(refusal, await Tools().RenameLibrary(G("L1"), "Mine"));
+        Assert.Equal(refusal, await Tools().DeleteLibrary(G("L1")));
+        Assert.Same(shelf, _api.Libraries[G("L1")]);
+    }
+
+    [Fact]
+    public async Task AnEditorChangesASharedShelfButDoesNotDeleteIt()
+    {
+        _api.Libraries[G("L1")] = Lib(G("L1"), "Team", Item(G("c1"), "Drill", true)) with { Shared = true, Role = "editor" };
+
+        Assert.StartsWith("Renamed to 'Ours'", await Tools().RenameLibrary(G("L1"), "Ours"));
+        Assert.Contains("now holds 2 items", await Tools().AddToLibrary(G("L1"), [G("c2")]));
+        Assert.Equal("ERROR: you can change this shelf but not delete it - only its owner can", await Tools().DeleteLibrary(G("L1")));
+        Assert.True(_api.Libraries.ContainsKey(G("L1")));
+    }
+
+    /** What the site says of anything else that is not there is kept, and a library that is not there is named as elsewhere. */
+    [Fact]
+    public async Task WhatIsNotThereIsNotMistakenForASharedShelf()
+    {
+        _api.Libraries[G("L1")] = Lib(G("L1"), "Mine", Built("a1", Item(G("c1"), "Drill", true)));
+
+        Assert.Equal("ERROR: assembly not found", await Tools().UpdateAssembly(G("L1"), G("a2"), number: "T2"));
+        Assert.Equal($"ERROR: no library {G("L2")}", await Tools().UpdateAssembly(G("L2"), G("a1"), number: "T2"));
+        Assert.Equal($"ERROR: no library {G("L2")}", await Tools().RenameLibrary(G("L2"), "Ours"));
+    }
+
     [Fact]
     public async Task ExportSavesTheLibraryAsAKit()
     {
