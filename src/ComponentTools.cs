@@ -149,8 +149,9 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
         "The chain above a component up to the part that mounts in the machine: what holds it, what holds that, " +
         "with how many other choices each step had - or why the chain stopped. Name the machine's spindle or turret " +
         "station and the chain is the shortest one that ends on it, made of parts that can go into a kit wherever " +
-        "such a chain exists; where none does, the reply names the spindles the chains reach. A lathe's turret " +
-        "block (VDI, BMT) is the chain's last part: the station takes it.")]
+        "such a chain exists; where none does, the reply names the spindles the chains reach. Where the catalogue " +
+        "publishes no holder interface for the part it says so. A lathe's turret block (VDI, BMT) is the chain's " +
+        "last part: the station takes it.")]
     public Task<string> AssembleToSpindle(
         [Description("The component's id, e.g. a cutter or an insert")] string id,
         [Description("The machine's spindle or turret station - HSK63 (form A), HSK-E50, HSK-F63, HSK-T63, SK40, " +
@@ -166,15 +167,18 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
                 var step = chain.Steps[i];
                 reply.AppendLine($"{i + 1}. {Replies.Line(step.Component)} (+{step.Alternatives} other choices)");
             }
+            // which spindle, where the site says: "mounts in a HSK63 spindle"
+            bool named = WorkflowTools.NamesInterface(chain);
+            if (chain.Steps.Count == 0 && !named && WorkflowTools.PublishesNoInterface(chain, await TryGetCompat(cid, token)))
+                return $"Interface not published: {WorkflowTools.NoHolderInterface}. Pick its holder by size (find_components, check_fit).";
             if (chain.Steps.Count == 0 && chain.ReachesSpindle)
                 return "This component mounts directly" + (chain.StoppedBecause is { } mount && mount.StartsWith("mounts in ")
                     ? mount["mounts".Length..] : " in the machine") + ".";
-            // which spindle, where the site says: "mounts in a HSK63 spindle"
-            reply.Append(chain.ReachesSpindle
-                ? "Reaches the spindle" + (chain.StoppedBecause is { } on && on.StartsWith("mounts in a ") ? ": " + on : "") + "."
-                : "Stopped: " + chain.StoppedBecause);
+            reply.Append(!chain.ReachesSpindle ? "Stopped: " + chain.StoppedBecause
+                : named ? $"Reaches the spindle: {chain.StoppedBecause}."
+                : $"Spindle not named: the chain ends at {chain.Steps[^1].Component.Name}, which publishes no spindle interface.");
             // the site takes a chain of parts that all go into a kit where one exists: a part that cannot means none does
-            if (chain.ReachesSpindle && chain.Steps.Any(st => !st.Component.Pullable))
+            if (chain.ReachesSpindle && named && chain.Steps.Any(st => !st.Component.Pullable))
                 reply.AppendLine().Append("NOTE: no chain of parts that all go into a kit reaches it - a kit built from " +
                                           "this one leaves out the parts marked 'cannot go into a kit'.");
             return reply.ToString();
@@ -239,6 +243,13 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             };
             return _files.Deliver(file with { FileName = fileName }, folder);
         });
+
+    /** What a part goes into, where it only explains another answer: a failure here must not cost that answer. */
+    private async Task<Compat?> TryGetCompat(string id, string token)
+    {
+        try { return await api.GetCompat(id, token); }
+        catch (Exception e) when (e is ToolsHttpException or HttpRequestException or TaskCanceledException) { return null; }
+    }
 
     private static string NoComponent(string id) =>
         $"ERROR: no component {id} - the id is wrong or it is in a catalogue this account cannot see";

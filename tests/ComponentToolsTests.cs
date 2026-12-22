@@ -125,6 +125,34 @@ public class ComponentToolsTests : IDisposable
         Assert.Equal("Stopped: no chain reaches SK50", await Tools().AssembleToSpindle(G("c3")));
     }
 
+    /** A part with a connection of its own stopped for want of a holder; one whose maker names none is another matter. */
+    [Fact]
+    public async Task ADeadEndIsNotAnInterfaceNobodyPublished()
+    {
+        _api.Assemblies[G("c3")] = new AssemblyChain([], false, "nothing here fits a 11.5 mm cylindrical shank");
+        _api.Compats[G("c3")] = new Compat("cyl:11.5", null, [], 0, [], [], 0, null);
+        Assert.Equal("Stopped: nothing here fits a 11.5 mm cylindrical shank", await Tools().AssembleToSpindle(G("c3")));
+
+        _api.Compats[G("c3")] = new Compat(null, null, [], 0, [], [], 0, null);
+        Assert.StartsWith("Interface not published: ", await Tools().AssembleToSpindle(G("c3")));
+
+        // what the part goes into only explains the stop: without it the site's reason stands
+        _api.Fail[nameof(IToolsApi.GetCompat)] = new ToolsHttpException(503, "");
+        Assert.Equal("Stopped: nothing here fits a 11.5 mm cylindrical shank", await Tools().AssembleToSpindle(G("c3")));
+    }
+
+    [Fact]
+    public async Task AChainThatEndsAtAnUnnamedHolderDoesNotReachTheSpindle()
+    {
+        _api.Assemblies[G("c3")] = new AssemblyChain([new AssemblyStep(Holder(G("h1"), "Special arbor 22"), 0)], true,
+            "mounts in the machine spindle");
+
+        string reply = await Tools().AssembleToSpindle(G("c3"));
+
+        Assert.EndsWith("Spindle not named: the chain ends at Special arbor 22, which publishes no spindle interface.", reply);
+        Assert.DoesNotContain("Reaches the spindle", reply);
+    }
+
     /** Groshev, 2026-10-22: the chain for the machine at hand - the spindle goes to the site, and the reply names it. */
     [Fact]
     public async Task AnAssemblyToTheSpindleAskedNamesIt()

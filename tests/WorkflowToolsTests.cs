@@ -346,6 +346,37 @@ public class WorkflowToolsTests
         Assert.Contains("Assembled Gauge Length (estimate)**: **65 mm** — mounts directly", direct);
     }
 
+    /** The site used to say that such a part "mounts in the machine spindle"; it now says that it reaches none, and why. */
+    [Theory]
+    [InlineData(true, "mounts in the machine spindle")]
+    [InlineData(false, "the maker does not publish what this part goes into")]
+    public async Task APartWithoutAPublishedInterfaceReadsTheSameInBothAssemblyTools(bool reaches, string because)
+    {
+        string id = G("no-interface");
+        _api.Components[id] = new ComponentDetail(
+            Comp(id, "Special form cutter 12", "Paul Horn", "MIL", "Form cutter", dia: 12, len: 80),
+            Params("""{"Cutting diameter":"12 mm","Overall length":"80 mm"}"""));
+        _api.Compats[id] = new Compat(null, null, [], 0, [], [], 0, null);
+        _api.AssemblyFor = (_, spindle) => spindle == null
+            ? new AssemblyChain([], reaches, because)
+            : new AssemblyChain([], false, $"no chain from here reaches a {spindle} spindle");
+        const string words = "the catalogue publishes no holder interface for this part, so tools.encycam.com cannot tell what holds it";
+        var chains = new ComponentTools(_api, new FakeTokens());
+
+        string built = await Tools().BuildAssemblyToSpindle(id, overhangMm: 30);
+        Assert.Contains("- **Spindle**: **not known** — " + words, built);
+        Assert.Contains("- **Assembled Gauge Length**: Unknown — the catalogue publishes no holder interface for this part", built);
+        Assert.Contains("pick its holder by size", built);
+        Assert.Contains("**Chain shown instead**: none — " + words, await Tools().BuildAssemblyToSpindle(id, spindle: "BT40"));
+
+        foreach (string? spindle in new[] { null, "BT40" })
+        {
+            string chain = await chains.AssembleToSpindle(id, spindle);
+            Assert.StartsWith("Interface not published: " + words, chain);
+            Assert.DoesNotContain("mounts", chain);
+        }
+    }
+
     [Fact]
     public async Task BuildAssemblyToSpindleKeepsItsVerdictWhenTheSiteFailsAfterIt()
     {

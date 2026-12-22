@@ -185,6 +185,23 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
 
     // ------------------------------------------------------------------ 1. build_assembly_to_spindle
 
+    /** The words for a part whose maker names nothing it goes into, the same in every tool that answers with a chain. */
+    internal const string NoHolderInterface =
+        "the catalogue publishes no holder interface for this part, so tools.encycam.com cannot tell what holds it";
+
+    /** "mounts in a BT40 spindle": the site names what the chain ends on. "Mounts in the machine spindle" names nothing. */
+    internal static bool NamesInterface(AssemblyChain? chain) =>
+        chain?.StoppedBecause?.StartsWith("mounts in a ", StringComparison.Ordinal) == true;
+
+    /**
+     * Whether nothing holds this part because its maker publishes no machine side. The site says it "mounts in the
+     * machine spindle", as if it stood there, or, since it was corrected, that the chain reaches none. The second is
+     * also its answer for a part nothing here fits, so there the part's own connection decides.
+     */
+    internal static bool PublishesNoInterface(AssemblyChain? chain, Compat? compat) =>
+        chain is { Steps.Count: 0 } && !NamesInterface(chain) && string.IsNullOrWhiteSpace(compat?.PlugKey)
+        && (chain.ReachesSpindle || compat != null);
+
     [McpServerTool(Name = "build_assembly_to_spindle", ReadOnly = true), Description(
         "Builds a spindle-to-cutter tool assembly for a component from the chain tools.encycam.com finds for the requested " +
         "machine spindle (e.g. HSK-A63, BT40, CAT40, Capto C6, SK40). Where no chain ends on that spindle it says so, " +
@@ -264,9 +281,8 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
             // The site names the interface a chain ends on ("mounts in a BT40 spindle"). Its walk says "mounts in the
             // machine spindle" where the part at the top publishes no plug key at all (KitController.assembly): no
             // interface anyone could check, so no direct mount and no gauge length on the strength of it.
-            bool namesInterface = shown?.StoppedBecause?.StartsWith("mounts in a ", StringComparison.Ordinal) == true
-                                  || (steps.Count == 0 && !string.IsNullOrWhiteSpace(compat?.PlugKey));
-            bool noInterface = reachedSpindle && steps.Count == 0 && !namesInterface;
+            bool namesInterface = NamesInterface(shown) || (steps.Count == 0 && !string.IsNullOrWhiteSpace(compat?.PlugKey));
+            bool noInterface = PublishesNoInterface(shown, compat);
             bool unnamedTop = reachedSpindle && steps.Count > 0 && !namesInterface;
             bool mountsDirectly = reachedSpindle && steps.Count == 0 && namesInterface;
 
@@ -340,8 +356,6 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
                 : null;
 
             string cutterName = cutter?.Name ?? cid;
-            string noHolderInterface = "the catalogue publishes no holder interface for this part, so tools.encycam.com "
-                                       + "cannot tell what holds it";
             var sb = new StringBuilder();
             sb.AppendLine($"## Assembly to Spindle: {cutterName} [id {cid}]");
             sb.AppendLine();
@@ -366,7 +380,7 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
                     if (fallbackFailure != null)
                         sb.AppendLine($"- **Chain shown instead**: unavailable — the site's chain for any spindle could not be fetched ({fallbackFailure})");
                     else if (noInterface)
-                        sb.AppendLine($"- **Chain shown instead**: none — {noHolderInterface} (the site: {shown!.StoppedBecause})");
+                        sb.AppendLine($"- **Chain shown instead**: none — {NoHolderInterface} (the site: {shown!.StoppedBecause})");
                     else if (reachedSpindle)
                         sb.AppendLine($"- **Chain shown instead**: the site's chain for any spindle — {shown!.StoppedBecause ?? "mounts in the machine"} — "
                                       + shownIsAsked switch
@@ -380,7 +394,7 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
                 }
             }
             else if (noInterface)
-                sb.AppendLine($"- **Spindle**: **not known** — {noHolderInterface} (its answer: {shown!.StoppedBecause})");
+                sb.AppendLine($"- **Spindle**: **not known** — {NoHolderInterface} (its answer: {shown!.StoppedBecause})");
             else if (unnamedTop)
                 sb.AppendLine($"- **Spindle**: **not named** — the chain ends at `{steps[^1].Component.Name}`, which publishes no spindle interface (the site: {shown!.StoppedBecause})");
             else if (reachedSpindle)
