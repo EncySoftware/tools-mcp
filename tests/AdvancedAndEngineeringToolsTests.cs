@@ -613,7 +613,7 @@ public class AdvancedAndEngineeringToolsTests
         Assert.Contains("bottom=\"through\"", ream);
         Assert.Contains("operation=\"reaming\"", ream);
 
-        string pocket = Engineering().PlanLinkedOperations("pocket", diameterMm: 6, depthMm: 12, widthMm: 30);
+        string pocket = Engineering().PlanLinkedOperations("pocket", diameterMm: 6, depthMm: 12, widthMm: 30, innerRadiusMm: 3);
         Assert.Contains("width 30 mm, depth 12 mm, inner corner radius R3 mm", pocket);
         Assert.Contains("Step 1 — Rough pocket", pocket);
         Assert.Contains("Step 2 — Rest-mill corners", pocket);

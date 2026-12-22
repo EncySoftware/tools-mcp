@@ -20,6 +20,23 @@ public class InternalTurningPlanTests
         Assert.Contains($"{turning}diameter={roughTarget}, depth={finishCut}, axialReach=40)", plan);
     }
 
+    /** The catalogue's largest drills are 100 mm, and above 40 mm they come in whole millimetres. The bar takes the rest. */
+    [Theory]
+    [InlineData(120.0, "100", "119.5")]
+    [InlineData(106.0, "100", "105.5")]
+    [InlineData(105.0, "99", "104.5")]
+    [InlineData(52.4, "46", "51.9")]
+    [InlineData(1000.0, "100", "999.5")]
+    public void ABoreIsPreDrilledOnlyWithADrillThatExists(double diameter, string pilot, string roughTarget)
+    {
+        string plan = new EngineeringTools().PlanLinkedOperations("internal_turning", diameter, depthMm: 40);
+
+        Assert.Contains($"operation=\"drilling\", diameter={pilot}, depth=42,", plan);
+        Assert.Contains($"open Ø{pilot} mm to Ø{roughTarget} mm", plan);
+        Assert.Contains($"side=\"internal\", hand=\"right\", diameter={pilot}, depth=2, axialReach=40)", plan);
+        Assert.Equal(diameter > 106, plan.Contains("no larger drill", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(0.5)]
     [InlineData(0.001)]

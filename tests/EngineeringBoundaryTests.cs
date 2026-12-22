@@ -27,14 +27,16 @@ public class EngineeringBoundaryTests
     }
 
     [Theory]
-    [InlineData(10.0, "5")]
-    [InlineData(20.0, "5")]
-    [InlineData(null, "2.5")]
-    public void ExplicitPocketWidthEqualToDiameterRetainsTheRequestedCorner(double? width, string expectedRadius)
+    [InlineData(10.0, 5.0, "5")]
+    [InlineData(20.0, 5.0, "5")]
+    [InlineData(null, 2.5, "2.5")]
+    [InlineData(20.0, 0.8, "0.8")]
+    public void ThePocketKeepsTheRequestedCornerWhateverItsWidth(double? width, double radius, string expectedRadius)
     {
-        string reply = _tools.PlanLinkedOperations("pocket", 10, depthMm: 6, widthMm: width);
+        string reply = _tools.PlanLinkedOperations("pocket", 10, depthMm: 6, widthMm: width, innerRadiusMm: radius);
         Assert.Contains($"inner corner radius R{expectedRadius} mm", reply);
         Assert.Contains($"innerRadius={expectedRadius})", reply);
+        Assert.DoesNotContain("not given", reply);
     }
 
     [Theory]

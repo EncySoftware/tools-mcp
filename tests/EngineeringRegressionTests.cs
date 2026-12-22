@@ -59,9 +59,9 @@ public class EngineeringRegressionTests
     [Fact]
     public void PocketDepthDefaultsToItsDiameterForEveryStep()
     {
-        string plan = _tools.PlanLinkedOperations("pocket", diameterMm: 10, widthMm: 40);
+        string plan = _tools.PlanLinkedOperations("pocket", diameterMm: 10, widthMm: 40, innerRadiusMm: 5);
 
-        Assert.Equal(_tools.PlanLinkedOperations("pocket", 10, depthMm: 10, widthMm: 40), plan);
+        Assert.Equal(_tools.PlanLinkedOperations("pocket", 10, depthMm: 10, widthMm: 40, innerRadiusMm: 5), plan);
         Assert.Contains("width 40 mm, depth 10 mm", plan);
         Assert.Contains("operation=\"pocket\", width=40, depth=10, bottomRadius=0, noInsideCorner=true, passDepth=10", plan);
         Assert.Contains("operation=\"pocket\", width=10, depth=10, innerRadius=5", plan);
@@ -71,7 +71,7 @@ public class EngineeringRegressionTests
     [Fact]
     public void ExplicitPocketDepthOverridesTheDefaultAndBoundsEachRoughingPass()
     {
-        string plan = _tools.PlanLinkedOperations("pocket", diameterMm: 10, depthMm: 3.125, widthMm: 40);
+        string plan = _tools.PlanLinkedOperations("pocket", diameterMm: 10, depthMm: 3.125, widthMm: 40, innerRadiusMm: 5);
 
         Assert.Contains("depth=3.125, bottomRadius=0, noInsideCorner=true, passDepth=3.125", plan);
         Assert.Contains("operation=\"shoulder\", width=10, depth=3.125", plan);
@@ -149,5 +149,35 @@ public class EngineeringRegressionTests
         Assert.Contains($", pilotDiameter={pilot}, includedAngle=90)", plan);
         Assert.Contains($", bottom=\"through\", pilotDiameter={pilot})", plan);
         Assert.Contains($"reaming allowance {allowance} mm on the diameter - check it against the reamer maker's", plan);
+    }
+
+    /** A width says nothing about the corners: 40 mm was read as R10, or as R20 when given twice. Roughing needs no radius. */
+    [Theory]
+    [InlineData(40.0, null)]
+    [InlineData(40.0, 40.0)]
+    [InlineData(6.0, 30.0)]
+    public void APocketsCornerRadiusIsAskedForAndNotInvented(double diameter, double? width)
+    {
+        string plan = _tools.PlanLinkedOperations("pocket", diameter, depthMm: 12, widthMm: width);
+
+        Assert.Contains("inner corner radius not given", plan);
+        Assert.Contains("innerRadiusMm", plan);
+        Assert.Contains($"operation=\"pocket\", width={width ?? diameter:0}, depth=12, bottomRadius=0, noInsideCorner=true", plan);
+        Assert.DoesNotContain("innerRadius=", plan);
+        Assert.DoesNotContain("Step 2", plan);
+        Assert.DoesNotMatch(@"R\d", plan);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-3.0)]
+    [InlineData(double.NaN)]
+    [InlineData(20.5)]
+    public void ACornerNoPocketOfThatWidthCanHaveIsRefused(double radius)
+    {
+        string plan = _tools.PlanLinkedOperations("pocket", 40, depthMm: 12, innerRadiusMm: radius);
+
+        Assert.StartsWith("ERROR:", plan);
+        Assert.Contains("innerRadiusMm", plan);
     }
 }
