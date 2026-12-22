@@ -8,6 +8,8 @@ public sealed class GtcPackage(HttpResponseMessage response, string name, int re
     public string FileName => name;
     public long? Length => response.Content.Headers.ContentLength;
     public int LeftOut => leftOut;
+    /** How long the body may stand still before the package is given up. */
+    internal TimeSpan Patience { get; init; } = FileBody.Patience;
     public string ModelNotice => response.Headers.TryGetValues("X-Without-Model", out var values)
         && int.TryParse(values.FirstOrDefault(), out int count) && count > 0
         ? $" Components without a supplier STEP model: {count}." : "";
@@ -22,10 +24,10 @@ public sealed class GtcPackage(HttpResponseMessage response, string name, int re
         var source = await response.Content.ReadAsStreamAsync(cancel);
         var buffer = new byte[81920];
         int n;
-        while ((n = await source.ReadAsync(buffer, cancel)) > 0)
+        while ((n = await FileBody.Read(source, buffer, Patience, cancel)) > 0)
         {
             if (target.Position > limit - n) throw DownloadStore.TooLarge(limit);
-            await target.WriteAsync(buffer.AsMemory(0, n), cancel);
+            await target.WriteAsync(buffer.AsMemory(0, n));
         }
         if (Length is long expected && target.Length != expected)
             throw new InvalidDataException("Incomplete GTC download: response length differs from Content-Length.");

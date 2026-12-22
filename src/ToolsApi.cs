@@ -147,6 +147,9 @@ public class ToolsApi : IToolsApi
      */
     public long? MaxFile { get; init; }
 
+    /** How long a file's body may stand still before it is given up. Send limits only the time to the answer's headers. */
+    internal TimeSpan Patience { get; init; } = FileBody.Patience;
+
     public ToolsApi() : this(new HttpClient { Timeout = Timeout.InfiniteTimeSpan },
         Environment.GetEnvironmentVariable("TOOLS_API") is { Length: > 0 } api ? api : Brand.Api)
     {
@@ -284,7 +287,7 @@ public class ToolsApi : IToolsApi
             var disposition = response.Content.Headers.ContentDisposition;
             var filename = disposition?.FileNameStar ?? disposition?.FileName?.Trim('"');
             return new GtcPackage(response, string.IsNullOrWhiteSpace(filename) ? name + "-gtc.zip" : filename,
-                ids.Distinct(StringComparer.OrdinalIgnoreCase).Count(), leftOut);
+                ids.Distinct(StringComparer.OrdinalIgnoreCase).Count(), leftOut) { Patience = Patience };
         }
         catch
         {
@@ -413,10 +416,12 @@ public class ToolsApi : IToolsApi
         return await response.Content.ReadFromJsonAsync<T>(Json);
     }
 
-    private static async Task EnsureOk(HttpResponseMessage response)
+    private async Task EnsureOk(HttpResponseMessage response)
     {
-        if (!response.IsSuccessStatusCode)
-            throw new ToolsHttpException((int)response.StatusCode, await response.Content.ReadAsStringAsync());
+        if (response.IsSuccessStatusCode) return;
+        // a refused file's reason is still on its way: Send waited for the headers alone
+        using var timeout = new CancellationTokenSource(Patience);
+        throw new ToolsHttpException((int)response.StatusCode, await response.Content.ReadAsStringAsync(timeout.Token));
     }
 
     /**
@@ -448,13 +453,18 @@ public class ToolsApi : IToolsApi
         if (length is { } exact)
         {
             var bytes = new byte[(int)exact];
-            await stream.ReadExactlyAsync(bytes);
+            for (int at = 0; at < bytes.Length;)
+            {
+                int came = await FileBody.Read(stream, bytes.AsMemory(at), Patience);
+                if (came == 0) throw new BrokenDownloadException($"{at} of its {bytes.Length} bytes came");
+                at += came;
+            }
             return bytes;
         }
         using var read = new MemoryStream();
         var chunk = new byte[81920];
         int n;
-        while ((n = await stream.ReadAsync(chunk)) > 0)
+        while ((n = await FileBody.Read(stream, chunk, Patience)) > 0)
         {
             if (MaxFile is { } cap && read.Length + n > cap) throw DownloadStore.TooLarge(cap);
             if (read.Length + n > Array.MaxLength) throw new IOException("The download exceeds the supported file size.");
