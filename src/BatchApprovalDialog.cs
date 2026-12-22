@@ -8,7 +8,7 @@ namespace ToolsMcp;
 [SupportedOSPlatform("windows")]
 internal static class BatchApprovalDialog
 {
-    private const int Apply = 1, Cancel = 2, Summary = 100;
+    private const int Apply = 1, Cancel = 2, Incomplete = 3, Summary = 100;
     private const uint VisibleChild = 0x50000000, TabStop = 0x10000;
     private delegate IntPtr DialogProcedure(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
 
@@ -41,7 +41,7 @@ internal static class BatchApprovalDialog
                         if (!SetDlgItemTextW(window, Summary, summary) ||
                             GetWindowTextLengthW(GetDlgItem(window, Summary)) != summary.Length ||
                             SetTimer(window, new UIntPtr(1), 300, IntPtr.Zero) == UIntPtr.Zero) {
-                            EndDialog(window, (IntPtr)Cancel);
+                            EndDialog(window, (IntPtr)Incomplete);
                             return (IntPtr)1;
                         }
                         SendMessage(window, 0x0401, (IntPtr)Cancel, IntPtr.Zero); // DM_SETDEFID
@@ -59,7 +59,12 @@ internal static class BatchApprovalDialog
                     default: return IntPtr.Zero;
                 }
             }
-            return DialogBoxIndirectParamW(IntPtr.Zero, memory.AddrOfPinnedObject(), IntPtr.Zero, Handle, IntPtr.Zero) == (IntPtr)Apply;
+            return (int)DialogBoxIndirectParamW(IntPtr.Zero, memory.AddrOfPinnedObject(), IntPtr.Zero, Handle, IntPtr.Zero) switch
+            {
+                Apply => true,
+                Cancel => false,
+                _ => throw new InvalidOperationException("The confirmation window could not show the changes.") // nobody was asked
+            };
         }
         finally { memory.Free(); }
     }

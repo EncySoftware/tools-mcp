@@ -57,8 +57,9 @@ internal static class ProjectToolChangePlan
 
     internal static string? Validate(ToolPlanRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.ProjectPath) || request.OperationUnits is not ("metric" or "imperial") ||
-            request.Changes is not {Length: >0}) return "Specify the project, units and at least one operation.";
+        if (string.IsNullOrWhiteSpace(request.ProjectPath)) return "Specify the project. " + ApprovedWrites.Unsaved;
+        if (request.OperationUnits is not ("metric" or "imperial") || request.Changes is not {Length: >0})
+            return "Specify the project, units and at least one operation.";
         var ids = new HashSet<Guid>();
         foreach (var c in request.Changes) {
             if (c == null || !Guid.TryParse(c.OperationId,out var id) || !ids.Add(id)) return "Use distinct valid operation IDs.";

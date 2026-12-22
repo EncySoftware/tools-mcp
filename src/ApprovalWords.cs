@@ -65,7 +65,7 @@ internal sealed class ApprovalWords(bool russian)
         string line = new((text ?? "").Select(c => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
             or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator ? ' ' : c).ToArray());
         line = line.Trim();
-        return line.Length <= 200 ? line : line[..200] + "…";
+        return line.Length <= 200 ? line : line[..100] + "…" + line[^99..]; // a path ends with the name that counts
     }
 
     private static string Join(params string?[] parts) => string.Join(" · ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
@@ -73,11 +73,10 @@ internal sealed class ApprovalWords(bool russian)
     /// <param name="claimed">The units of the project where only the agent has named them.</param>
     internal ApprovalText Window(string projectPath, IReadOnlyList<PlannedWrite> rows, string? effects = null, string? claimed = null)
     {
-        string project = string.IsNullOrWhiteSpace(projectPath) ? Say("not saved yet", "ещё не сохранён") : Name(projectPath);
         string minutes = LiveBatchWorker.OperatorLimit.TotalMinutes.ToString("0", CultureInfo.InvariantCulture);
         var body = new StringBuilder()
             .AppendLine(Say("An AI agent asks to change the project open in ENCY.", "ИИ-агент просит изменить проект, открытый в ENCY."))
-            .AppendLine().AppendLine(Say("Project: ", "Проект: ") + project);
+            .AppendLine().AppendLine(Say("Project: ", "Проект: ") + Name(projectPath));
         if (claimed != null)
             body.AppendLine(Say($"Units: the agent says that the project is in {(claimed == "imperial" ? "inches" : "millimetres")}. ENCY did not confirm it. "
                     + "Check it: the numbers below depend on it.",

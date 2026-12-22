@@ -28,6 +28,7 @@ internal static partial class EncyIpc
         if (!LiveProjectChangeTools.Enabled) throw new InvalidOperationException("Writing to the open ENCY project is disabled.");
         string path = project.Text("GetFilePath");
         if (args[0] == "tool-plan") return ToolPlanCommand(app, project, runtime, pid, path, args[2], desk);
+        if (string.IsNullOrWhiteSpace(path)) throw new InvalidOperationException(ApprovedWrites.Unsaved);
         (bool Read, string? Units) own = default;
         var write = SingleWrite(args, app, project, runtime, path, desk.Words, desk.In.ReadLine() ?? "", id => {
             // ENCY has to write an export for it. That is done once, before anyone is asked.

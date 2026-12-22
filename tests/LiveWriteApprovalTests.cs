@@ -38,7 +38,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     /** The arguments the server gives the worker, and the line it sends it. */
     private (string[] Args, string Input) Command(string name)
     {
-        string path = FakeEncy.ProjectPath;
+        string path = _ency.ActivePath;
         if (name == "drill-assign") _ency.Selected = FakeEncy.Holes;
         return name switch
         {
@@ -113,6 +113,17 @@ public sealed class LiveWriteApprovalTests : IDisposable
         try { Run(command, () => { _ency.ActivePath = Path.GetFullPath("/parts/other.stcp"); return true; }); }
         catch (InvalidOperationException e) { Assert.Contains("project changed", e.Message); }
         Assert.NotNull(_window);
+        Assert.Empty(_ency.Writes);
+    }
+
+    /** A project that was never saved has no path, and nothing tells it from another new one that is opened meanwhile. */
+    [Theory, MemberData(nameof(Commands))]
+    public void AProjectThatWasNeverSavedHasToBeSavedFirst(string command)
+    {
+        _ency.ActivePath = "";
+        string refusal = Assert.ThrowsAny<Exception>(() => Run(command, () => true)).GetBaseException().Message;
+        Assert.Contains("never been saved", refusal);
+        Assert.Null(_window);
         Assert.Empty(_ency.Writes);
     }
 
@@ -416,6 +427,20 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.DoesNotContain(new string('x', 300), body);
     }
 
+    /** The end of a path is the name of the project or the package, so a long one loses its middle. */
+    [Fact]
+    public void ALongPathKeepsItsEnds()
+    {
+        string deep = "C:/parts/" + string.Join('/', Enumerable.Repeat("a folder in a folder", 20));
+        var words = new ApprovalWords(false);
+        string body = words.Window(deep + "/bracket.stcp", [new(null, "kit.zip", "", "", null, "", words.Package(deep + "/kit.zip", "", null))]).Body;
+        Assert.Contains("Project: C:/parts/a folder", body);
+        Assert.Contains("/bracket.stcp\r\n".ReplaceLineEndings(), body);
+        Assert.Contains("Package: C:/parts/a folder", body);
+        Assert.Contains("/kit.zip\r\n".ReplaceLineEndings(), body);
+        Assert.All(body.Split('\n'), line => Assert.InRange(line.Length, 0, 250));
+    }
+
     // ------------------------------------------------------------------ after the yes
 
     [Fact]
@@ -697,6 +722,6 @@ public sealed class LiveWriteApprovalTests : IDisposable
 
     [Theory, MemberData(nameof(Commands))]
     public void AnotherProjectSaysNothingAboutTheWrite(string command) =>
-        Assert.Contains("project changed", Assert.ThrowsAny<Exception>(() =>
+        Assert.Matches("project (has )?changed", Assert.ThrowsAny<Exception>(() =>
             ReadAgain(command, () => _ency.ActivePath = Path.GetFullPath("/parts/other.stcp"))).Message);
 }

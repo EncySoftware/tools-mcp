@@ -92,6 +92,9 @@ public class ProjectToolChangePlanTests
         Assert.Equal("stateUnknown",Assert.Single(result.Outcomes).Status);
     }
 
+    [Fact] public void APlanForAProjectWithoutAPathSaysThatItHasToBeSaved() =>
+        Assert.Contains("save it",ProjectToolChangePlan.Validate(Request(Row(Change())) with {ProjectPath=""}));
+
     [Fact] public void InterruptedResponseRetainsCompletedWorkAndMarksInFlightUnknown()
     {
         var rows=new[]{Row(Change()),Row(Change()),Row(Change())};

@@ -184,6 +184,18 @@ public sealed class LiveWriteToolsTests : IDisposable
         Assert.Equal("notApplied", (string?)reply["outcomes"]![0]!["status"]);
     }
 
+    /** The way an agent meets a project that was never saved: ENCY gives it no path to pass on. */
+    [Theory]
+    [InlineData("assign_operation_mill")]
+    [InlineData("assign_operation_drill")]
+    public async Task WithoutAProjectPathTheAgentHearsThatItHasToBeSaved(string tool)
+    {
+        string reply = await (tool == "assign_operation_mill" ? _tools.AssignOperationMill(_pid, "", FakeEncy.Slot, Cutter)
+            : _tools.AssignOperationDrill(_pid, "", FakeEncy.Holes, Cutter));
+        Assert.StartsWith("ERROR: ", reply);
+        Assert.Contains("save it", reply);
+    }
+
     [Theory, MemberData(nameof(Tools))]
     public async Task AYesInTheWindowIsFollowedByOneWrite(string tool)
     {

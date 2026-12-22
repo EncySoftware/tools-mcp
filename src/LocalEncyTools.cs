@@ -271,8 +271,8 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(componentId) is not { } cid) return Ids.NotAComponent(componentId);
-            if (string.IsNullOrWhiteSpace(projectPath) || !Guid.TryParse(operationId, out _)
-                || !TryWarehouseIds(libraryId, assemblyId, out var library, out var assembly))
+            if (string.IsNullOrWhiteSpace(projectPath)) return "ERROR: specify the project. " + ApprovedWrites.Unsaved;
+            if (!Guid.TryParse(operationId, out _) || !TryWarehouseIds(libraryId, assemblyId, out var library, out var assembly))
                 return "ERROR: specify the selected project and operation, and both warehouse IDs or neither.";
             var file = mill ? await api.ExportMill(cid, library, assembly, token) : await api.ExportDrill(cid, library, assembly, token);
             var path = DrillFileCache.Store(file.Bytes);

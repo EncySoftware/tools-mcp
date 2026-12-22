@@ -46,7 +46,7 @@ public sealed class FakeEncy
     public Action<string>? OnWrite { get; set; }
     /** What happens before each reading, when a test sets it. */
     public Action? OnRead { get; set; }
-    /** The project that is active now; another one can be opened while the window is waiting. */
+    /** The project that is active now, empty for one that was never saved; another one can be opened while the window is waiting. */
     public string ActivePath { get; set; } = ProjectPath;
     public string Selected { get; set; } = Slot;
     public List<Operation> Operations { get; }
@@ -92,12 +92,12 @@ public sealed class FakeEncy
     internal EncyIpc.Handle App => new(new Application(this), CannotTellWhetherItIsBusy ? typeof(OlderApplication) : typeof(Application));
     /** Only a project with a machine kit has magazines; asking for one loads ENCY's own assemblies, which no test has. */
     internal EncyIpc.Handle Project(string command) => command == "import" || MachineKit
-        ? new(new AdvancedProject(this), typeof(AdvancedProject)) : new(new OpenProject(this), typeof(OpenProject));
+        ? new(new AdvancedProject(this) { Path = ActivePath }, typeof(AdvancedProject)) : new(new OpenProject(this) { Path = ActivePath }, typeof(OpenProject));
 
     internal int Run(string[] args, WorkerDesk desk) =>
         EncyIpc.Writes(args) ? EncyIpc.WriteCommand(args, Pid, App, Project(args[0]), AssemblyLoadContext.Default, desk)
         : args[0] == "read-again" ? EncyIpc.ReadAgain(args, Pid, App, Project(args[2]), AssemblyLoadContext.Default, desk)
-        : EncyIpc.ToolPlanCommand(App, Project(args[0]), AssemblyLoadContext.Default, Pid, ProjectPath, args[2], desk);
+        : EncyIpc.ToolPlanCommand(App, Project(args[0]), AssemblyLoadContext.Default, Pid, ActivePath, args[2], desk);
 
     private void Wrote(string call, Action change)
     {

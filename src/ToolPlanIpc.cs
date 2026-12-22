@@ -61,6 +61,7 @@ internal static partial class EncyIpc
     internal static int ToolPlanCommand(Handle app,Handle project,AssemblyLoadContext runtime,int pid,string path,string command,WorkerDesk desk)
     {
         if (command is not ("preview" or "apply")) throw new ArgumentException("Unknown plan action.");
+        if (string.IsNullOrWhiteSpace(path)) throw new InvalidOperationException(ApprovedWrites.Unsaved);
         string input = command == "apply" ? desk.In.ReadLine() ?? "" : desk.In.ReadToEnd();
         var request=JsonSerializer.Deserialize<ToolPlanRequest>(input,AuditOutput.Json)
             ?? throw new ArgumentException("Missing plan.");
