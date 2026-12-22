@@ -101,6 +101,8 @@ public sealed class FakeEncy
             return new(ency) { Path = ency.ActivePath };
         }
 
+        public int get_ProcessId() => ency.Pid;
+
         public Strings ImportToolsFromFile(IEncyStrings files, string operationId)
         {
             string file = files.Get(0), id = (100 + ency.Tools.Count).ToString(CultureInfo.InvariantCulture);
@@ -117,6 +119,7 @@ public sealed class FakeEncy
     {
         public string Path { get; init; } = ProjectPath;
         public string GetFilePath() => Path;
+        public bool GetIsModified() => false;
         public Technologist GetTechnologist() => new(ency);
         public ToolsList get_ToolsList() => new(ency.Tools);
         public void SetOperationTool(string operationId, string toolId) =>
@@ -133,6 +136,19 @@ public sealed class FakeEncy
     {
         public Operation GetOperationById(string id) => ency.Find(id);
         public Operation get_CurrentOperation() => ency.Find(ency.Selected);
+        public OperationWalk GetOperations(OperationKind kind) => new(ency.Operations);
+    }
+
+    public enum OperationKind { All }
+
+    /** ENCY's way through the tree of operations; here they all stand under the root. */
+    public sealed class OperationWalk(List<Operation> operations)
+    {
+        private int _at = -1;
+        public bool MoveToChild() => _at < 0 && MoveToSibling();
+        public bool MoveToSibling() => _at + 1 < operations.Count && ++_at >= 0;
+        public bool MoveToParent() => true;
+        public Operation Current() => operations[_at];
     }
 
     public sealed class Operation(FakeEncy ency, string id, string name, string type, string? toolId)
@@ -146,6 +162,22 @@ public sealed class FakeEncy
         // a copy: what is set in it stays out of the project until it is loaded back
         public Properties get_XMLProp() => new(type, new(Values), ToolId);
         public void LoadFromXmlProp(Properties xml) => ency.Wrote("LoadFromXmlProp", () => Values = new(xml.Values));
+
+        public Operation Copy() => new(ency, id, Name, type, ToolId) { Values = new(Values) };
+        public bool Calculated { get; set; }
+        public bool Simulated { get; set; }
+        public bool GetCalculated() => Calculated;
+        public bool GetSimulated() => Simulated;
+        public bool GetIsError() => false;
+        public bool GetIsHolderError() => false;
+        public bool GetIsCollisionError() => false;
+        public bool GetIsRapidError() => false;
+        public bool GetIsGougeError() => false;
+        public bool GetIsPlungeError() => false;
+        public bool GetIsTravelError() => false;
+        public bool GetIsCompensationError() => false;
+        public bool GetIsToolOverloadError() => false;
+        public bool GetIsTurnDirectionError() => false;
     }
 
     public sealed class Assignments { public int get_Count() => 0; }

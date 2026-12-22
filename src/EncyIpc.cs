@@ -49,6 +49,7 @@ internal static partial class EncyIpc
 
     internal static int Execute(string[] args)
     {
+        var clock = Stopwatch.StartNew();
         try
         {
             if (args.Length < 2 || !int.TryParse(args[1], out int pid) ||
@@ -80,7 +81,7 @@ internal static partial class EncyIpc
             if (Writes(args)) return WriteCommand(args, pid, app, project, assemblies, desk);
             if (args[0] == "read-again") return ReadAgain(args, pid, app, project, assemblies, desk);
             if (args[0] == "tool-plan") return ToolPlanCommand(app, project, assemblies, pid, path, args[2], desk);
-            if (args[0] == "assembly-simulation") return AssemblySimulation(helper, app, project, assemblies, path);
+            if (args[0] == "assembly-simulation") return AssemblySimulation(helper, app, project, assemblies, path, bin, desk, SimulationLimits.Usual(clock));
             if (args[0] is "audit" or "planning-audit")
                 return AuditProject(project, assemblies, path, pid, args[2], args[0] == "planning-audit");
             if (args[0] == "selected-hole-features") return SelectedHoleFeatures(project, assemblies,pid,path,args[2]);

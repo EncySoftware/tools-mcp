@@ -27,6 +27,7 @@ public class LiveBatchWorkerTests
     private static int Main(string[] args)
     {
 #pragma warning disable CA1416 // ENCY is in memory here, so this worker runs wherever the tests do
+        if (args is ["--ency-ipc", "assembly-simulation", ..]) return SimulationSettingsTests.Worker();
         if (args is ["--ency-ipc", ..]) return LiveWriteToolsTests.Worker(args[1..]);
 #pragma warning restore CA1416
         if (args is ["--mute"]) Thread.Sleep(Timeout.Infinite);

@@ -8,10 +8,14 @@ namespace ToolsMcp;
 internal static class LiveBatchWorker
 {
     internal static readonly TimeSpan OperatorLimit = TimeSpan.FromMinutes(30);
-    /// <summary>How long the server waits: for ENCY, for the person's answer, for a write that had begun when the call ended, and for the reading after it.</summary>
-    internal sealed record Limits(TimeSpan Ency, TimeSpan Person, TimeSpan Finish, TimeSpan ReadAgain)
+    /// <summary>
+    /// How long the server waits: for ENCY, for the person's answer, for a write that had begun when the call ended, for the reading after it,
+    /// and for a simulation in a copy of ENCY.
+    /// </summary>
+    internal sealed record Limits(TimeSpan Ency, TimeSpan Person, TimeSpan Finish, TimeSpan ReadAgain, TimeSpan Simulation)
     {
-        internal static Limits Usual { get; set; } = new(TimeSpan.FromMinutes(4), OperatorLimit, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30));
+        internal static Limits Usual { get; set; } =
+            new(TimeSpan.FromMinutes(4), OperatorLimit, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(16));
     }
 
     internal const string Waiting = "MCP_BATCH_WAITING_FOR_OPERATOR";

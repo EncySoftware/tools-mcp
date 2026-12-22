@@ -15,17 +15,20 @@ public sealed partial class LocalEncyTools
     public Task<string> PreviewProjectToolChanges(int processId,string projectPath,string operationUnits,ProjectToolChange[] changes) =>
         ReviewChanges(processId,"preview",new(projectPath,operationUnits,changes));
 
-    [McpServerTool(Name="simulate_project_tool_assemblies", ReadOnly=true), Description(
+    // Not read-only: for the time of the run ENCY has other simulation parameters than the person's.
+    [McpServerTool(Name="simulate_project_tool_assemblies"), Description(
         "Copy a saved ENCY project or an explicitly provided snapshot and simulate in an isolated console. Optional changes and previewId replay a verified plan ONLY on the copy. Other unsaved edits are excluded. " +
         "Clears cached results only in the copy, recalculates all toolpaths, runs ENCY's fast simulation and reports its error flags per operation. " +
         "Holder and machine collisions are NOT checked: ENCY's API simulates only fast, which skips them. Optional operationIds limits the report, not the simulation. " +
-        "Can take minutes. Does not save, simulate or modify the original project.")]
-    public Task<string> SimulateProjectToolAssemblies(int processId,string projectPath,string operationUnits,string[]? operationIds=null,
+        "Can take minutes and gives up after 12. Does not save, simulate or modify the original project. One simulation at a time. " +
+        "For the run it changes ENCY's own simulation parameters (collision detection and stops), then puts the person's back or names them in the reply.")]
+    public async Task<string> SimulateProjectToolAssemblies(int processId,string projectPath,string operationUnits,string[]? operationIds=null,
         string? snapshotPath=null,ProjectToolChange[]? changes=null,string? previewId=null)
     {
         var request=new SimulationRequest(projectPath,operationUnits,operationIds,snapshotPath,changes,previewId);
-        return request.Valid() ? Run("assembly-simulation",processId,[],JsonSerializer.Serialize(request,AuditOutput.Json)) :
-            Task.FromResult("ERROR: specify the project path, metric or imperial units and valid operation IDs.");
+        if (!request.Valid()) return "ERROR: specify the project path, metric or imperial units and valid operation IDs.";
+        string reply=await Run("assembly-simulation",processId,[],JsonSerializer.Serialize(request,AuditOutput.Json));
+        return SimulatorSettings.LeftBehind() is { } left ? reply+"\n"+left : reply;
     }
 
     internal static Task<string> ReviewChanges(int pid,string command,ToolPlanRequest request,CancellationToken cancellationToken=default) =>

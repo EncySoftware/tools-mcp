@@ -353,11 +353,13 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                 finally { worker.StandardInput.Close(); }
             }
             var write = SendInput();
-            using var timeout = new CancellationTokenSource(limit ?? TimeSpan.FromMinutes(operation == "assembly-simulation" ? 15 : 4));
+            var usual = LiveBatchWorker.Limits.Usual;
+            using var timeout = new CancellationTokenSource(limit ?? (operation == "assembly-simulation" ? usual.Simulation : usual.Ency));
             try { await worker.WaitForExitAsync(timeout.Token); }
             catch (OperationCanceledException)
             {
                 if (!worker.HasExited) worker.Kill(entireProcessTree: operation == "assembly-simulation");
+                await worker.WaitForExitAsync();
                 return "ERROR: ENCY did not reply in time.";
             }
             await write;
