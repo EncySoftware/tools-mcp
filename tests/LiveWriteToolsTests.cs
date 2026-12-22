@@ -176,12 +176,27 @@ public sealed class LiveWriteToolsTests : IDisposable
     public async Task ANoInTheWindowWritesNothingAndIsReportedAsDeclined(string tool)
     {
         Environment.SetEnvironmentVariable(Answer, "no");
-        var reply = JsonNode.Parse((await Call(tool)).Split('\n')[0])!;
+        var reply = JsonNode.Parse(await Call(tool))!;
         var worked = Worked();
         Assert.NotNull((string?)worked["window"]);
         Assert.Empty(worked["writes"]!.AsArray());
         Assert.Equal("declined", (string?)reply["status"]);
         Assert.Equal("notApplied", (string?)reply["outcomes"]![0]!["status"]);
+    }
+
+    /** What was packed is no word on what was installed. After a no it is only the way to the package, inside the reply. */
+    [Fact]
+    public async Task ThePackageOfAShelfIsNamedWithoutReadingLikeASuccess()
+    {
+        const string packed = "Packaged 1/1 catalogue components. Missing or custom part entries: 0. GTC: ";
+        string file = Path.Combine(SavedFiles.DefaultFolder, _shelfName + "-gtc");
+        Environment.SetEnvironmentVariable(Answer, "no");
+        string? said = (string?)JsonNode.Parse(await Call("install_shelf_in_project"))!["package"];
+        Assert.StartsWith(packed + file, said);
+        Environment.SetEnvironmentVariable(Answer, "yes");
+        string[] lines = (await Call("install_shelf_in_project")).Split('\n');
+        Assert.StartsWith("ENCY PID ", lines[0]);
+        Assert.StartsWith(packed + file, lines[^1]);
     }
 
     /** The way an agent meets a project that was never saved: ENCY gives it no path to pass on. */
@@ -229,7 +244,7 @@ public sealed class LiveWriteToolsTests : IDisposable
     [Theory, MemberData(nameof(Tools))]
     public async Task CancellingTheCallClosesTheWindow(string tool)
     {
-        var reply = JsonNode.Parse((await Cancelled(tool, "none yet")).Split('\n')[0])!;
+        var reply = JsonNode.Parse(await Cancelled(tool, "none yet"))!;
         var worked = Worked();
         Assert.True((bool)worked["closed"]!);
         Assert.Empty(worked["writes"]!.AsArray());

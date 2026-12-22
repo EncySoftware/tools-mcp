@@ -56,7 +56,7 @@ internal static class ApprovedWrites
             try {
                 var current = reread(row);
                 if (current.Problem != null || current.Stamp != row.Stamp) {
-                    Record(row.Outcome("stale", current.Problem ?? "The project is no longer as the window showed it."));
+                    Record(row.Outcome("stale", Why(current) ?? "The project is no longer as the window showed it."));
                     stop = true; continue;
                 }
                 if (current.Now == current.Wanted) { Record(row.Outcome("unchanged")); continue; }
@@ -89,6 +89,9 @@ internal static class ApprovedWrites
 
     private static bool Unreadable(PlannedWrite now) => now.Problem != null && now.Now.Length == 0;
 
+    // ENCY and Windows name files with their folders
+    private static string? Why(PlannedWrite now) => now.Problem == null ? null : LiveBatchWorker.Reason(now.Problem);
+
     private static Finding ByState(PlannedWrite now, string before) =>
         now.Now == now.Wanted ? new(true) : now.Now == before ? new(false) : new(null, Neither);
 
@@ -99,7 +102,7 @@ internal static class ApprovedWrites
     {
         ChangeOutcome Is(string status, params string?[] said) => begun with { Status = status, Before = null,
             Detail = string.Join(' ', said.Where(s => !string.IsNullOrEmpty(s))) is { Length: > 0 } text ? text : null };
-        if (Unreadable(now)) return Is("stateUnknown", error ?? now.Problem);
+        if (Unreadable(now)) return Is("stateUnknown", error ?? Why(now));
         var (made, detail) = (judge ?? ByState)(now, before);
         if (!atRest) return Is("stateUnknown", error, detail, made switch {
             true => "It is there now, but ENCY may still be working on it.",
@@ -138,7 +141,7 @@ internal static class ApprovedWrites
     /// <summary>What a later reading says of a write that had begun when its worker was stopped.</summary>
     /// <param name="atRest">Whether ENCY had finished with its calls before the reading.</param>
     internal static ChangeOutcome Settle(PlannedWrite now, ChangeOutcome begun, bool atRest, Func<PlannedWrite, string, Finding>? judge = null) =>
-        begun.Before is { } before ? Judged(now, begun, before, judge, atRest, null) : Unknown(begun, now.Problem);
+        begun.Before is { } before ? Judged(now, begun, before, judge, atRest, null) : Unknown(begun, Why(now));
 
     /// <summary>The reply for a worker that ended without one.</summary>
     internal static string Interrupted(IReadOnlyList<ChangeOutcome> outcomes, string reason, string status = "notApplied")

@@ -127,6 +127,27 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Empty(_ency.Writes);
     }
 
+    /** The agent gets the name of the file, not the folders of the person's profile. */
+    [Theory]
+    [InlineData("import")]
+    [InlineData("mill-assign")]
+    [InlineData("drill-assign")]
+    public void AFileThatIsGoneMeanwhileIsNamedAlone(string command)
+    {
+        string name = "";
+        var reply = JsonNode.Parse(Run(command, () => {
+            string file = Assert.Single(Directory.GetFiles(_folder));
+            name = Path.GetFileName(file);
+            File.Delete(file);
+            return true;
+        }))!;
+        Assert.Equal("stale", (string?)reply["status"]);
+        string said = (string)reply["outcomes"]![0]!["detail"]!;
+        Assert.Contains(name, said);
+        if (OperatingSystem.IsWindows()) Assert.DoesNotContain(_folder, said); // elsewhere the folder is in nobody's profile
+        Assert.Empty(_ency.Writes);
+    }
+
     [Theory, MemberData(nameof(Commands))]
     public void WhatTheWindowShowedIsCheckedAgainBeforeTheWrite(string command)
     {

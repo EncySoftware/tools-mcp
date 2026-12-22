@@ -100,7 +100,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             using var package = shelf.Package;
             var file = await SavedFiles.Save(package, null);
             var result = await ImportProjectGtc(processId, projectPath, file, magazine, cancellationToken);
-            return $"{result}\n{shelf.Summary} GTC: {file}";
+            return With(result, "package", $"{shelf.Summary} GTC: {file}");
         });
 
     [McpServerTool(Name="get_selected_hole_features",ReadOnly=true),Description("Read ENCY-recognized holes and compound hole stages for selected model geometry before planning operations. Returns reported entrances, thread dimensions and feature-local axial levels in mm. Reads selected faces and recognized features without starting full-project recognition or modifying the model. For a project without a current operation, specify the displayed metric or imperial system.")]

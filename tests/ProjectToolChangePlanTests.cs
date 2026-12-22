@@ -92,6 +92,16 @@ public class ProjectToolChangePlanTests
         Assert.Equal("stateUnknown",Assert.Single(result.Outcomes).Status);
     }
 
+    [Fact] public void WhatCouldNotBeReadIsSaidWithoutTheFoldersOfAProfile() {
+        const string said="Could not find file 'tool.sc12tool'.";
+        var row=Row(Change());
+        var gone=row with {Before=null,After=null,Problem=@"Could not find file 'C:\Users\anna\Documents\tool.sc12tool'."};
+        var stale=Assert.Single(ProjectToolChangePlan.Apply(Confirm(Request(row),row),1,[row],_=>gone,_=>throw new Exception("unexpected setter")).Outcomes);
+        Assert.Equal(("stale",said),(stale.Status,stale.Detail));
+        var stopped=ApprovedWrites.Settle(ProjectToolChangePlan.Planned(gone),new(row.Change.OperationId,"starting") {Before="old"},atRest:true);
+        Assert.Equal(("stateUnknown",said),(stopped.Status,stopped.Detail));
+    }
+
     [Fact] public void APlanForAProjectWithoutAPathSaysThatItHasToBeSaved() =>
         Assert.Contains("save it",ProjectToolChangePlan.Validate(Request(Row(Change())) with {ProjectPath=""}));
 
