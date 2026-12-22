@@ -94,6 +94,9 @@ internal sealed class FakeToolsApi : IToolsApi
     public Dictionary<string, System.Text.Json.Nodes.JsonObject> Analogs { get; } = new();
     public (string Id, double? Tolerance, bool? DifferentMaker, int Page, int Size)? LastAnalogsQuery { get; private set; }
     public System.Text.Json.Nodes.JsonObject BulkLookupAnswer { get; set; } = new();
+    /** When set, bulk-lookup answers by the articles of the request, as the site does. */
+    public Func<IReadOnlyList<string>, System.Text.Json.Nodes.JsonObject>? BulkLookupFor { get; set; }
+    public List<IReadOnlyList<string>> BulkRequests { get; } = new();
     public IReadOnlyList<string>? LastBulkArticles { get; private set; }
     public Dictionary<string, System.Text.Json.Nodes.JsonObject> CuttingStats { get; } = new();
 
@@ -118,7 +121,8 @@ internal sealed class FakeToolsApi : IToolsApi
     {
         Saw(nameof(BulkLookupArticles), token);
         LastBulkArticles = articles;
-        return Task.FromResult(BulkLookupAnswer);
+        BulkRequests.Add(articles);
+        return Task.FromResult(BulkLookupFor?.Invoke(articles) ?? BulkLookupAnswer);
     }
     public Task<System.Text.Json.Nodes.JsonObject?> GetCuttingStats(string id, string token)
     {

@@ -111,4 +111,80 @@ public class AdvancedCatalogueRegressionTests
         Assert.Equal(200, _api.LastBulkArticles!.Count);
         Assert.Equal(longest, _api.LastBulkArticles.Last());
     }
+
+    /**
+     * The site as it answers a list: it looks for 15 inexact articles a request. The rest it calls "not_searched", and
+     * used to call "not_found", as if it had looked.
+     */
+    private static JsonObject SiteLookup(IReadOnlyList<string> articles, string beyondTheBudget)
+    {
+        int inexact = 0;
+        var results = new JsonArray();
+        foreach (string article in articles)
+        {
+            string status = article.StartsWith("EXACT", StringComparison.Ordinal) ? "exact"
+                : ++inexact > 15 ? beyondTheBudget
+                : article.StartsWith("NEAR", StringComparison.Ordinal) ? "partial" : "not_found";
+            var found = new JsonArray();
+            if (status is "exact" or "partial")
+                found.Add(new JsonObject { ["id"] = G(article), ["name"] = article + "-A", ["pullable"] = true });
+            results.Add(new JsonObject { ["query"] = article, ["status"] = status, ["candidates"] = found });
+        }
+        return new JsonObject { ["results"] = results };
+    }
+
+    [Theory]
+    [InlineData("not_searched")]
+    [InlineData("not_found")]
+    public async Task BulkLookupAsksAgainForTheArticlesTheSiteDidNotLookFor(string beyondTheBudget)
+    {
+        _api.BulkLookupFor = articles => SiteLookup(articles, beyondTheBudget);
+        string[] asked = [.. Enumerable.Range(1, 200).Select(i => (i % 20 == 0 ? "EXACT-" : i % 2 == 0 ? "NEAR-" : "GONE-") + i)];
+
+        string reply = await Tools().BulkLookupArticles(asked);
+
+        Assert.Contains("200 queried — 10 exact, 90 ambiguous/partial, 100 unmatched.", reply);
+        Assert.Contains("Unmatched: " + string.Join(", ", asked.Where(a => a.StartsWith("GONE"))), reply);
+        Assert.DoesNotContain("Not searched", reply);
+        Assert.Equal(200, _api.BulkRequests[0].Count);
+        Assert.All(_api.BulkRequests.Skip(1), again => Assert.InRange(again.Count, 1, 15));
+        // the first 15 inexact ones were looked for at once; each of the others is asked for once more, no oftener
+        Assert.Equal(asked.Where(a => !a.StartsWith("EXACT")).Skip(15), _api.BulkRequests.Skip(1).SelectMany(r => r));
+    }
+
+    [Fact]
+    public async Task BulkLookupNamesWhatItCouldNotLookFor()
+    {
+        int requests = 0;
+        _api.BulkLookupFor = articles => ++requests < 3
+            ? SiteLookup(articles, "not_found")
+            : throw new ToolsHttpException(429, """{"status":429,"message":"too many concurrent bulk lookups"}""");
+        string[] asked = [.. Enumerable.Range(1, 40).Select(i => i is 1 or 35 ? $"NEAR-{i}" : $"GONE-{i}")];
+
+        string reply = await Tools().BulkLookupArticles(asked);
+
+        Assert.Contains("40 queried — 0 exact, 1 ambiguous/partial, 29 unmatched, 10 not searched.", reply);
+        Assert.Contains("Unmatched: " + string.Join(", ", asked[1..30]), reply);
+        Assert.Contains("Not searched: " + string.Join(", ", asked[30..]) + " - too many concurrent bulk lookups. Ask for these again.", reply);
+    }
+
+    /** The site lists 5 candidates an article at most, and does not say how many there are. */
+    [Fact]
+    public async Task BulkLookupSaysThatFiveCandidatesAreTheFirstFive()
+    {
+        static string Candidates(string prefix, int count) =>
+            string.Join(",", Enumerable.Range(1, count).Select(i => $$"""{"id":"{{G(prefix + i)}}","name":"{{prefix}}-{{i}}"}"""));
+        _api.BulkLookupAnswer = JsonNode.Parse($$"""
+            {"results":[
+                {"query":"R390","status":"partial","candidates":[{{Candidates("five", 5)}}]},
+                {"query":"2P340","status":"ambiguous","candidates":[{{Candidates("four", 4)}}]}
+            ]}
+            """)!.AsObject();
+
+        string reply = await Tools().BulkLookupArticles(["R390", "2P340"]);
+
+        Assert.Contains("R390 (first 5 candidates): ", reply);
+        Assert.Contains("2P340 (4 candidates): ", reply);
+        Assert.Contains("find_components", reply);
+    }
 }

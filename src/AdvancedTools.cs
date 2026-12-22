@@ -13,6 +13,11 @@ namespace ToolsMcp;
 public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 {
     internal const int MaxBulkArticles = 200;
+    /** Of the articles in one request the site looks for this many that are no exact match, and leaves the rest. */
+    private const int MaxInexactPerRequest = 15;
+    /** The most candidates the site lists for one article; it does not say how many there are. */
+    private const int MaxCandidates = 5;
+    private const string NotSearched = "not_searched";
     private const int MaxArticleLength = 120;
     internal const int MaxPage = 100;
     private const double MaxToleranceMm = 2;
@@ -111,7 +116,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 
     [McpServerTool(Name = "bulk_lookup_articles", ReadOnly = true), Description(
         "Looks up up to 200 distinct manufacturer article numbers, ignoring case. Returns exact, ambiguous/partial " +
-        "and unmatched articles and lists the exact component IDs eligible for add_to_library.")]
+        "and unmatched articles and lists the exact component IDs eligible for add_to_library. An unmatched article " +
+        "was looked for and not found; one the site could not look for is named apart.")]
     public Task<string> BulkLookupArticles(
         [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list.")]
         string[] articles) =>
@@ -130,18 +136,22 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             var exact = new List<(string Article, JsonObject Comp)>();
             var ambiguous = new List<(string Article, List<JsonObject> Matches)>();
             var unmatched = new List<string>();
+            var notSearched = new List<string>();
+            string? whyNotSearched = null;
 
             if (Arr(data, "results", "items") is { } results)
             {
-                foreach (var node in results)
+                var rows = ObjectsOf(results);
+                whyNotSearched = await LookForTheRest(rows, token);
+                foreach (var row in rows)
                 {
-                    if (node is not JsonObject row) continue;
-                    string article = Str(row, "article", "query", "input") ?? "";
-                    string status = (Str(row, "status", "matchType", "match") ?? "").ToLowerInvariant();
+                    string article = ArticleOf(row);
+                    string status = StatusOf(row);
                     var comp = Obj(row, "component", "match");
                     var cands = ObjectsOf(Arr(row, "matches", "candidates", "components", "items"));
 
-                    if (status is "exact" or "matched" || (status == "" && comp != null && cands.Count <= 1))
+                    if (status == NotSearched) notSearched.Add(article);
+                    else if (status is "exact" or "matched" || (status == "" && comp != null && cands.Count <= 1))
                     {
                         if (cands.Count > 1) ambiguous.Add((article, cands));
                         else if (comp != null) exact.Add((article, comp));
@@ -196,7 +206,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             }
 
             var reply = new StringBuilder();
-            reply.AppendLine($"Bulk lookup: {normalized.Count} queried — {exact.Count} exact, {ambiguous.Count} ambiguous/partial, {unmatched.Count} unmatched.");
+            reply.AppendLine($"Bulk lookup: {normalized.Count} queried — {exact.Count} exact, {ambiguous.Count} ambiguous/partial, {unmatched.Count} unmatched"
+                             + (notSearched.Count > 0 ? $", {notSearched.Count} not searched." : "."));
 
             if (exact.Count > 0)
             {
@@ -210,14 +221,20 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 reply.AppendLine("Ambiguous / partial matches:");
                 foreach (var (article, matches) in ambiguous)
                 {
-                    var shown = matches.Take(5).Select(m => FormatComponentBrief(m, Str(m, "id", "componentId") ?? ""));
-                    string suffix = matches.Count > 5 ? $" (+{matches.Count - 5} more)" : "";
-                    reply.AppendLine($"  - {article} ({matches.Count} candidates): {string.Join("; ", shown)}{suffix}");
+                    var shown = matches.Take(MaxCandidates).Select(m => FormatComponentBrief(m, Str(m, "id", "componentId") ?? ""));
+                    string suffix = matches.Count > MaxCandidates ? $" (+{matches.Count - MaxCandidates} more)" : "";
+                    string count = matches.Count == MaxCandidates ? $"first {MaxCandidates}" : matches.Count.ToString(CultureInfo.InvariantCulture);
+                    reply.AppendLine($"  - {article} ({count} candidates): {string.Join("; ", shown)}{suffix}");
                 }
+                if (ambiguous.Any(a => a.Matches.Count == MaxCandidates))
+                    reply.AppendLine($"The site lists no more than {MaxCandidates} candidates an article: find_components(query) shows whether there are others.");
             }
 
             if (unmatched.Count > 0)
                 reply.AppendLine("Unmatched: " + string.Join(", ", unmatched));
+            if (notSearched.Count > 0)
+                reply.AppendLine("Not searched: " + string.Join(", ", notSearched)
+                                 + (whyNotSearched != null ? " - " + whyNotSearched : "") + ". Ask for these again.");
 
             var exactIds = exact
                 .Where(e => CanAddToLibrary(e.Comp))
@@ -230,6 +247,43 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 
             return reply.ToString().TrimEnd();
         });
+
+    /**
+     * Asks again for the articles the site did not look for, a request's worth at a time, and puts each answer in its
+     * row. Where a request fails it stops and says why: what is found by then is worth more than an error.
+     */
+    private async Task<string?> LookForTheRest(List<JsonObject> rows, string token)
+    {
+        // An older site answered "not_found" for these as well. There the place in the list tells: it looked for the
+        // first 15 that are no exact match, and for none after them.
+        if (rows.All(r => StatusOf(r) != NotSearched))
+        {
+            int inexact = 0;
+            foreach (var row in rows.Where(r => StatusOf(r) is not ("exact" or "ambiguous")))
+                if (++inexact > MaxInexactPerRequest && StatusOf(row) == "not_found") row["status"] = NotSearched;
+        }
+
+        var places = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < rows.Count; i++) places.TryAdd(ArticleOf(rows[i]), i);
+        foreach (string[] batch in rows.Where(r => StatusOf(r) == NotSearched).Select(ArticleOf).ToList().Chunk(MaxInexactPerRequest))
+        {
+            JsonObject answer;
+            try { answer = await api.BulkLookupArticles(batch, token); }
+            catch (ToolsHttpException e)
+            {
+                string reason = Replies.ServerMessage(e.Body);
+                return reason.Length > 0 ? reason : $"tools.encycam.com answered {e.Status}";
+            }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { return "tools.encycam.com did not answer"; }
+            foreach (var row in ObjectsOf(Arr(answer, "results", "items")))
+                if (places.TryGetValue(ArticleOf(row), out int place)) rows[place] = row;
+        }
+        return null;
+    }
+
+    private static string ArticleOf(JsonObject row) => Str(row, "article", "query", "input") ?? "";
+
+    private static string StatusOf(JsonObject row) => (Str(row, "status", "matchType", "match") ?? "").ToLowerInvariant();
 
     [McpServerTool(Name = "get_cutting_stats", ReadOnly = true), Description(
         "Reads anonymized shop-proven cutting statistics for a component: total recorded setups and per-material/operation " +
