@@ -19,7 +19,7 @@ public sealed class LiveProjectChangeTools
     [McpServerTool(Name="apply_project_tool_changes"), Description(
         "Request local operator approval for a previewed batch of tool replacements in the open project. " +
         "A matching preview is required. " +
-        "Reports each assignment. Changes are in memory and stop at the first failure." + Asks)]
+        "Reports each assignment, with the speed, feed and coolant the operation had before and has now. Changes are in memory and stop at the first failure." + Asks)]
     public Task<string> ApplyProjectToolChanges(int processId, string projectPath, string operationUnits,
         ProjectToolChange[] changes, string previewId, bool confirmed=false, CancellationToken cancellationToken=default)
     {

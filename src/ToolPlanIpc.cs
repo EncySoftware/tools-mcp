@@ -56,6 +56,10 @@ internal static partial class EncyIpc
         /// <summary>What ENCY changes besides the tool, said in the preview so the operator is not surprised after.</summary>
         public string? SideEffects => ProjectToolChangePlan.SideEffects(Rows);
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Detail { get; init; }
+
+        /// <summary>Said once for all operations that have lost their speeds.</summary>
+        internal NativePlanReport WithAdvice() => Rows.Zip(Outcomes ?? []).Any(r => r.First.Speeds != null && r.Second.Status is "applied" or "appliedWithWarning")
+            ? this with { Detail = OperationSpeeds.HowToSet } : this;
     }
 
     internal static int ToolPlanCommand(Handle app,Handle project,AssemblyLoadContext runtime,int pid,string path,string command,WorkerDesk desk)
@@ -80,7 +84,7 @@ internal static partial class EncyIpc
                 var rows = report.Rows.Select(r => ProjectToolChangePlan.Planned(r,
                     desk.Words.ToolChange(r.OperationName,r.Change.OperationId,r.Before,r.After))).ToList();
                 report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source)),own==null ? request.OperationUnits : null) is { } ended
-                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,report:desk.Report,ended:ended,speeds:xml => Speeds(xml,own))
+                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,report:desk.Report,ended:ended,speeds:xml => Speeds(xml,own)).WithAdvice()
                     : report with {Status="declined", Outcomes=rows.Select(r => r.Outcome("notApplied")).ToList(), Detail=ApprovedWrites.Declined};
             }
         }

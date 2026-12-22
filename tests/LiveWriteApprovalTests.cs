@@ -312,6 +312,29 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains("speed, feed and coolant were 200 rpm · 200 mm/min · coolant 1 (Flood)", reply);
     }
 
+    /** The tools of the project's list bring their own speeds, so the reply of a plan says of each operation what it had. */
+    [Fact]
+    public void TheReplyOfAPlanGivesTheSpeedsOfEachOperation()
+    {
+        string plan = JsonSerializer.Serialize(Confirmed(FakeEncy.Slot, FakeEncy.Side), AuditOutput.Json);
+        _ency.Operations[2].Set("ConditionsSection.Spindle.Speed.RPM", 7000d); // the preview has no speeds, so it still holds
+        using var output = new StringWriter();
+        using var progress = new StringWriter();
+        using var server = new ServerLine(plan, LiveBatchWorker.Proceed);
+        _ency.Run(["tool-plan", "7", "apply"], Desk(server, output, () => true, progress: progress));
+        Assert.DoesNotContain("3000 rpm", _window!.Body);
+        var reply = JsonNode.Parse(output.ToString())!;
+        Assert.Equal("complete", (string?)reply["status"]);
+        const string now = " They are now 200 rpm · 200 mm/min · coolant 1 (Flood).";
+        string[] said = ["The operation's speed, feed and coolant were 3000 rpm · 400 mm/min · coolant 3 (Tool)." + now,
+            "The operation's speed, feed and coolant were 7000 rpm · 900 mm/min · coolant 1 (Flood), 2 (Mist)." + now];
+        Assert.Equal(said, reply["outcomes"]!.AsArray().Select(o => (string)o!["detail"]!));
+        Assert.StartsWith("apply_operation_cutting sets a speed and feed", (string?)reply["detail"]);
+        Assert.DoesNotContain("\"speeds\"", output.ToString());
+        // the server knows them too when the worker is stopped before it replies
+        Assert.Equal(said, ApprovedWrites.LastKnown([new(FakeEncy.Slot, "notApplied"), new(FakeEncy.Side, "notApplied")], progress.ToString()).Select(o => o.Detail));
+    }
+
     [Theory]
     [InlineData("Walter MC326 12")]
     [InlineData("T1 slot")] // a saved assembly that was renamed since is the same tool to ENCY

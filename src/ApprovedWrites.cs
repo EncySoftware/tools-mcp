@@ -68,12 +68,14 @@ internal static class ApprovedWrites
                 if (cut) { Record(row.Outcome("notApplied", Ended)); continue; }
                 begun = row.Outcome("starting") with { Before = current.Now, Speeds = current.Speeds };
                 report?.Invoke(begun);
+                string? speeds = null;
                 if (write(current) is { } wanted) {
                     var actual = reread(row);
                     if (actual.Now != wanted || actual.Target != current.Target)
                         throw new InvalidOperationException("ENCY did not confirm the requested change.");
+                    speeds = current.Speeds?.Overwritten(actual.Speeds);
                 }
-                Record(row.Outcome("applied")); changed = true;
+                Record(row.Outcome("applied", speeds ?? current.Speeds?.Were())); changed = true;
             } catch (Exception e) {
                 var outcome = row.Outcome("failed", LiveBatchWorker.Reason(e.GetBaseException().Message));
                 if (begun != null) {
