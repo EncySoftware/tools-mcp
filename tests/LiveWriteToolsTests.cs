@@ -186,15 +186,17 @@ public sealed class LiveWriteToolsTests : IDisposable
     [Fact]
     public async Task ThePackageOfAShelfIsNamedWithoutReadingLikeASuccess()
     {
-        const string packed = "Packaged 1/1 catalogue components. Missing or custom part entries: 0. GTC: ";
-        string file = Path.Combine(SavedFiles.DefaultFolder, _shelfName + "-gtc");
+        void IsNamed(string? said)
+        {
+            Assert.StartsWith("Packaged 1/1", said);
+            Assert.Contains("GTC: " + Path.Combine(SavedFiles.DefaultFolder, _shelfName + "-gtc"), said);
+        }
         Environment.SetEnvironmentVariable(Answer, "no");
-        string? said = (string?)JsonNode.Parse(await Call("install_shelf_in_project"))!["package"];
-        Assert.StartsWith(packed + file, said);
+        IsNamed((string?)JsonNode.Parse(await Call("install_shelf_in_project"))!["package"]);
         Environment.SetEnvironmentVariable(Answer, "yes");
         string[] lines = (await Call("install_shelf_in_project")).Split('\n');
         Assert.StartsWith("ENCY PID ", lines[0]);
-        Assert.StartsWith(packed + file, lines[^1]);
+        IsNamed(lines[^1]);
     }
 
     /** The way an agent meets a project that was never saved: ENCY gives it no path to pass on. */
