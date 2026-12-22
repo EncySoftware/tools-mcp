@@ -20,7 +20,7 @@ public class InternalTurningPlanTests
         Assert.Contains($"{turning}diameter={roughTarget}, depth={finishCut}, axialReach=40)", plan);
     }
 
-    /** The catalogue's largest drills are 100 mm, and above 40 mm they come in whole millimetres. The bar takes the rest. */
+    /** Above 40 mm drills come in whole millimetres, and hardly any are larger than 100 mm. The bar takes the rest. */
     [Theory]
     [InlineData(120.0, "100", "119.5")]
     [InlineData(106.0, "100", "105.5")]
@@ -34,7 +34,10 @@ public class InternalTurningPlanTests
         Assert.Contains($"operation=\"drilling\", diameter={pilot}, depth=42,", plan);
         Assert.Contains($"open Ø{pilot} mm to Ø{roughTarget} mm", plan);
         Assert.Contains($"side=\"internal\", hand=\"right\", diameter={pilot}, depth=2, axialReach=40)", plan);
-        Assert.Equal(diameter > 106, plan.Contains("no larger drill", StringComparison.Ordinal));
+        // where the plan stops is what is known here, not what the catalogues hold today
+        Assert.Equal(diameter > 106, plan.Contains(" (the drill search is planned up to Ø100 mm: the boring bar opens the rest in passes)",
+            StringComparison.Ordinal));
+        Assert.DoesNotContain("no larger drill", plan);
     }
 
     [Theory]

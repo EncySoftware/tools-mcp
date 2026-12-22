@@ -57,7 +57,10 @@ public partial class EngineeringTools
         (10, 1.25, 8.8), (12, 1.25, 10.8), (14, 1.25, 12.8),
     ];
 
-    /** The largest drill find_tools_for_operation has. A plan that asks for a Ø114 mm one finds nothing. */
+    /**
+     * The largest drill a plan asks find_tools_for_operation for. Drills come in every whole millimetre up to it and hardly
+     * any are larger: a plan that asked for a Ø114 mm one found nothing.
+     */
     private const double LargestDrillMm = 100.0;
 
     [McpServerTool(Name = "calculate_cutting", ReadOnly = true), Description(
@@ -565,7 +568,7 @@ public partial class EngineeringTools
         sb.AppendLine($"Internal turning plan: finished bore Ø{Replies.Mm(diameterMm)} mm, {(throughHole ? "through" : "blind")}, depth {Replies.Mm(depth)} mm");
 
         sb.AppendLine($"Step 1 — Pre-drill bore: Ø{Replies.Mm(pilotD)} mm to {Replies.Mm(drillDepth)} mm {drillBottom} depth"
-                      + (diameterMm - 6.0 > LargestDrillMm ? " (the catalogue has no larger drill: the boring bar opens the rest in passes)" : ""));
+                      + (diameterMm - 6.0 > LargestDrillMm ? $" (the drill search is planned up to Ø{Replies.Mm(LargestDrillMm)} mm: the boring bar opens the rest in passes)" : ""));
         sb.Append("  -> find_tools_for_operation(operation=\"drilling\", diameter=")
             .Append(Replies.Mm(pilotD))
             .Append(", depth=").Append(Replies.Mm(drillDepth))
