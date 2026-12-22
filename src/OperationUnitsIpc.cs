@@ -10,6 +10,10 @@ internal static partial class EncyIpc
         return ResolveOperationUnits(tech, tech.Object("GetOperationById", operationId), "auto", verifySelection: false);
     });
 
+    /// <summary>Why a change is refused when the agent names other units than ENCY: the feed would be 25 times off, and so would the numbers in the window.</summary>
+    private static string? OtherUnits(string claimed, string? own) => own == null || own == claimed ? null
+        : $"The project is in {(own == "imperial" ? "inches" : "millimetres")}. Use operationUnits {own}.";
+
     private static string ResolveOperationUnits(Handle tech, Handle operation, string units, bool verifySelection = true)
     {
         if(units is "metric" or "imperial")return units;

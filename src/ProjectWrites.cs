@@ -16,6 +16,8 @@ internal static partial class EncyIpc
         /// <summary>What a later reading shows of the change, given the state before it, where comparing the two states is not enough.</summary>
         public Func<PlannedWrite, string, Finding>? Judge { get; init; }
         public Func<string?> Effects { get; init; } = () => null;
+        /// <summary>The units of the project by the agent's word, where the numbers of the change rest on them.</summary>
+        public string? Claimed { get; init; }
     }
 
     internal static bool Writes(string[] args) =>
@@ -40,7 +42,7 @@ internal static partial class EncyIpc
             return 0;
         }
         // No ENCY lock is held while the person decides.
-        if (Approved(desk, pid, path, [row], write.Effects()) is not { } ended)
+        if (Approved(desk, pid, path, [row], write.Effects(), own.Units == null ? write.Claimed : null) is not { } ended)
         {
             desk.Out.WriteLine(ApprovedWrites.Reply("declined", row.Outcome("notApplied"), ApprovedWrites.Declined));
             return 0;
@@ -60,7 +62,7 @@ internal static partial class EncyIpc
         args[0] switch
         {
             "import" => PackageWrite(args, app, project, path, words),
-            "cutting" => CuttingWrite(args, app, project, runtime, path, words, input.Length == 0 ? null : JsonSerializer.Deserialize<CuttingSource>(input, AuditOutput.Json)),
+            "cutting" => CuttingWrite(args, app, project, runtime, path, words, units, input.Length == 0 ? null : JsonSerializer.Deserialize<CuttingSource>(input, AuditOutput.Json)),
             "machine-assign" => InstalledToolWrite(args, app, project, runtime, path, words, units),
             _ => ToolFileWrite(args, app, project, path, words, units)
         };
@@ -111,12 +113,13 @@ internal static partial class EncyIpc
     }
 
     /// <summary>The one door to a write in an open project: the person's yes in the window, while the call is still alive.</summary>
+    /// <param name="claimed">The units of the project where nobody but the agent has named them.</param>
     /// <returns>Null for a no. After a yes, whether the call has ended since.</returns>
-    private static Func<bool>? Approved(WorkerDesk desk, int pid, string path, IReadOnlyList<PlannedWrite> rows, string? effects)
+    private static Func<bool>? Approved(WorkerDesk desk, int pid, string path, IReadOnlyList<PlannedWrite> rows, string? effects, string? claimed)
     {
         // From here on the server can name what was asked, whatever becomes of this worker.
         foreach (var row in rows) desk.Report(row.Outcome("notApplied"));
-        var text = desk.Words.Window(path, rows, effects);
+        var text = desk.Words.Window(path, rows, effects, claimed);
         return LiveBatchWorker.RequestConsent(desk.In, desk.Error, disconnected => desk.Ask(pid, text, disconnected)) ? LiveBatchWorker.Ended(desk.In) : null;
     }
 
@@ -337,12 +340,14 @@ internal static partial class EncyIpc
             var (node, listed) = Assignment(op, xml, assemblyType);
             var before = AssignedTool(inventory, node, listed) is { } held ? Binding(held) : HeldTool(project, node, listed);
             var after = choice == null ? null : Binding(choice);
-            speeds = choice is { Node: false } ? Speeds(xml, units(id)) : null;
+            string? own = units(id);
+            speeds = choice is { Node: false } ? Speeds(xml, own) : null;
             bool selected = IsSelected(project, id), suitable = SuitableCycle(xml, search.Mill);
             return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, before, after, speeds }),
                 before == null ? "none" : ProjectToolChangePlan.Digest(before), after == null ? null : ProjectToolChangePlan.Digest(after),
                 ProjectToolChangePlan.Digest(after), words.ToolChange(operation, id, before, after, speeds),
-                !selected ? NotSelected : !suitable ? "Selected operation does not match the search." : after == null ? "Installed tool or geometry changed." : null);
+                !selected ? NotSelected : OtherUnits(args[2], own) ?? (!suitable ? "Selected operation does not match the search."
+                    : after == null ? "Installed tool or geometry changed." : null));
         }
 
         string? Write()
@@ -356,7 +361,8 @@ internal static partial class EncyIpc
 
         return new(Read, Write, () => $"{operation} [{id}] → {choice!.Magazine} T#{choice.Position} {choice.Caption}{overwritten}")
         {
-            Effects = () => words.SideEffects([choice!.Node ? "machineMagazine" : "projectToolList"])
+            Effects = () => words.SideEffects([choice!.Node ? "machineMagazine" : "projectToolList"]),
+            Claimed = args[2]
         };
     }
 
@@ -404,7 +410,8 @@ internal static partial class EncyIpc
         JsonSerializer.Serialize(new { status, operationId = args[3], operation, operationUnits = args[4],
             before = new { before.Speed, before.Feed }, requested, actual = new { after.Speed, after.Feed }, readBack = status == "applied" }, AuditOutput.Json);
 
-    private static ProjectWrite CuttingWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words, CuttingSource? source)
+    private static ProjectWrite CuttingWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words,
+        Func<string, string?> units, CuttingSource? source)
     {
         if (args[4] is not ("metric" or "imperial")) throw new ArgumentException("Verify the project path, operation id and measurement system.");
         bool imperial = args[4] == "imperial";
@@ -428,7 +435,8 @@ internal static partial class EncyIpc
             string request = ProjectToolChangePlan.Digest(wanted), state = ProjectToolChangePlan.Digest(new { now.Speed, now.Feed });
             return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), tool, state }),
                 there ? request : state, request, request, words.Cutting(operation, id, tool, now.Speed, now.Feed, wanted, imperial, source),
-                CuttingSetting.IsPair(wanted) && wanted.All(w => double.IsFinite(w.Value) && w.Value > 0) ? null : "Select one positive feed and one positive speed.");
+                !CuttingSetting.IsPair(wanted) || !wanted.All(w => double.IsFinite(w.Value) && w.Value > 0) ? "Select one positive feed and one positive speed."
+                    : OtherUnits(args[4], units(id)));
         }
 
         string? Write()
@@ -444,6 +452,7 @@ internal static partial class EncyIpc
 
         return new(Read, Write, () => CuttingReport("applied", args, operation, before, wanted, now))
         {
+            Claimed = args[4],
             // The values stand in the operation as soon as they are set. ENCY works with them only after a call of its own, and nobody can ask it about that.
             Judge = (now, before) => now.Now == before ? new(false) : now.Now == now.Wanted
                 ? new(null, "The operation shows the new speed and feed, but ENCY may not have taken them over. Enter them once more in ENCY: a repeated request finds nothing to change.")

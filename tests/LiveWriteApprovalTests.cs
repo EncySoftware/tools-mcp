@@ -17,7 +17,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     private readonly string _folder = Directory.CreateTempSubdirectory("tools-mcp-writes").FullName;
     private readonly FakeEncy _ency = new();
     private ApprovalText? _window;
-    private string _toolName = "Walter MC326 12";
+    private string _toolName = "Walter MC326 12", _units = "metric";
 
     public LiveWriteApprovalTests()
     {
@@ -43,10 +43,10 @@ public sealed class LiveWriteApprovalTests : IDisposable
         return name switch
         {
             "import" => (["import", "7", path, FakeEncy.Package(_folder, "MC326-12", "DC150-06"), ""], ""),
-            "cutting" => (["cutting", "7", path, FakeEncy.Slot, "metric", "rpm", "5000", "mm/min", "800"],
+            "cutting" => (["cutting", "7", path, FakeEncy.Slot, _units, "rpm", "5000", "mm/min", "800"],
                 JsonSerializer.Serialize(new CuttingSource("Walter", "MC326-12", 3, "P steel", "Slot milling", null, "maximum", null, null,
                     ["material", "limits"]), AuditOutput.Json)),
-            "machine-assign" => (["machine-assign", "7", "metric", "slot", "12", "20", "0", "", path, FakeEncy.Slot, "42", "guid-42"], ""),
+            "machine-assign" => (["machine-assign", "7", _units, "slot", "12", "20", "0", "", path, FakeEncy.Slot, "42", "guid-42"], ""),
             "mill-assign" => (["mill-assign", "7", path, FakeEncy.Slot, FakeEncy.ToolFile(_folder, _toolName, origin: "cutter-1")], ""),
             "drill-assign" => (["drill-assign", "7", path, FakeEncy.Holes, FakeEncy.ToolFile(_folder, "Walter DC150 6", 6)], ""),
             "tool-plan" => (["tool-plan", "7", "apply"], JsonSerializer.Serialize(Confirmed(), AuditOutput.Json)),
@@ -316,6 +316,67 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains("New: 5000 rpm · 800 mm/min", body);
         Assert.Contains("From: Walter MC326-12 · condition 3 · P steel · Slot milling · the maker's maximum", body);
         Assert.Contains("Not checked for this operation: material, limits of the machine and the holder", body);
+    }
+
+    // ------------------------------------------------------------------ the units of the project
+
+    public static readonly TheoryData<string> WithUnits = new() { "cutting", "machine-assign", "tool-plan" };
+
+    /** What the agent calls the units of the project turns every number of the window, and ENCY would take 800 mm/min for 800 in/min. */
+    [Theory, MemberData(nameof(WithUnits))]
+    public void UnitsThatAreNotTheOperationsOwnAreRefused(string command)
+    {
+        _ency.Units = "imperial";
+        string refusal = Assert.ThrowsAny<Exception>(() => Run(command, () => true)).GetBaseException().Message;
+        Assert.Contains("operationUnits imperial", refusal);
+        Assert.Null(_window);
+        Assert.Empty(_ency.Writes);
+    }
+
+    [Theory, MemberData(nameof(WithUnits))]
+    public void WhereEncyDoesNotTellTheUnitsAreTheAgentsWord(string command)
+    {
+        Assert.DoesNotContain("the agent says", Window(command));
+        _ency.Units = null;
+        Assert.Contains("Units: the agent says that the project is in millimetres.", Window(command));
+        Assert.Contains("Единицы: по словам агента, проект в миллиметрах.", Window(command, russian: true));
+    }
+
+    [Fact]
+    public void AnInchProjectIsShownAndWrittenInItsOwnUnitsToo()
+    {
+        _units = "imperial";
+        _ency.Units = null;
+        Assert.Contains("Units: the agent says that the project is in inches.", Window("cutting"));
+        Assert.Contains("Единицы: по словам агента, проект в дюймах.", Window("cutting", russian: true));
+        _ency.Units = "imperial";
+        Run("cutting", () => true);
+        Assert.DoesNotContain("the agent says", _window!.Body);
+        Assert.Contains("Now: 3000 rpm · 10160 mm/min (400 in/min)", _window.Body);
+        Assert.Contains("New: 5000 rpm · 800 mm/min (31.4961 in/min)", _window.Body);
+        Assert.Equal(800 / 25.4, (double)_ency.Operations[0].Used["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"], 9);
+    }
+
+    /** ENCY writes a file for its answer and turns to that operation meanwhile. */
+    [Theory]
+    [InlineData("cutting", FakeEncy.Slot)]
+    [InlineData("machine-assign", FakeEncy.Slot)]
+    [InlineData("tool-plan", FakeEncy.Slot)]
+    [InlineData("mill-assign", FakeEncy.Slot)]
+    [InlineData("drill-assign", FakeEncy.Holes)]
+    public void EncyIsAskedForTheUnitsOnceBeforeThePerson(string command, string operation)
+    {
+        List<string>? before = null;
+        Run(command, () => { before = [.. _ency.Exported]; return true; });
+        Assert.Equal([operation], before);
+        Assert.Equal([operation], _ency.Exported);
+    }
+
+    [Theory, MemberData(nameof(Commands))]
+    public void ASecondReadingLeavesTheSelectionInEncyAlone(string command)
+    {
+        ReadAgain(command, _ency.Exported.Clear);
+        Assert.Empty(_ency.Exported);
     }
 
     [Fact]

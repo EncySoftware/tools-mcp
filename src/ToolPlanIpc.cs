@@ -72,10 +72,13 @@ internal static partial class EncyIpc
                     Outcomes=ProjectToolChangePlan.NotApplied(request)};
             else
             {
+                string? own = OwnUnits(project,request.Changes[0].OperationId); // ENCY has the same units for all operations
+                if (OtherUnits(request.OperationUnits,own) is { } refusal)
+                    throw new InvalidOperationException(refusal+" Preview the changes again with them.");
                 // This preview has released its ENCY mutex. No owner HWND, setter or write lock exists during the wait.
                 var rows = report.Rows.Select(r => ProjectToolChangePlan.Planned(r,
                     desk.Words.ToolChange(r.OperationName,r.Change.OperationId,r.Before,r.After))).ToList();
-                report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source))) is { } ended
+                report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source)),own==null ? request.OperationUnits : null) is { } ended
                     ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,report:desk.Report,ended:ended)
                     : report with {Status="declined", Outcomes=rows.Select(r => r.Outcome("notApplied")).ToList(), Detail=ApprovedWrites.Declined};
             }

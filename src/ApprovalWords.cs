@@ -70,13 +70,20 @@ internal sealed class ApprovalWords(bool russian)
 
     private static string Join(params string?[] parts) => string.Join(" · ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
 
-    internal ApprovalText Window(string projectPath, IReadOnlyList<PlannedWrite> rows, string? effects = null)
+    /// <param name="claimed">The units of the project where only the agent has named them.</param>
+    internal ApprovalText Window(string projectPath, IReadOnlyList<PlannedWrite> rows, string? effects = null, string? claimed = null)
     {
         string project = string.IsNullOrWhiteSpace(projectPath) ? Say("not saved yet", "ещё не сохранён") : Name(projectPath);
         string minutes = LiveBatchWorker.OperatorLimit.TotalMinutes.ToString("0", CultureInfo.InvariantCulture);
         var body = new StringBuilder()
             .AppendLine(Say("An AI agent asks to change the project open in ENCY.", "ИИ-агент просит изменить проект, открытый в ENCY."))
-            .AppendLine().AppendLine(Say("Project: ", "Проект: ") + project).AppendLine();
+            .AppendLine().AppendLine(Say("Project: ", "Проект: ") + project);
+        if (claimed != null)
+            body.AppendLine(Say($"Units: the agent says that the project is in {(claimed == "imperial" ? "inches" : "millimetres")}. ENCY did not confirm it. "
+                    + "Check it: the numbers below depend on it.",
+                $"Единицы: по словам агента, проект в {(claimed == "imperial" ? "дюймах" : "миллиметрах")}. ENCY это не подтвердил. "
+                    + "Проверьте: от этого зависят числа ниже."));
+        body.AppendLine();
         foreach (var row in rows) body.AppendLine(row.Text).AppendLine();
         if (effects != null) body.AppendLine(effects).AppendLine();
         body.AppendLine(Say("If something fails, the changes already made stay in the open project. The project is not saved to disk.",
