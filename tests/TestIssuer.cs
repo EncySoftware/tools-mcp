@@ -150,3 +150,18 @@ public sealed class ManualClock(DateTimeOffset start) : TimeProvider
     public DateTimeOffset Now { get; set; } = start;
     public override DateTimeOffset GetUtcNow() => Now;
 }
+
+/** A clock on which every wait is over at once: it moves on by the wait, and keeps it. */
+public sealed class QuickClock : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = new(2026, 12, 22, 9, 0, 0, TimeSpan.Zero);
+    public List<TimeSpan> Waits { get; } = [];
+    public override DateTimeOffset GetUtcNow() => Now;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        Waits.Add(dueTime);
+        Now += dueTime;
+        return base.CreateTimer(callback, state, TimeSpan.Zero, period);
+    }
+}

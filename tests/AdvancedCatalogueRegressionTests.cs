@@ -168,6 +168,71 @@ public class AdvancedCatalogueRegressionTests
         Assert.Contains("Not searched: " + string.Join(", ", asked[30..]) + " - too many concurrent bulk lookups. Ask for these again.", reply);
     }
 
+    /** Fourteen requests one after another can outlast the client that asked. Then it had nothing, not even what was found. */
+    [Fact]
+    public async Task BulkLookupStopsAfterNinetySecondsAndNamesTheRest()
+    {
+        var clock = new QuickClock();
+        _api.BulkLookupFor = articles =>
+        {
+            clock.Now += TimeSpan.FromSeconds(20);
+            return SiteLookup(articles, "not_searched");
+        };
+        string[] asked = [.. Enumerable.Range(1, 200).Select(i => $"GONE-{i}")];
+
+        string reply = await new AdvancedTools(_api, new FakeTokens()) { Clock = clock }.BulkLookupArticles(asked);
+
+        // of 20 seconds each, the fifth request is the last to begin within 90
+        Assert.Equal(5, _api.BulkRequests.Count);
+        Assert.Contains("200 queried — 0 exact, 0 ambiguous/partial, 75 unmatched, 125 not searched.", reply);
+        Assert.Contains("Unmatched: " + string.Join(", ", asked[..75]) + Environment.NewLine, reply);
+        Assert.EndsWith("Not searched: " + string.Join(", ", asked[75..]) + " - this took longer than 90 seconds. Ask for these again.", reply);
+    }
+
+    /** Nor is a request waited for that is still under way when the time is up. */
+    [Fact]
+    public async Task BulkLookupLeavesARequestThatOutlastsItsTime()
+    {
+        var clock = new QuickClock();
+        _api.BulkLookupFor = articles =>
+        {
+            clock.Now += TimeSpan.FromSeconds(20);
+            return SiteLookup(articles, "not_searched");
+        };
+        _api.BulkLookupWaits = () => _api.BulkRequests.Count < 3 ? Task.CompletedTask : new TaskCompletionSource().Task;
+        string[] asked = [.. Enumerable.Range(1, 40).Select(i => $"GONE-{i}")];
+
+        string reply = await new AdvancedTools(_api, new FakeTokens()) { Clock = clock }.BulkLookupArticles(asked)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal([TimeSpan.FromSeconds(50)], clock.Waits); // 90 less the two requests before it
+        Assert.Contains("30 unmatched, 10 not searched.", reply);
+        Assert.EndsWith("Not searched: " + string.Join(", ", asked[30..]) + " - this took longer than 90 seconds. Ask for these again.", reply);
+    }
+
+    /** One "too many" in the middle used to end the search: the client waits it out, and the list is looked for to its end. */
+    [Fact]
+    public async Task BulkLookupGoesOnWhereTheSiteWasBusyForAMoment()
+    {
+        var clock = new QuickClock();
+        var stub = new StubHandler();
+        stub.OnReply("POST", "/api/components/bulk-lookup", () =>
+        {
+            if (stub.Requests.Count == 2) return new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests);
+            var asked = JsonNode.Parse(stub.Requests[^1].Body!)!["articles"]!.AsArray().Select(a => (string)a!).ToList();
+            return new HttpResponseMessage { Content = new StringContent(SiteLookup(asked, "not_searched").ToJsonString()) };
+        });
+        var api = new ToolsApi(new HttpClient(stub), "https://tools.test/api") { Clock = clock };
+
+        string reply = await new AdvancedTools(api, new FakeTokens())
+            .BulkLookupArticles([.. Enumerable.Range(1, 40).Select(i => $"GONE-{i}")]);
+
+        Assert.Contains("40 unmatched.", reply);
+        Assert.DoesNotContain("Not searched", reply);
+        Assert.Equal(4, stub.Requests.Count);
+        Assert.Equal([TimeSpan.FromSeconds(5)], clock.Waits);
+    }
+
     /** The site lists 5 candidates an article at most, and does not say how many there are. */
     [Fact]
     public async Task BulkLookupSaysThatFiveCandidatesAreTheFirstFive()

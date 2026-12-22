@@ -96,6 +96,8 @@ internal sealed class FakeToolsApi : IToolsApi
     public System.Text.Json.Nodes.JsonObject BulkLookupAnswer { get; set; } = new();
     /** When set, bulk-lookup answers by the articles of the request, as the site does. */
     public Func<IReadOnlyList<string>, System.Text.Json.Nodes.JsonObject>? BulkLookupFor { get; set; }
+    /** When set, what a bulk-lookup waits for before it answers. */
+    public Func<Task>? BulkLookupWaits { get; set; }
     public List<IReadOnlyList<string>> BulkRequests { get; } = new();
     public IReadOnlyList<string>? LastBulkArticles { get; private set; }
     public Dictionary<string, System.Text.Json.Nodes.JsonObject> CuttingStats { get; } = new();
@@ -117,12 +119,13 @@ internal sealed class FakeToolsApi : IToolsApi
         LastAnalogsQuery = (id, diameterToleranceMm, differentMaker, page, size);
         return Task.FromResult(Analogs.GetValueOrDefault(id));
     }
-    public Task<System.Text.Json.Nodes.JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token)
+    public async Task<System.Text.Json.Nodes.JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token)
     {
         Saw(nameof(BulkLookupArticles), token);
         LastBulkArticles = articles;
         BulkRequests.Add(articles);
-        return Task.FromResult(BulkLookupFor?.Invoke(articles) ?? BulkLookupAnswer);
+        if (BulkLookupWaits != null) await BulkLookupWaits();
+        return BulkLookupFor?.Invoke(articles) ?? BulkLookupAnswer;
     }
     public Task<System.Text.Json.Nodes.JsonObject?> GetCuttingStats(string id, string token)
     {

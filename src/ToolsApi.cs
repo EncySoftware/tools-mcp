@@ -150,6 +150,9 @@ public class ToolsApi : IToolsApi
     /** How long a file's body may stand still before it is given up. Send limits only the time to the answer's headers. */
     internal TimeSpan Patience { get; init; } = FileBody.Patience;
 
+    /** What the waits for a busy site run on; a test's own clock takes no time. */
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
     public ToolsApi() : this(new HttpClient { Timeout = Timeout.InfiniteTimeSpan },
         Environment.GetEnvironmentVariable("TOOLS_API") is { Length: > 0 } api ? api : Brand.Api)
     {
@@ -226,8 +229,13 @@ public class ToolsApi : IToolsApi
             ("diameterToleranceMm", diameterToleranceMm), ("differentMaker", differentMaker),
             ("page", page), ("size", size)), token);
 
-    public Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token) =>
-        Send<JsonObject>(HttpMethod.Post, "/components/bulk-lookup", token, new { articles });
+    /** The site looks up two lists at a time for everybody: a third is told that it is busy, and has only to wait. */
+    public async Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token)
+    {
+        using var response = await WaitOutBusy(() => Send(HttpMethod.Post, "/components/bulk-lookup", token, new { articles }));
+        await EnsureOk(response);
+        return (await response.Content.ReadFromJsonAsync<JsonObject>(Json))!;
+    }
 
     public Task<JsonObject?> GetCuttingStats(string id, string token) =>
         GetOrNull<JsonObject>($"/components/{Esc(id)}/cutting-stats", token);
@@ -266,17 +274,7 @@ public class ToolsApi : IToolsApi
     /** The count comes as X-Left-Out, read before FileOf lets the answer go. */
     public async Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token)
     {
-        HttpResponseMessage response;
-        for (int attempt = 0; ; attempt++)
-        {
-            response = await SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids });
-            if (response.StatusCode != HttpStatusCode.TooManyRequests || attempt >= 3) break;
-            var retry = response.Headers.RetryAfter;
-            var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow) ?? TimeSpan.FromSeconds(5);
-            if (delay > TimeSpan.FromSeconds(30)) break;
-            response.Dispose();
-            await Task.Delay(delay > TimeSpan.Zero ? delay : TimeSpan.Zero);
-        }
+        var response = await WaitOutBusy(() => SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids }));
         int leftOut = response.Headers.TryGetValues("X-Left-Out", out var values)
                       && int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
             ? n
@@ -392,6 +390,24 @@ public class ToolsApi : IToolsApi
         if (body != null) request.Content = JsonContent.Create(body, body.GetType(), options: Json);
         using var timeout = new CancellationTokenSource(path == "/pull/gtc" ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(1));
         return await _http.SendAsync(request, completion, timeout.Token);
+    }
+
+    /**
+     * The answer to a request the site serves only a few of at a time. Where it is busy (429) the request is sent again
+     * when it says, or in five seconds. After three more tries, or where it asks for over 30 s, that refusal is the answer.
+     */
+    private async Task<HttpResponseMessage> WaitOutBusy(Func<Task<HttpResponseMessage>> send)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            var response = await send();
+            if (response.StatusCode != HttpStatusCode.TooManyRequests || attempt >= 3) return response;
+            var retry = response.Headers.RetryAfter;
+            var delay = retry?.Delta ?? (retry?.Date - Clock.GetUtcNow()) ?? TimeSpan.FromSeconds(5);
+            if (delay > TimeSpan.FromSeconds(30)) return response;
+            response.Dispose();
+            await Task.Delay(delay > TimeSpan.Zero ? delay : TimeSpan.Zero, Clock);
+        }
     }
 
     private async Task<T> Send<T>(HttpMethod method, string path, string token, object body)

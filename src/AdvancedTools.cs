@@ -22,6 +22,16 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
     internal const int MaxPage = 100;
     private const double MaxToleranceMm = 2;
 
+    /**
+     * How long a list is looked for, from the start of the call. The site takes 15 inexact articles a request, so 200 of
+     * them are 14 requests in a row, and a client that gives up first gets nothing of what they found.
+     */
+    private static readonly TimeSpan LookupLimit = TimeSpan.FromSeconds(90);
+    private static readonly string TimeIsUp = $"this took longer than {LookupLimit.TotalSeconds:0} seconds";
+
+    /** What that limit runs on; a test's own clock takes no time. */
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
     [McpServerTool(Name = "find_component_analogs", ReadOnly = true), Description(
         "Finds cross-brand (or same-brand) geometric and functional analogs for a catalogue component. " +
         "Returns the source tool, ranked candidates with matchScore%, maker, diameter/length, key differences, " +
@@ -117,7 +127,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
     [McpServerTool(Name = "bulk_lookup_articles", ReadOnly = true), Description(
         "Looks up up to 200 distinct manufacturer article numbers, ignoring case. Returns exact, ambiguous/partial " +
         "and unmatched articles and lists the exact component IDs eligible for add_to_library. An unmatched article " +
-        "was looked for and not found; one the site could not look for is named apart.")]
+        "was looked for and not found; one not looked for within 90 seconds is named apart, to be asked for again.")]
     public Task<string> BulkLookupArticles(
         [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list.")]
         string[] articles) =>
@@ -132,6 +142,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (normalized.Any(article => article.Length > MaxArticleLength))
                 return $"ERROR: each article number must be at most {MaxArticleLength} characters long";
 
+            var until = Clock.GetUtcNow() + LookupLimit;
             var data = await api.BulkLookupArticles(normalized, token);
             var exact = new List<(string Article, JsonObject Comp)>();
             var ambiguous = new List<(string Article, List<JsonObject> Matches)>();
@@ -142,7 +153,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (Arr(data, "results", "items") is { } results)
             {
                 var rows = ObjectsOf(results);
-                whyNotSearched = await LookForTheRest(rows, token);
+                whyNotSearched = await LookForTheRest(rows, until, token);
                 foreach (var row in rows)
                 {
                     string article = ArticleOf(row);
@@ -250,9 +261,9 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 
     /**
      * Asks again for the articles the site did not look for, a request's worth at a time, and puts each answer in its
-     * row. Where a request fails it stops and says why: what is found by then is worth more than an error.
+     * row. Where a request fails or the time is up it stops and says why: what is found by then is worth more than an error.
      */
-    private async Task<string?> LookForTheRest(List<JsonObject> rows, string token)
+    private async Task<string?> LookForTheRest(List<JsonObject> rows, DateTimeOffset until, string token)
     {
         // An older site answered "not_found" for these as well. There the place in the list tells: it looked for the
         // first 15 that are no exact match, and for none after them.
@@ -267,8 +278,11 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         for (int i = 0; i < rows.Count; i++) places.TryAdd(ArticleOf(rows[i]), i);
         foreach (string[] batch in rows.Where(r => StatusOf(r) == NotSearched).Select(ArticleOf).ToList().Chunk(MaxInexactPerRequest))
         {
+            var left = until - Clock.GetUtcNow();
+            if (left <= TimeSpan.Zero) return TimeIsUp;
             JsonObject answer;
-            try { answer = await api.BulkLookupArticles(batch, token); }
+            try { answer = await api.BulkLookupArticles(batch, token).WaitAsync(left, Clock); }
+            catch (TimeoutException) { return TimeIsUp; }
             catch (ToolsHttpException e)
             {
                 string reason = Replies.ServerMessage(e.Body);

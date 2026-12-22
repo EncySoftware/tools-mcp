@@ -346,16 +346,67 @@ public class ToolsApiTests
     public async Task ABusyGtcBuildHonoursRetryAfter()
     {
         int calls = 0;
+        var clock = new QuickClock();
         var stub = new StubHandler().OnReply("POST", "/api/pull/gtc", () =>
         {
             if (++calls > 1) return new HttpResponseMessage { Content = FakeToolsApi.GtcContent(1) };
-            var busy = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
-            busy.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+            var busy = Busy();
+            busy.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(clock.Now.AddSeconds(7));
             return busy;
         });
-        using var package = await StubHandler.Api(stub).BuildGtcPackage("Mills", ["c1"], "t");
+        using var package = await Api(stub, clock).BuildGtcPackage("Mills", ["c1"], "t");
         Assert.Equal(2, calls);
+        Assert.Equal([TimeSpan.FromSeconds(7)], clock.Waits);
         Assert.Equal("Mills-gtc.zip", package.FileName);
+    }
+
+    private static ToolsApi Api(StubHandler stub, TimeProvider clock) =>
+        new(new HttpClient(stub), "https://tools.test/api") { Clock = clock };
+
+    /** A site that is busy, and says when to come back only where it is told to. */
+    private static HttpResponseMessage Busy(int? retryAfterSeconds = null)
+    {
+        var busy = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            { Content = new StringContent("""{"status":429,"message":"too many concurrent bulk lookups"}""") };
+        if (retryAfterSeconds is { } seconds)
+            busy.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(seconds));
+        return busy;
+    }
+
+    /** The site looks up two lists at a time for everybody, and turns the third away without saying when to come back. */
+    [Theory]
+    [InlineData(null, 5)]
+    [InlineData(2, 2)]
+    public async Task ABusyListLookupIsTriedAgain(int? retryAfterSeconds, int waited)
+    {
+        int calls = 0;
+        var clock = new QuickClock();
+        var stub = new StubHandler().OnReply("POST", "/api/components/bulk-lookup", () => ++calls < 3
+            ? Busy(retryAfterSeconds)
+            : new HttpResponseMessage { Content = new StringContent("""{"results":[]}""", System.Text.Encoding.UTF8, "application/json") });
+
+        var found = await Api(stub, clock).BulkLookupArticles(["R390"], "t");
+
+        Assert.NotNull(found["results"]);
+        Assert.Equal([TimeSpan.FromSeconds(waited), TimeSpan.FromSeconds(waited)], clock.Waits);
+        Assert.Equal(3, stub.Requests.Count);
+        Assert.All(stub.Requests, r => Assert.Equal("""{"articles":["R390"]}""", r.Body));
+    }
+
+    /** After three more tries, or where it asks for over half a minute, its refusal is the answer. */
+    [Theory]
+    [InlineData(null, 4)]
+    [InlineData(31, 1)]
+    public async Task ASiteThatStaysBusyIsNotAskedForEver(int? retryAfterSeconds, int requests)
+    {
+        var stub = new StubHandler().OnReply("POST", "/api/components/bulk-lookup", () => Busy(retryAfterSeconds));
+
+        var refused = await Assert.ThrowsAsync<ToolsHttpException>(
+            () => Api(stub, new QuickClock()).BulkLookupArticles(["R390"], "t"));
+
+        Assert.Equal(429, refused.Status);
+        Assert.Contains("too many concurrent bulk lookups", refused.Body);
+        Assert.Equal(requests, stub.Requests.Count);
     }
 
     [Fact]
