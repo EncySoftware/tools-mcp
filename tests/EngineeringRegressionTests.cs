@@ -89,4 +89,44 @@ public class EngineeringRegressionTests
 
         Assert.Contains(expected, plan);
     }
+
+    /** The drills a machinist takes, by DIN 336: makers publish these as a tap's pilot, not nominal minus pitch. */
+    private const string TapDrills =
+        "1x0.25 0.75, 1.1x0.25 0.85, 1.2x0.25 0.95, 1.4x0.3 1.1, 1.6x0.35 1.25, 1.8x0.35 1.45, 2x0.4 1.6, "
+        + "2.2x0.45 1.75, 2.5x0.45 2.05, 3x0.5 2.5, 3.5x0.6 2.9, 4x0.7 3.3, 4.5x0.75 3.7, 5x0.8 4.2, 6x1 5, 7x1 6, "
+        + "8x1.25 6.8, 9x1.25 7.8, 10x1.5 8.5, 11x1.5 9.5, 12x1.75 10.2, 14x2 12, 16x2 14, 18x2.5 15.5, 20x2.5 17.5, "
+        + "22x2.5 19.5, 24x3 21, 27x3 24, 30x3.5 26.5, 33x3.5 29.5, 36x4 32, 39x4 35, 42x4.5 37.5, 45x4.5 40.5, "
+        + "48x5 43, 52x5 47, 56x5.5 50.5, 60x5.5 54.5, 64x6 58, "
+        + "6x0.75 5.2, 7x0.75 6.2, 8x0.75 7.2, 9x0.75 8.2, 10x0.75 9.2, 10x1.25 8.8, 12x1.25 10.8, 14x1.25 12.8, "
+        // the rest is nominal minus pitch, to 0.05 mm
+        + "8x1 7, 10x1 9, 12x1.5 10.5, 16x1.5 14.5, 3x0.35 2.65, 0.7x0.175 0.55";
+
+    [Theory]
+    [InlineData("tapping")]
+    [InlineData("threadmilling")]
+    public void AMetricThreadStartsFromItsStandardTapDrill(string operation)
+    {
+        foreach (string row in TapDrills.Split(", "))
+        {
+            string[] parts = row.Split('x', ' ');
+            double Number(int i) => double.Parse(parts[i], System.Globalization.CultureInfo.InvariantCulture);
+            string plan = _tools.PlanLinkedOperations(operation, Number(0), depthMm: 5, pitchMm: Number(1), throughHole: true);
+
+            Assert.True(plan.Contains($"operation=\"drilling\", diameter={parts[2]}, depth=5,"), $"{row}: {plan}");
+            Assert.True(plan.Contains($"operation=\"countersinking\"") && plan.Contains($", pilotDiameter={parts[2]}, includedAngle=90)"),
+                $"{row}: {plan}");
+            Assert.True(plan.Contains($", bottom=\"through\", pilotDiameter={parts[2]})"), $"{row}: {plan}");
+        }
+    }
+
+    [Theory]
+    [InlineData("tapping", 8.0, 0.02)]
+    [InlineData("threadmilling", 0.08, 0.005)]
+    public void APilotAsLargeAsTheThreadIsNotPlanned(string operation, double diameter, double pitch)
+    {
+        string plan = _tools.PlanLinkedOperations(operation, diameter, pitchMm: pitch);
+
+        Assert.StartsWith("ERROR:", plan);
+        Assert.DoesNotContain("find_tools_for_operation", plan);
+    }
 }

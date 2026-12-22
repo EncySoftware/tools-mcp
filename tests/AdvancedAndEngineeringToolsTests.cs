@@ -591,12 +591,12 @@ public class AdvancedAndEngineeringToolsTests
 
         Assert.Contains("M8×1.25", reply);
         Assert.Contains("ISO coarse pitch inferred", reply);
-        Assert.Contains("Step 1 — Core drill: Ø6.75 mm to 19.75 mm cylinder depth", reply);
-        Assert.Contains("find_tools_for_operation(operation=\"drilling\", diameter=6.75, depth=19.75, bottom=\"cylinder\")", reply);
+        Assert.Contains("Step 1 — Core drill: Ø6.8 mm to 19.75 mm cylinder depth", reply);
+        Assert.Contains("find_tools_for_operation(operation=\"drilling\", diameter=6.8, depth=19.75, bottom=\"cylinder\")", reply);
         Assert.Contains("Step 2 — 90° Countersink: Ø8.5 mm", reply);
-        Assert.Contains("find_tools_for_operation(operation=\"countersinking\", diameter=8.5, pilotDiameter=6.75, includedAngle=90)", reply);
+        Assert.Contains("find_tools_for_operation(operation=\"countersinking\", diameter=8.5, pilotDiameter=6.8, includedAngle=90)", reply);
         Assert.Contains("Step 3 — Tap: M8×1.25", reply);
-        Assert.Contains("find_tools_for_operation(operation=\"tapping\", diameter=8, pitch=1.25, hand=\"right\", depth=16, bottom=\"blind\", pilotDiameter=6.75, pilotDepth=19.75)", reply);
+        Assert.Contains("find_tools_for_operation(operation=\"tapping\", diameter=8, pitch=1.25, hand=\"right\", depth=16, bottom=\"blind\", pilotDiameter=6.8, pilotDepth=19.75)", reply);
     }
 
     [Fact]
@@ -604,7 +604,7 @@ public class AdvancedAndEngineeringToolsTests
     {
         string tm = Engineering().PlanLinkedOperations("threadmilling", diameterMm: 12, depthMm: 20, throughHole: false);
         Assert.Contains("M12×1.75", tm);
-        Assert.Contains("diameter=10.25", tm);
+        Assert.Contains("diameter=10.2,", tm);
         Assert.Contains("operation=\"threadmilling\"", tm);
 
         string ream = Engineering().PlanLinkedOperations("reaming", diameterMm: 10, depthMm: 25, throughHole: true, tolerance: "H7");

@@ -46,6 +46,17 @@ public partial class EngineeringTools
         [24.0] = 3.0,
     };
 
+    /**
+     * Where a metric thread's tap drill (DIN 336) is not nominal minus pitch to 0.05 mm. Makers publish the standard
+     * drill as a tap's pilot and the site compares it exactly: M8 planned from 6.75 mm met almost none of its taps.
+     */
+    private static readonly (double Nominal, double Pitch, double Drill)[] StandardTapDrills =
+    [
+        (4.5, 0.75, 3.7), (8, 1.25, 6.8), (9, 1.25, 7.8), (12, 1.75, 10.2),
+        (6, 0.75, 5.2), (7, 0.75, 6.2), (8, 0.75, 7.2), (9, 0.75, 8.2), (10, 0.75, 9.2),
+        (10, 1.25, 8.8), (12, 1.25, 10.8), (14, 1.25, 12.8),
+    ];
+
     [McpServerTool(Name = "calculate_cutting", ReadOnly = true), Description(
         "Deterministic CNC milling calculator: computes spindle speed n (RPM, clamped to maxRpm with effective Vc warning), " +
         "radial chip thinning factor and fz_effective, table feed vf (mm/min), MRR (cm³/min), mean chip thickness hm (mm), " +
@@ -293,7 +304,8 @@ public partial class EngineeringTools
 
     [McpServerTool(Name = "plan_linked_operations", ReadOnly = true), Description(
         "Plans the ordered sequence of companion machining operations (pre-drilling, countersinking/chamfering, " +
-        "roughing, finishing) with exact computed geometry ready to pass directly to find_tools_for_operation. " +
+        "roughing, finishing) with exact computed geometry ready to pass directly to find_tools_for_operation; " +
+        "a thread starts from its standard tap drill (DIN 336). " +
         "Supports tapping, threadmilling, reaming, pocket, and internal_turning; auto-infers ISO metric coarse pitch for M3–M24.")]
     public string PlanLinkedOperations(
         [Description("Target operation: tapping, threadmilling, reaming, pocket, or internal_turning")] string operation,
@@ -350,8 +362,9 @@ public partial class EngineeringTools
             return $"ERROR: specify pitchMm for Ø{Replies.Mm(diameterMm)} mm (ISO coarse pitch auto-inference covers standard M3–M24 sizes)";
         }
 
-        double pilotD = Math.Round(diameterMm - pitch, 2);
-        if (pilotD <= 0) return "ERROR: diameterMm minus pitchMm must give a positive pilot diameter at 0.01 mm precision";
+        double pilotD = TapDrill(diameterMm, pitch);
+        if (pilotD <= 0 || pilotD >= diameterMm)
+            return "ERROR: diameterMm minus pitchMm must give a positive pilot diameter, smaller than the thread, at 0.05 mm precision";
         double csD = Math.Ceiling((diameterMm + 0.3 * pitch) * 2.0) / 2.0; // crisp 0.5 mm chamfer diameter (M8x1.25 -> 8.5 mm)
         double blindLead = isThreadMill ? Math.Max(1.5, Math.Round(1.5 * pitch, 2)) : Math.Round(3.0 * pitch, 2);
         double pilotDepth = throughHole ? depth : Math.Round(depth + blindLead, 2);
@@ -558,6 +571,16 @@ public partial class EngineeringTools
             .AppendLine(")");
 
         return sb.ToString().TrimEnd();
+    }
+
+    /** The drill a metric thread starts from: the standard one, or nominal minus pitch to 0.05 mm where none is listed. */
+    private static double TapDrill(double nominal, double pitch)
+    {
+        foreach (var (d, p, drill) in StandardTapDrills)
+            if (Math.Abs(d - nominal) < 1e-6 && Math.Abs(p - pitch) < 1e-6) return drill;
+        // six decimals first: 0.7 - 0.175 falls a hair short of 0.525, and a half goes up
+        double steps = Math.Round(Math.Round((nominal - pitch) / 0.05, 6), MidpointRounding.AwayFromZero);
+        return Math.Round(steps * 0.05, 2);
     }
 
     private static bool TryInferIsoCoarsePitch(double diameterMm, out double pitch)
