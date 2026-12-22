@@ -42,8 +42,8 @@ public class TokenProvider
 
     /// <summary>A fresh access token: the environment override, then the cache, then one minted from the stored
     /// refresh token. Null when the person never signed in or Keycloak refused the refresh; either way the
-    /// remedy is `tools-mcp login`. A Keycloak that is busy or out of reach refused nothing: that is an exception,
-    /// and Replies.NoToken says it.</summary>
+    /// remedy is `tools-mcp login`. A Keycloak that is busy, out of reach or answers without a token refused nothing, and
+    /// a sign-in file that cannot be read is not a missing one: those are exceptions, and Replies.NoToken says them.</summary>
     public virtual async Task<string?> GetAccessToken()
     {
         var env = Environment.GetEnvironmentVariable("TOOLS_TOKEN");
@@ -79,12 +79,12 @@ public class TokenProvider
             var json = await resp.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
             // Keycloak rotates refresh tokens: keep the newest one.
-            if (doc.RootElement.TryGetProperty("refresh_token", out var rt) && rt.GetString() is { Length: > 0 } newRefresh)
+            if (TextOf(doc.RootElement, "refresh_token") is { Length: > 0 } newRefresh)
                 SaveRefreshToken(path, newRefresh, stored.ClientId ?? _clientId);
+            if (TextOf(doc.RootElement, "access_token") is not { Length: > 0 } access)
+                throw new JsonException("no access_token in the answer");
             int expiresIn = doc.RootElement.TryGetProperty("expires_in", out var e) ? e.GetInt32() : 300;
-            var access = doc.RootElement.GetProperty("access_token").GetString();
-            var until = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, expiresIn - 60d));
-            _cached = access == null ? null : new CachedToken(access, until);
+            _cached = new CachedToken(access, DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, expiresIn - 60d)));
             return access;
         }
         finally { _refreshing.Release(); }
@@ -141,18 +141,22 @@ public class TokenProvider
         }
     }
 
+    /** The sign-in the file holds, none where it holds something else. A file that cannot be read is neither: it throws. */
     private static Stored ReadStored(string path)
     {
+        string text = File.ReadAllText(path);
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            var root = doc.RootElement;
-            return new Stored(
-                root.TryGetProperty("refresh_token", out var rt) ? rt.GetString() : null,
-                root.TryGetProperty("client_id", out var cid) ? cid.GetString() : null);
+            using var doc = JsonDocument.Parse(text);
+            return new Stored(TextOf(doc.RootElement, "refresh_token"), TextOf(doc.RootElement, "client_id"));
         }
-        catch (Exception) { return new Stored(null, null); }
+        catch (JsonException) { return new Stored(null, null); }
     }
+
+    /** A field's text; null where there is no such field, no text in it, or no object to look in. */
+    private static string? TextOf(JsonElement json, string field) =>
+        json.ValueKind == JsonValueKind.Object && json.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() : null;
 
     /**
      * The refresh token is an offline session: whoever reads the file acts as the account. On Unix the file is the

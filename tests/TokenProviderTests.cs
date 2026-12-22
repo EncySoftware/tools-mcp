@@ -135,6 +135,60 @@ public class TokenProviderTests
         Assert.Equal("r1", keycloak.LastForm["refresh_token"]);
     }
 
+    /** A 200 that brings no token refuses nothing either. A refresh token it does bring has already replaced the old one. */
+    [Theory]
+    [InlineData("""{"expires_in":300,"refresh_token":"r2"}""", "r2")]
+    [InlineData("""{"access_token":null,"refresh_token":"r2"}""", "r2")]
+    [InlineData("""{"access_token":""}""", "r1")]
+    [InlineData("""{"access_token":5}""", "r1")]
+    [InlineData("[]", "r1")]
+    public async Task AnAnswerWithoutATokenIsSaidToHoldNone(string body, string kept)
+    {
+        using var auth = new AuthFile("""{"refresh_token":"r1","client_id":"tools-encycam"}""");
+        var keycloak = new FakeKeycloak { Body = body };
+        var provider = new TokenProvider { Client = new HttpClient(keycloak) };
+
+        Assert.Equal("ERROR: the ENCY sign-in service did not answer: its answer holds no token. "
+                     + "The stored sign-in is kept - try again in a few minutes",
+            await new LibraryTools(new FakeToolsApi(), provider).ListLibraries());
+
+        keycloak.Body = """{"access_token":"a1","expires_in":300}""";
+        Assert.Equal("a1", await provider.GetAccessToken());
+        Assert.Equal(kept, keycloak.LastForm["refresh_token"]);
+    }
+
+    /** A sign-in that is there and cannot be read is not a missing one: signing in again would meet the same file. */
+    [Fact]
+    public async Task ASignInFileThatCannotBeReadIsNamedAsThat()
+    {
+        using var auth = new AuthFile("""{"refresh_token":"r1","client_id":"tools-encycam"}""");
+        var keycloak = new FakeKeycloak();
+        var provider = new TokenProvider { Client = new HttpClient(keycloak) };
+
+        using (new FileStream(auth.Path, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.StartsWith("ERROR: could not read or save the stored sign-in: ",
+                await new LibraryTools(new FakeToolsApi(), provider).ListLibraries());
+
+        Assert.Equal(0, keycloak.Calls);
+        Assert.Equal("a1", await provider.GetAccessToken());
+    }
+
+    /** One that can be read and holds no sign-in is none. */
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("""{"client_id":"tools-encycam"}""")]
+    [InlineData("""{"refresh_token":5}""")]
+    public async Task AFileThatHoldsNoSignInMeansNotSignedIn(string content)
+    {
+        using var auth = new AuthFile(content);
+        var keycloak = new FakeKeycloak();
+
+        Assert.Null(await new TokenProvider { Client = new HttpClient(keycloak) }.GetAccessToken());
+        Assert.Equal(0, keycloak.Calls);
+    }
+
     /** The file it is kept in is another matter: then nobody knows that it is kept. */
     [Fact]
     public async Task ASignInThatCannotBeSavedIsNotBlamedOnTheService()
