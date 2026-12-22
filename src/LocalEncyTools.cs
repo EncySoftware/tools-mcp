@@ -325,6 +325,16 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
     private static Task<string> Write(string operation, int pid, string[] arguments, ChangeOutcome target, CancellationToken cancellationToken, string input = "") =>
         Write(operation, pid, arguments, [target], input, cancellationToken);
 
+    /// <summary>A reply with something more to say. One in JSON stays JSON.</summary>
+    private static string With(string reply, string name, string? text)
+    {
+        if (text == null) return reply;
+        if (!reply.StartsWith('{')) return $"{reply}\n{text}";
+        var json = JsonNode.Parse(reply)!;
+        json[name] = text;
+        return json.ToJsonString(AuditOutput.Json);
+    }
+
     private static async Task<string> Run(string operation, int? pid, string[] arguments, string? input = null, TimeSpan? limit = null)
     {
         try

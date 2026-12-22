@@ -21,14 +21,15 @@ public sealed partial class LocalEncyTools
         "Clears cached results only in the copy, recalculates all toolpaths, runs ENCY's fast simulation and reports its error flags per operation. " +
         "Holder and machine collisions are NOT checked: ENCY's API simulates only fast, which skips them. Optional operationIds limits the report, not the simulation. " +
         "Can take minutes and gives up after 12. Does not save, simulate or modify the original project. One simulation at a time. " +
-        "For the run it changes ENCY's own simulation parameters (collision detection and stops), then puts the person's back or names them in the reply.")]
+        "For the run it changes ENCY's own simulation parameters (collision detection and stops), then puts the person's back or names them in the reply. " +
+        "What an earlier run that was stopped has left changed it puts back too; tell the person what the reply names in simulationParameters.")]
     public async Task<string> SimulateProjectToolAssemblies(int processId,string projectPath,string operationUnits,string[]? operationIds=null,
         string? snapshotPath=null,ProjectToolChange[]? changes=null,string? previewId=null)
     {
         var request=new SimulationRequest(projectPath,operationUnits,operationIds,snapshotPath,changes,previewId);
         if (!request.Valid()) return "ERROR: specify the project path, metric or imperial units and valid operation IDs.";
         string reply=await Run("assembly-simulation",processId,[],JsonSerializer.Serialize(request,AuditOutput.Json));
-        return SimulatorSettings.LeftBehind() is { } left ? reply+"\n"+left : reply;
+        return With(reply,"simulationParameters",SimulatorSettings.LeftBehind());
     }
 
     internal static Task<string> ReviewChanges(int pid,string command,ToolPlanRequest request,CancellationToken cancellationToken=default) =>

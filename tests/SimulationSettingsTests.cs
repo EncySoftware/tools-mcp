@@ -14,7 +14,7 @@ using Xunit;
 [SupportedOSPlatform("windows")]
 public sealed class SimulationSettingsTests : IDisposable
 {
-    private const string Installation = "/apps/ENCY NB 3/Bin64", Another = "/apps/ENCY 3/Bin64", Mode = "TOOLS_MCP_TEST_SIMULATION", Folder = "TOOLS_MCP_TEST_FOLDER";
+    private const string Ency = "ENCY NB 3", Another = "ENCY 3", Mode = "TOOLS_MCP_TEST_SIMULATION", Folder = "TOOLS_MCP_TEST_FOLDER";
     private const string Holder = "CheckHolderCollisions", Machine = "CheckMachineCollisions", Errors = "BreakOnErrors",
         EndOfOperation = "BreakOnEndOfOperation", StopCommand = "BreakOnStopCommand";
     private const string Calculation = "CalculateAllOperationsToolpath", Simulation = "FastSimulateAllOperations";
@@ -47,25 +47,26 @@ public sealed class SimulationSettingsTests : IDisposable
 
     private static FakeCopies Copies(string folder) => new(new FakeEncy(), Path.Combine(folder, "ency.json"));
     private static string Notes(string folder) => Path.Combine(folder, "ToolsMcp", "simulator-settings.json");
+    private static string Installation(string folder, string ency = Ency) => Directory.CreateDirectory(Path.Combine(folder, ency, "Bin64")).FullName;
 
     /** A clock that stands still gives each step the whole time, so that a slow computer cannot be late at the wrong one. */
     private static SimulationLimits Limits(double work = 20, Stopwatch? clock = null, double answer = 20, double close = 20) =>
         new(clock ?? new Stopwatch(), TimeSpan.FromSeconds(work), TimeSpan.FromSeconds(answer), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(close));
 
-    private static int Simulate(string folder, FakeCopies copies, TextWriter output, SimulationLimits limits)
+    private static int Simulate(string folder, FakeCopies copies, TextWriter output, SimulationLimits limits, FakeEncy? own = null)
     {
         string saved = Path.Combine(folder, "bracket.stcp");
         File.WriteAllText(saved, "a saved project");
-        var ency = new FakeEncy();
+        var ency = own ?? new FakeEncy();
         string request = JsonSerializer.Serialize(new SimulationRequest(FakeEncy.ProjectPath, "metric", null, saved), AuditOutput.Json);
         return EncyIpc.AssemblySimulation(copies.Helper, ency.App, ency.Project("assembly-simulation"), AssemblyLoadContext.Default, FakeEncy.ProjectPath,
-            Installation, new WorkerDesk(new StringReader(request), output, TextWriter.Null, new ApprovalWords(false), (_, _, _) => false), limits);
+            Installation(folder), new WorkerDesk(new StringReader(request), output, TextWriter.Null, new ApprovalWords(false), (_, _, _) => false), limits);
     }
 
-    private JsonNode Simulate(SimulationLimits? limits = null)
+    private JsonNode Simulate(SimulationLimits? limits = null, FakeEncy? own = null)
     {
         using var output = new StringWriter();
-        var run = Task.Run(() => Simulate(_folder, _copies, output, limits ?? Limits()));
+        var run = Task.Run(() => Simulate(_folder, _copies, output, limits ?? Limits(), own));
         if (Task.WaitAny([run], TimeSpan.FromSeconds(60)) < 0)
         {
             _copies.Stop();
@@ -79,14 +80,22 @@ public sealed class SimulationSettingsTests : IDisposable
     private void HangsIn(string stuck) => _copies.OnCall = (call, copy) => { if (call == stuck) copy.Process.WaitForExit(); };
 
     /** What a run leaves that was stopped in the middle of the simulation. */
-    private void StoppedRun(Action? whileItRan = null, string installation = Installation)
+    private void StoppedRun(Action? whileItRan = null, string ency = Ency)
     {
-        using var settings = new SimulatorSettings(installation);
+        using var settings = new SimulatorSettings(Installation(_folder, ency));
         using var copies = Copies(_folder);
         var simulator = copies.Helper.Object("RunNewConsoleApp", "").Object("GetActiveProject").Object("get_Simulator");
         settings.Keep(simulator);
         settings.Set(simulator);
         whileItRan?.Invoke();
+    }
+
+    /** As if the run that left the note had been on that day. */
+    private static void NoteIsFrom(string day)
+    {
+        var notes = JsonNode.Parse(File.ReadAllText(SimulatorSettings.Notes))!;
+        notes[0]!["on"] = day;
+        File.WriteAllText(SimulatorSettings.Notes, notes.ToJsonString());
     }
 
     [Fact]
@@ -183,6 +192,19 @@ public sealed class SimulationSettingsTests : IDisposable
         Assert.Equal(Own(), _copies.Saved);
     }
 
+    /** Nobody but the simulation knows of a copy that does not tell its process. The person's own ENCY is no copy. */
+    [Theory]
+    [InlineData(false, "ENCY has reported an error.")]
+    [InlineData(true, "ENCY did not start a copy of its own.")]
+    public void ACopyThatDoesNotTellItsProcessIsClosed(bool own, string error)
+    {
+        var ency = new FakeEncy();
+        if (own) _copies.ProcessId = ency.Pid;
+        else _copies.OnCall = (call, _) => { if (call == "get_ProcessId") throw new InvalidOperationException("ENCY has reported an error."); };
+        Assert.Contains(error, Assert.ThrowsAny<Exception>(() => Simulate(own: ency)).GetBaseException().Message);
+        Assert.Equal(!own, Assert.Single(_copies.Started).Closed);
+    }
+
     [Fact]
     public void WhatCannotBePutBackIsNamed()
     {
@@ -192,9 +214,13 @@ public sealed class SimulationSettingsTests : IDisposable
             copy.Process.WaitForExit();
         };
         Assert.Throws<TimeoutException>(() => Simulate(Limits(work: 1)));
-        Assert.Equal("A simulation ended before it could put the simulation parameters of ENCY NB 3 back. The person had: " +
+        string left = "A simulation on 2026-12-01 ended before it could put the simulation parameters of ENCY NB 3 back. The person had: " +
             "holder collision detection off, machine collision detection off, stop at error/collision/gouge on, stop at end of operation on. " +
-            "The next simulation in that ENCY puts them back; the person can also set them there.", SimulatorSettings.LeftBehind());
+            "The next simulation in that ENCY puts them back and names them, even if the person has set them anew by then.";
+        Assert.Contains($"A simulation on {DateTime.Now:yyyy-MM-dd} ended", SimulatorSettings.LeftBehind());
+        NoteIsFrom("2026-12-01");
+        Assert.Equal(left, SimulatorSettings.LeftBehind());
+        Assert.Equal(left, SimulatorSettings.LeftBehind()); // until it is put right
     }
 
     /** Even when the next one gets nowhere itself. */
@@ -206,6 +232,7 @@ public sealed class SimulationSettingsTests : IDisposable
         StoppedRun();
         Assert.Equal(ForTheRun(), _copies.Saved);
         Assert.NotNull(SimulatorSettings.LeftBehind());
+        NoteIsFrom("2026-12-01");
         if (stuck == null) Simulate();
         else
         {
@@ -213,16 +240,40 @@ public sealed class SimulationSettingsTests : IDisposable
             Assert.Throws<TimeoutException>(() => Simulate(Limits(work: 1)));
         }
         Assert.Equal(Own(), _copies.Saved);
-        Assert.Null(SimulatorSettings.LeftBehind());
+        Assert.Equal("A simulation on 2026-12-01 was stopped and left simulation parameters of ENCY NB 3 changed. They are back now as the person had them then: " +
+            "holder collision detection off, machine collision detection off, stop at error/collision/gouge on, stop at end of operation on. " +
+            "If the person has set them anew since, they have to do it again.", SimulatorSettings.LeftBehind());
+        Assert.Null(SimulatorSettings.LeftBehind()); // said once
     }
 
+    /** A value the person has chosen since looks like the one the stopped run has left, so it goes too. Then at least the reply names it. */
     [Fact]
-    public void WhatThePersonHasChangedSinceStays()
+    public void OnlyWhatAnOldNoteReallyPutsBackIsNamed()
     {
         StoppedRun();
         _copies.Saved = Values(true, false, false, true, true);
         Simulate();
         Assert.Equal(Values(false, false, true, true, true), _copies.Saved);
+        Assert.Contains("had them then: holder collision detection off, stop at error/collision/gouge on. If", SimulatorSettings.LeftBehind());
+
+        _copies.Saved = Own();
+        StoppedRun();
+        _copies.Saved = Own(); // the person has put it all right
+        Simulate();
+        Assert.Equal(Own(), _copies.Saved);
+        Assert.Null(SimulatorSettings.LeftBehind());
+    }
+
+    [Fact]
+    public void TheNoteOfAnEncyThatIsNoLongerInstalledIsDropped()
+    {
+        StoppedRun(ency: Another);
+        Assert.NotNull(SimulatorSettings.LeftBehind());
+        Directory.Delete(Path.Combine(_folder, Another), recursive: true);
+        Assert.Null(SimulatorSettings.LeftBehind());
+        _copies.Saved = Own();
+        Simulate();
+        Assert.DoesNotContain(Another, File.ReadAllText(SimulatorSettings.Notes));
     }
 
     [Fact]
@@ -233,7 +284,7 @@ public sealed class SimulationSettingsTests : IDisposable
             Assert.Empty(_copies.Started);
             Assert.Null(SimulatorSettings.LeftBehind()); // the one that is running puts them back itself
             // two installations of one ENCY can share their settings, so another one waits too
-            Assert.Throws<InvalidOperationException>(() => new SimulatorSettings(Another));
+            Assert.Throws<InvalidOperationException>(() => new SimulatorSettings(Installation(_folder, Another)));
         });
         Simulate();
         Assert.Equal(Own(), _copies.Saved);
@@ -242,7 +293,7 @@ public sealed class SimulationSettingsTests : IDisposable
     [Fact]
     public void WhatWasLeftInAnotherInstallationIsStillNamed()
     {
-        StoppedRun(installation: Another);
+        StoppedRun(ency: Another);
         _copies.Saved = Own(); // this installation has settings of its own, which that run did not touch
         Simulate();
         Assert.Equal(Own(), _copies.Saved);
@@ -282,14 +333,16 @@ public sealed class SimulationSettingsTests : IDisposable
     {
         string reply = await Call("stuck", 5);
         Assert.StartsWith("ERROR: ENCY did not reply in time.", reply);
-        Assert.Contains("the simulation parameters of ENCY NB 3", reply);
+        Assert.Contains("the simulation parameters of ENCY NB 3 back", reply);
         Assert.Equal(ForTheRun(), _copies.Saved);
         int copy = int.Parse(await File.ReadAllTextAsync(Path.Combine(_folder, "copy")));
         Assert.True(SpinWait.SpinUntil(() => Process.GetProcesses().All(p => p.Id != copy), TimeSpan.FromSeconds(10)));
 
-        reply = await Call("fine", 60);
-        Assert.Equal("complete", (string?)JsonNode.Parse(reply)!["status"]);
+        var next = JsonNode.Parse(await Call("fine", 60))!;
+        Assert.Equal("complete", (string?)next["status"]);
+        Assert.Contains("They are back now as the person had them then: holder collision detection off", (string?)next["simulationParameters"]);
         Assert.Equal(Own(), _copies.Saved);
+        Assert.Null(JsonNode.Parse(await Call("fine", 60))!["simulationParameters"]);
     }
 
     /** Whatever is left to do after a late simulation has to fit in before the server stops the worker. */

@@ -15,6 +15,8 @@ public sealed class FakeCopies(FakeEncy ency, string settingsFile) : IDisposable
     public Action<string, Copy>? OnCall { get; set; }
     /** No copy starts any more. */
     public bool NoMoreCopies { get; set; }
+    /** The process a copy names as its own, when a test sets another one. */
+    public int? ProcessId { get; set; }
 
     /** What ENCY has on the disk: every ENCY takes these values at its start. */
     public Dictionary<string, bool> Saved
@@ -83,7 +85,7 @@ public sealed class FakeCopies(FakeEncy ency, string settingsFile) : IDisposable
             return 0;
         });
 
-        public int get_ProcessId() => Process.Id;
+        public int get_ProcessId() => Answer("get_ProcessId", () => _copies.ProcessId ?? Process.Id);
         public void WaitForStarted(int milliseconds, out Status status) => status = Answer("WaitForStarted", () => new Status());
         public void OpenProject(string path, bool addToReopen) =>
             (Path, Operations) = Answer("OpenProject", () => (path, _copies.Operations()));

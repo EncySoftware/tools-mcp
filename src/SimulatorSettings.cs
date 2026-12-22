@@ -24,7 +24,9 @@ internal sealed record SimulationLimits(Stopwatch Clock, TimeSpan Work, TimeSpan
 [SupportedOSPlatform("windows")]
 internal sealed class SimulatorSettings : IDisposable
 {
-    private sealed record Note(string Installation, string[] Changed);
+    /// <param name="Changed">What the simulation has changed and still has to be put back. Once it is Back, what still has to be said.</param>
+    /// <param name="On">The day of that simulation.</param>
+    private sealed record Note(string Installation, string[] Changed, DateOnly On, bool Back = false);
 
     // Holder first: ENCY has no machine check without it.
     private static readonly (string Name, bool Needed, string Caption)[] Switches = [
@@ -38,6 +40,7 @@ internal sealed class SimulatorSettings : IDisposable
 
     private readonly string _installation;
     private readonly FileStream _notes;
+    private bool _kept; // the note is this run's own
 
     /// <summary>One simulation at a time: a second one would take the values of the first for the person's.</summary>
     /// <param name="installation">The folder of the programs of the ENCY that simulates.</param>
@@ -45,15 +48,16 @@ internal sealed class SimulatorSettings : IDisposable
     {
         _installation = installation;
         Directory.CreateDirectory(Path.GetDirectoryName(Notes)!);
+        try { _notes = Open(); }
+        catch (IOException) { throw new InvalidOperationException("Another simulation is running on this computer. Wait until it has finished."); }
+    }
+
+    private static FileStream Open()
+    {
         for (int tries = 1; ; tries++)
         {
-            try
-            {
-                _notes = new FileStream(Notes, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                return;
-            }
+            try { return new FileStream(Notes, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException) when (tries < 10) { Thread.Sleep(100); } // a reply or a virus scanner may be reading it
-            catch (IOException) { throw new InvalidOperationException("Another simulation is running on this computer. Wait until it has finished."); }
         }
     }
 
@@ -63,7 +67,9 @@ internal sealed class SimulatorSettings : IDisposable
     internal void Keep(EncyIpc.Handle simulator)
     {
         string[] changed = Switches.Where(s => IsOn(simulator, s.Name) != s.Needed).Select(s => s.Name).ToArray();
-        if (changed.Length > 0) Write([.. Others(), new(_installation, changed)]);
+        if (changed.Length == 0) return;
+        Write(_notes, [.. Others(), new(_installation, changed, DateOnly.FromDateTime(DateTime.Now))]);
+        _kept = true;
     }
 
     /// <summary>Sets what a simulation needs.</summary>
@@ -72,34 +78,49 @@ internal sealed class SimulatorSettings : IDisposable
         foreach (var s in Switches) simulator.Call("set_" + s.Name, [s.Needed]);
     }
 
-    /// <summary>Puts back what a simulation has changed, this one or one that was stopped. What the person has changed since stays.</summary>
+    /// <summary>
+    /// Puts back what a simulation has changed, this one or one that was stopped. A value the person has chosen since cannot be told
+    /// from what a stopped one has left, so it goes too. That is why the next reply names what was put back from an old note.
+    /// </summary>
     internal void PutBack(EncyIpc.Handle simulator)
     {
         if (Read(_notes).FirstOrDefault(IsMine) is not { } note) return;
-        foreach (var s in Switches)
-            if (note.Changed.Contains(s.Name) && IsOn(simulator, s.Name) == s.Needed) simulator.Call("set_" + s.Name, [!s.Needed]);
-        Write(Others());
+        var back = Switches.Where(s => note.Changed.Contains(s.Name) && IsOn(simulator, s.Name) == s.Needed).ToList();
+        foreach (var s in back) simulator.Call("set_" + s.Name, [!s.Needed]);
+        Write(_notes, _kept || back.Count == 0 ? Others() : [.. Others(), note with { Changed = back.Select(s => s.Name).ToArray(), Back = true }]);
     }
 
-    /// <summary>What a stopped simulation has left changed, in words for the reply; null when there is nothing.</summary>
+    /// <summary>
+    /// What the reply has to say of the person's parameters: what a stopped simulation has left changed, every time until it is put back,
+    /// and what a later one has put back, once. Null when there is nothing.
+    /// </summary>
     internal static string? LeftBehind()
     {
         try
         {
             if (!File.Exists(Notes)) return null;
-            using var file = File.OpenRead(Notes);
-            var left = Read(file).Select(note => $"A simulation ended before it could put the simulation parameters of {Ency(note)} back. The person had: " +
-                string.Join(", ", Switches.Where(s => note.Changed.Contains(s.Name)).Select(s => s.Caption + (s.Needed ? " off" : " on"))) +
-                ". The next simulation in that ENCY puts them back; the person can also set them there.").ToList();
-            return left.Count == 0 ? null : string.Join("\n", left);
+            using var file = Open();
+            var notes = Read(file);
+            if (notes.Any(n => n.Back)) Write(file, notes.Where(n => !n.Back));
+            return notes.Count == 0 ? null : string.Join("\n", notes.Select(Words));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; } // one is running and puts them back itself
+    }
+
+    private static string Words(Note note)
+    {
+        string own = string.Join(", ", Switches.Where(s => note.Changed.Contains(s.Name)).Select(s => s.Caption + (s.Needed ? " off" : " on")));
+        return note.Back
+            ? $"A simulation on {note.On:O} was stopped and left simulation parameters of {Ency(note)} changed. They are back now as the person had them then: {own}. "
+                + "If the person has set them anew since, they have to do it again."
+            : $"A simulation on {note.On:O} ended before it could put the simulation parameters of {Ency(note)} back. The person had: {own}. "
+                + "The next simulation in that ENCY puts them back and names them, even if the person has set them anew by then.";
     }
 
     // the folder that holds Bin64: "ENCY 3", "ENCY NB 3"
     private static string Ency(Note note) => Path.GetFileName(Path.GetDirectoryName(note.Installation)) ?? "ENCY";
 
-    private bool IsMine(Note note) => note.Installation.Equals(_installation, StringComparison.OrdinalIgnoreCase);
+    private bool IsMine(Note note) => !note.Back && note.Installation.Equals(_installation, StringComparison.OrdinalIgnoreCase);
     private List<Note> Others() => Read(_notes).Where(n => !IsMine(n)).ToList();
 
     private static bool IsOn(EncyIpc.Handle simulator, string name) => simulator.Count("get_" + name) != 0;
@@ -107,14 +128,18 @@ internal sealed class SimulatorSettings : IDisposable
     private static List<Note> Read(FileStream file)
     {
         file.Position = 0;
-        try { return file.Length == 0 ? [] : JsonSerializer.Deserialize<List<Note>>(file, AuditOutput.Json) ?? []; }
+        try
+        {
+            var notes = file.Length == 0 ? [] : JsonSerializer.Deserialize<List<Note>>(file, AuditOutput.Json) ?? [];
+            return notes.Where(n => Directory.Exists(n.Installation)).ToList(); // an ENCY that is no longer installed needs nothing back
+        }
         catch (JsonException) { return []; } // cut off while it was written: nothing was changed yet
     }
 
-    private void Write(List<Note> notes)
+    private static void Write(FileStream file, IEnumerable<Note> notes)
     {
-        _notes.SetLength(0);
-        JsonSerializer.Serialize(_notes, notes, AuditOutput.Json);
-        _notes.Flush(flushToDisk: true);
+        file.SetLength(0);
+        JsonSerializer.Serialize(file, notes, AuditOutput.Json);
+        file.Flush(flushToDisk: true);
     }
 }

@@ -199,7 +199,9 @@ internal static partial class EncyIpc
         {
             _close=limits.Close;
             App=helper.Object("RunNewConsoleApp","/JOB_MODE");
-            int pid=App.Count("get_ProcessId");
+            int pid;
+            try { pid=App.Count("get_ProcessId"); }
+            catch (Exception) { Dispose(); throw; } // nobody else knows of this copy
             if (pid==operatorPid) throw new InvalidOperationException("ENCY did not start a copy of its own.");
             try { _process=Process.GetProcessById(pid); }
             catch (ArgumentException) { /* it has ended already, and the next call says so */ }
