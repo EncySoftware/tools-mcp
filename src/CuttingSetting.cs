@@ -70,7 +70,9 @@ internal sealed record CuttingSetting(string Unit, double Value)
         : Unit == "m/min" ? Value / 0.3048 : Value / 25.4;
 
     /// <summary>The metric value of a number that stands in an operation of an inch project.</summary>
-    internal CuttingSetting OfInches() => this with { Value = Value / (this with { Value = 1 }).OperationValue(true) };
+    internal CuttingSetting OfInches() => this with { Value = Metric(Value, imperial: true) };
+
+    private double Metric(double own, bool imperial) => SevenDigits.Metric(own, 1 / (this with { Value = 1 }).OperationValue(imperial));
 
     internal static (CuttingSetting? Speed,CuttingSetting? Feed) Read(bool mill,bool imperial,Func<string,bool> exists,
         Func<string,int> mode,Func<string,double> read)
@@ -80,7 +82,7 @@ internal sealed record CuttingSetting(string Unit, double Value)
             if(!mill && unit=="mm/tooth")continue;
             var one=new CuttingSetting(unit,1);var p=one.Paths(mill);
             if(!exists(p.ModePath)||!exists(p.ValuePath)||mode(p.ModePath)!=p.Mode)continue;
-            var v=read(p.ValuePath)/one.OperationValue(imperial);if(!double.IsFinite(v))continue;
+            var v=one.Metric(read(p.ValuePath),imperial);if(!double.IsFinite(v))continue;
             if(unit is "rpm" or "m/min")speed=new(unit,v);else feed=new(unit,v);
         }
         return (speed,feed);

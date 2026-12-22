@@ -25,7 +25,7 @@ internal static class InstalledDrillPoint
 
     /// <summary>ENCY's drill template answers half the overall length as the working length when a kit gave none.</summary>
     internal static bool TemplateReach(double workingLength, double length) =>
-        double.IsFinite(length) && length > 0 && Math.Abs(workingLength - length / 2) <= 1e-6;
+        double.IsFinite(length) && length > 0 && SevenDigits.Same(workingLength, length / 2);
 
     internal static bool ValidAngle(double? degrees) => degrees is > 0 and <= 180;
 

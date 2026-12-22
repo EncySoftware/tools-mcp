@@ -72,6 +72,50 @@ public class InstalledGeometryPrecisionTests
         Assert.Empty(row.Hits);
     }
 
+    /** ENCY's interface passes seven digits: 6.8 mm come out of an inch project as 0.2677165 in, which are 6.7999991 mm. */
+    [Fact]
+    public void AMetricSizeOfAnInchProjectIsReadAsThatSize()
+    {
+        for (int tenths = 1; tenths <= 4000; tenths++)
+            Assert.Equal(tenths / 10d, SevenDigits.Metric(FakeEncy.Carried(tenths / 254d), 25.4));
+        Assert.Equal(12.345, SevenDigits.Metric(FakeEncy.Carried(12.345 / 25.4), 25.4));
+        Assert.Equal(9.525, SevenDigits.Metric(0.375, 25.4));
+        Assert.Equal(7.00024, SevenDigits.Metric(0.2756, 25.4)); // a drill of that size, and not one of 7 mm
+        Assert.Equal(-30, SevenDigits.Metric(FakeEncy.Carried(-30 / 25.4), 25.4));
+        Assert.Equal(12.30313, SevenDigits.Metric(12.30313, 1)); // of a metric project
+        Assert.Equal(0, SevenDigits.Metric(0, 25.4));
+        Assert.True(double.IsNaN(SevenDigits.Metric(double.NaN, 25.4)));
+    }
+
+    /** 31/64 in are 12.303125 mm. ENCY's interface makes 12.30313 of a hole, while a part of a machine kit and a person keep every digit. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASizeWithMoreThanSevenDigitsIsStillThatSize(bool holeWasPassed)
+    {
+        double exact = 31 * 25.4 / 64, passed = FakeEncy.Carried(exact);
+        Assert.NotEqual(exact, passed);
+        var (hole, tool) = holeWasPassed ? (passed, exact) : (exact, passed);
+        var drill = Mill with { Type = "Drill", DiameterMm = tool, PointAngleDegrees = 140 };
+        HoleReading[] holes = [new(hole, 20, "cylinder")];
+        var review = ProjectToolAudit.Drill(holes, drill);
+        Assert.Equal("fitsGeometry", review.Status);
+        Assert.NotNull(review.RequiredReachMm);
+        Assert.True(EncyIpc.FitsInstalledTool(Installed with { Type = "Drill", DiameterMm = tool }, false, hole, null, 20));
+        Assert.True(EncyIpc.FitsInstalledTool(Installed with { DiameterMm = tool }, true, hole, hole / 2, 20));
+        var request = new ProjectToolChange("op", "T1", "id", "tip", tool, 20);
+        Assert.Null(EncyIpc.GeometryConflict(request, null, [new(hole, 20, "tip")], Binding with { Type = "Drill", DiameterMm = hole }));
+        var slot = Slot with { Width = hole, InnerRadius = hole / 2, Depth = 20 };
+        Assert.Equal("fitsGeometry", ProjectToolAudit.Mill(slot, Mill with { DiameterMm = tool }).Status);
+        Assert.Null(EncyIpc.GeometryConflict(new("op", "T1", "id", "slot", tool, 20, InnerRadiusMm: tool / 2), slot, null, Binding with { DiameterMm = tool }));
+
+        var op = new ProjectAuditRow("op", "Hole", "TSTHoleMachiningOp", null, null, null, review);
+        var report = new AuditReport(1, "part.stcp", "metric", 0, [op], [drill], []);
+        var row = Assert.Single(ProjectToolPlan.Rows(report, new Dictionary<string, ProjectPlanGeometry> { ["op"] = new("op", WidthMm: tool) }));
+        Assert.Null(row.Error);
+        Assert.Single(row.Hits);
+    }
+
     [Theory]
     [InlineData("Drill", 0)]
     [InlineData("Tool.DrillMill", 0)]
@@ -79,7 +123,7 @@ public class InstalledGeometryPrecisionTests
     public void ATemplateLengthDoesNotVerifyALegacyDrill(string type, double shoulder)
     {
         var (reach, verified) = EncyIpc.LegacyReach(type, 2.4, 1.2, shoulder, 25.4);
-        Assert.Equal(Reach, reach);
+        Assert.Equal(30.48, reach);
         Assert.False(verified);
         var tool = Installed with { Type = type, ReachMm = reach, ReachVerified = verified };
         Assert.False(EncyIpc.FitsInstalledTool(tool, false, Width, null, 10));

@@ -27,9 +27,8 @@ internal static partial class EncyIpc
                 continue;
             }
             var hole = new Handle(item.Value, holeType);
-            double d = Convert.ToDouble(hole.Call("get_Diameter", []).Value) * scale;
-            double depth = (Convert.ToDouble(hole.Call("get_TopLevel", []).Value) -
-                Convert.ToDouble(hole.Call("get_BottomLevel", []).Value)) * scale;
+            double Mm(string key) => SevenDigits.Metric(Convert.ToDouble(hole.Call(key, []).Value), scale);
+            double d = Mm("get_Diameter"), depth = Mm("get_TopLevel") - Mm("get_BottomLevel");
             bool levelsKnown = hole.Call("get_TopLevelMode", []).Value?.ToString() != "htlmDefault" &&
                 hole.Call("get_BottomLevelMode", []).Value?.ToString() != "hblmDefault";
             var shape = FeatureGeometry(project, runtime, item.Text("get_Caption"), d, scale, false,recognized);
@@ -151,7 +150,7 @@ internal static partial class EncyIpc
         double scale=verified=="imperial"?25.4:1;
         var drillingDiameters = operations.Where(s => s.Holes != null).SelectMany(s => s.Holes!)
             .Where(h => h.Bottom is "through" or "cylinder" && h.DiameterMm.HasValue).Select(h => h.DiameterMm!.Value).Distinct().ToArray();
-        bool NeedsDrillAngle(double d) => forPlanning || drillingDiameters.Any(required => Math.Abs(d-required) <= 1e-7);
+        bool NeedsDrillAngle(double d) => forPlanning || drillingDiameters.Any(required => Math.Abs(d-required) <= ProjectToolAudit.ToleranceMm(required));
         var inventory = Inventory(project,scale,NeedsDrillAngle,includeIncomplete:true);
         AuditCutter Describe(Installed t) => new(t.ID,t.Caption,t.Type,PositiveMm(t.DiameterMm),
             t.ReachVerified ? PositiveMm(t.ReachMm) : null,InstalledDrillPoint.ValidAngle(t.Angle) ? t.Angle : null,

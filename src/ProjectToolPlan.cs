@@ -19,7 +19,7 @@ internal static class ProjectToolPlan
     internal static List<PlanRow> Rows(AuditReport audit, IReadOnlyDictionary<string, ProjectPlanGeometry> overrides,
         IReadOnlyDictionary<string,ProjectSetupAnswer>? common=null)
     {
-        const double tolerance = ProjectToolAudit.ToleranceMm;
+        static double Tolerance(double? mm) => ProjectToolAudit.ToleranceMm(mm);
         var rows = new List<PlanRow>();
         foreach (var op in audit.Operations)
         {
@@ -47,8 +47,8 @@ internal static class ProjectToolPlan
                 string? knownBottom = modes.Length == 1 && holes.All(h => h.Bottom != null) ? modes[0] : null;
                 double? knownDepth = holes.Length > 0 && holes.All(h => h.DepthMm != null) ? holes.Max(h => h.DepthMm) : null;
                 string? mode = input?.Mode ?? knownBottom;
-                if (input?.WidthMm is double wd && diameters.OfType<double>().Any(d => Math.Abs(d - wd) > tolerance) ||
-                    input?.DepthMm is double dp && holes.Any(h => h.DepthMm > dp + tolerance) ||
+                if (input?.WidthMm is double wd && diameters.OfType<double>().Any(d => Math.Abs(d - wd) > Tolerance(wd)) ||
+                    input?.DepthMm is double dp && holes.Any(h => h.DepthMm > dp + Tolerance(dp)) ||
                     input?.Mode != null && modes.Any(m => m == "blind" ? mode == "through" : m != mode))
                     failure = "Supplied geometry conflicts with known hole dimensions or depth reference.";
                 b = b with
@@ -64,10 +64,10 @@ internal static class ProjectToolPlan
             }
             else if (op.MillingGeometry != null)
             {
-                if (input?.WidthMm > b.Width + tolerance || input?.DepthMm + tolerance < b.Depth ||
-                    input?.InnerRadiusMm > b.InnerRadius + tolerance ||
+                if (input?.WidthMm > b.Width + Tolerance(b.Width) || input?.DepthMm + Tolerance(b.Depth) < b.Depth ||
+                    input?.InnerRadiusMm > b.InnerRadius + Tolerance(b.InnerRadius) ||
                     input?.NoInsideCorner == true && b.InnerRadius != null ||
-                    input?.BottomRadiusMm is double suppliedFloor && b.BottomRadius is double knownFloor && Math.Abs(suppliedFloor-knownFloor)>tolerance ||
+                    input?.BottomRadiusMm is double suppliedFloor && b.BottomRadius is double knownFloor && Math.Abs(suppliedFloor-knownFloor)>Tolerance(knownFloor) ||
                     input?.Mode != null && b.Operation is "shoulder" or "slot" or "pocket" && input.Mode != b.Operation)
                     failure = "Supplied geometry conflicts with the recognized milling feature.";
                 b = b with
@@ -98,7 +98,7 @@ internal static class ProjectToolPlan
                 input.InnerRadiusMm != null && input.NoInsideCorner == true ||
                 holes != null && (input.InnerRadiusMm != null || input.NoInsideCorner == true) ||
                 input.BottomRadiusMm is double fr && (fr<0 || b.Operation!="pocket") ||
-                input.PassDepthMm is double ap && (ap<=0 || ap>b.Depth + tolerance || b.Operation!="pocket") ||
+                input.PassDepthMm is double ap && (ap<=0 || ap>b.Depth + Tolerance(b.Depth) || b.Operation!="pocket") ||
                 input.Mode != null && !(holes != null ? input.Mode is "through" or "tip" or "cylinder" : input.Mode is "slot" or "shoulder" or "pocket")))
                 failure = "Invalid geometry override.";
             if(common!=null && common.TryGetValue(scope,out var shared))
@@ -124,7 +124,7 @@ internal static class ProjectToolPlan
                 var fit = holes == null ? ProjectToolAudit.Mill(b, tool) :
                     ProjectToolAudit.Drill([new HoleReading(b.Diameter, b.Depth, b.Bottom)], tool);
                 double? needed = fit.RequiredReachMm + (b.Breakthrough ?? 0);
-                if (fit.Status != "fitsGeometry" || needed == null || tool.ReachMm + tolerance < needed) continue;
+                if (fit.Status != "fitsGeometry" || needed == null || tool.ReachMm + Tolerance(needed) < needed) continue;
                 var key = new PlanCandidate(tool.Source, tool.Id, tool.Identity, null, null, null, tool.Magazine, tool.Position);
                 row.Hits.Add(new(key, tool.Name, tool.ReachMm, needed, "Verified job diameter/clearance and working reach.",
                     op.AssignedTool?.Id == tool.Id && op.AssignedTool.Source == tool.Source));

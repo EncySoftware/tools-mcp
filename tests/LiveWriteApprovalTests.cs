@@ -389,6 +389,27 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal("applied", (string?)reply["status"]);
         // 31.49606299 in/min, as far as ENCY's interface carries it
         Assert.Equal(31.49606, (double)_ency.Operations[0].Used["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"]);
+        // those are 799.999924 mm/min, which nobody has asked for
+        Assert.Equal(800, (double?)reply["actual"]!["feed"]!["value"]);
+    }
+
+    /** 10 mm are 0.3937008 in for ENCY's interface, and those are more than 10 mm again. */
+    [Fact]
+    public void ACutterOfAnInchProjectHasTheSizeThePersonKnowsItBy()
+    {
+        _ency.Units = "imperial";
+        _ency.Tools.Add(new("44", "guid-44", "End mill 10 new", "TST.EndMill", 10 / 25.4, 30 / 25.4, 9) { Speeds = FakeEncy.Speeds(4000, 20, "Flood") });
+        var plan = new ToolPlanRequest(FakeEncy.ProjectPath, "imperial", [new(FakeEncy.Slot, "44", "guid-44", "slot", 10, 30, NoInsideCorner: true)]);
+        using var preview = new StringWriter();
+        _ency.Run(["tool-plan", "7", "preview"], Desk(new StringReader(JsonSerializer.Serialize(plan, AuditOutput.Json)), preview));
+        Assert.Equal("ready", (string?)JsonNode.Parse(preview.ToString())!["status"]);
+
+        using var server = new ServerLine("", LiveBatchWorker.Proceed);
+        using var reply = new StringWriter();
+        _ency.Run(["machine-assign", "7", "imperial", "slot", "10", "30", "0", "", FakeEncy.ProjectPath, FakeEncy.Slot, "44", "guid-44"],
+            Desk(server, reply, () => true));
+        Assert.Contains("New: End mill 10 new · Ø10 mm · working length 30 mm", _window!.Body);
+        Assert.Equal("44", _ency.Operations[0].ToolId);
     }
 
     /** ENCY writes a file for its answer and turns to that operation meanwhile. */

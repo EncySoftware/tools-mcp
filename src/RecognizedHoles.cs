@@ -61,7 +61,7 @@ internal static partial class EncyIpc
             double? Value(Handle h,string key,double factor=1){
                 if(h.Type.GetMethod("get_"+key)==null)return null;
                 try{var raw=h.Call("get_"+key,[]).Value;if(raw==null)return null;
-                    double value=Convert.ToDouble(raw,CultureInfo.InvariantCulture)*factor;
+                    double value=SevenDigits.Metric(Convert.ToDouble(raw,CultureInfo.InvariantCulture),factor);
                     return double.IsFinite(value)?value:null;
                 }catch(Exception e) when(ReadError(e)){return null;}
             }

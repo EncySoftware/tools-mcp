@@ -32,10 +32,10 @@ internal static partial class EncyIpc
                 if(level>6 || feature.Count("get_IsValid")==0)return;
                 if(type.IsInstanceOfType(feature.Value)){
                     var shape=new Handle(feature.Value,type);
-                    double Number(string key)=>Convert.ToDouble(shape.Call("get_"+key,[]).Value);
-                    double height=Number("Height")*scale;
+                    double Mm(string key)=>SevenDigits.Metric(Convert.ToDouble(shape.Call("get_"+key,[]).Value),scale);
+                    double height=Mm("Height");
                     if(mill && height>0) {
-                        double radius=Number("MinCornerRadius")*scale;
+                        double radius=Mm("MinCornerRadius");
                         string kind=shape.Call("get_PocketType",[]).Value?.ToString() switch {
                             "captPocket"=>"pocket", "captSide"=>"shoulder", "captBoss"=>"boss", _=>"unknown"};
                         double? floor=null;
@@ -44,12 +44,12 @@ internal static partial class EncyIpc
                                 if(shape.Count("get_IsThroughFeature")!=0) kind="throughPocket";
                                 else {
                                     var raw=shape.Call("get_BottomRadius",[]).Value;
-                                    if(raw is double value && double.IsFinite(value) && value>=0) floor=value*scale;
+                                    if(raw is double value && double.IsFinite(value) && value>=0) floor=SevenDigits.Metric(value,scale);
                                 }
                             } catch(Exception e) when(ReadError(e)){ /* optional on older ENCY versions */ }
                         }
                         found.Add(new Shape(kind,height,radius>0?radius:null,floor));
-                    } else if(!mill && height>0 && Math.Abs(Number("Diameter")*scale-diameter)<1e-5)
+                    } else if(!mill && height>0 && Math.Abs(Mm("Diameter")-diameter)<1e-5)
                         found.Add(new Shape(shape.Count("get_IsBlind")!=0?"blind":"through",height));
                 }
                 for(int i=0;i<feature.Count("get_SubFeatureCount");i++)Visit(feature.Object("get_SubFeature",i),level+1);
@@ -128,7 +128,7 @@ internal static partial class EncyIpc
             var (reach, verified) = LegacyReach(toolType, Read("Length"), Read("WorkingLength"), Read("ShoulderLength"), scale);
             if (!includeIncomplete && reach <= 0) continue;
             result.Add(new Installed(tool.Text("get_ToolID"),tool.Text("get_ToolGUID"),tool.Text("get_ToolCaption"),toolType,
-                Read("Diameter")*scale,reach,Read("Angle"),includeIncomplete ? tool.Count("get_MagazineNumber").ToString(CultureInfo.InvariantCulture) : tool.Text("get_ConnectorID"),tool.Count("get_ToolNumber"),false,ReachVerified: verified));
+                SevenDigits.Metric(Read("Diameter"),scale),reach,Read("Angle"),includeIncomplete ? tool.Count("get_MagazineNumber").ToString(CultureInfo.InvariantCulture) : tool.Text("get_ConnectorID"),tool.Count("get_ToolNumber"),false,ReachVerified: verified));
         }
         return result;
     }
@@ -136,7 +136,7 @@ internal static partial class EncyIpc
     internal static (double ReachMm, bool Verified) LegacyReach(string type, double length, double working, double shoulder, double scale)
     {
         var limits = new[] { working, shoulder }.Where(n => n > 0 && double.IsFinite(n)).ToArray();
-        double reach = limits.Length > 0 && double.IsFinite(length) && length > 0 ? Math.Min(length, limits.Min()) * scale : 0;
+        double reach = limits.Length > 0 && double.IsFinite(length) && length > 0 ? SevenDigits.Metric(Math.Min(length, limits.Min()), scale) : 0;
         bool hasShoulder = shoulder > 0 && double.IsFinite(shoulder);
         bool template = !hasShoulder && InstalledDrillPoint.IsStandardDrill(type) && InstalledDrillPoint.TemplateReach(working, length);
         return (reach, !template);
@@ -144,9 +144,9 @@ internal static partial class EncyIpc
 
     internal static bool FitsInstalledTool(Installed tool, bool mill, double width, double? radius, double required)
     {
-        const double tolerance = ProjectToolAudit.ToleranceMm;
+        double tolerance = ProjectToolAudit.ToleranceMm(tool.DiameterMm);
         if (!(tool.DiameterMm > 0 && tool.ReachMm > 0) || !double.IsFinite(tool.ReachMm) ||
-            !tool.ReachVerified || tool.ReachMm + tolerance < required) return false;
+            !tool.ReachVerified || tool.ReachMm + ProjectToolAudit.ToleranceMm(tool.ReachMm) < required) return false;
         if (mill) return tool.Type.Split('.').Last().Equals("EndMill", StringComparison.OrdinalIgnoreCase) &&
             tool.DiameterMm <= width + tolerance && (radius == null || tool.DiameterMm <= 2 * radius + tolerance);
         return InstalledDrillPoint.IsStandardDrill(tool.Type) && Math.Abs(tool.DiameterMm - width) <= tolerance;
@@ -170,7 +170,7 @@ internal static partial class EncyIpc
         internal bool Mill => Mode is "slot" or "shoulder";
         internal double Required(Installed t) => Mill || Mode == "tip" ? Depth :
             InstalledDrillPoint.RequiredDepth(t.DiameterMm, Depth, Extra, t.Angle) ?? double.PositiveInfinity;
-        internal bool NeedsAngle(double d) => Mode is ("through" or "cylinder") && Math.Abs(d-Width) <= ProjectToolAudit.ToleranceMm;
+        internal bool NeedsAngle(double d) => Mode is ("through" or "cylinder") && Math.Abs(d-Width) <= ProjectToolAudit.ToleranceMm(Width);
         internal bool Fits(Installed t) => FitsInstalledTool(t, Mill, Width, Radius, Required(t));
     }
 
@@ -194,7 +194,7 @@ internal static partial class EncyIpc
         var search=InstalledSearch.Of(args);
         var (mode,mill,width,depth,extra)=(search.Mode,search.Mill,search.Width,search.Depth,search.Extra);
         if(!SuitableCycle(xml,mill))throw new InvalidOperationException("Selected operation does not match the search.");
-        const double tolerance = ProjectToolAudit.ToleranceMm;
+        double tolerance = ProjectToolAudit.ToleranceMm(width);
         var inventory = Inventory(project, search.Scale, search.NeedsAngle);
         var results = inventory.Where(search.Fits).ToList();
         var installed = results.Select(t => new {
@@ -208,7 +208,7 @@ internal static partial class EncyIpc
             matchesGeometry = results.Contains(current)
         };
         var unverified = inventory.Where(t => mode is ("through" or "cylinder") &&
-            InstalledDrillPoint.IsStandardDrill(t.Type) && Math.Abs(t.DiameterMm-width) <= tolerance && t.ReachMm + tolerance >= depth + extra &&
+            InstalledDrillPoint.IsStandardDrill(t.Type) && Math.Abs(t.DiameterMm-width) <= tolerance && t.ReachMm + ProjectToolAudit.ToleranceMm(t.ReachMm) >= depth + extra &&
             t.ReachVerified && !InstalledDrillPoint.ValidAngle(t.Angle)).Select(t => new {
                 t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
                 reasonCode = "missingPointAngle", reason = "The installed drill's point angle is unknown."

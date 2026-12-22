@@ -10,4 +10,18 @@ internal static class SevenDigits
     internal static double Slack(double value) => Math.Abs(value) * 1e-6;
 
     internal static bool Same(double passed, double value) => Math.Abs(passed - value) <= Slack(value);
+
+    /// <summary>
+    /// A number of an inch project in metric units. 6.8 mm come out as 0.2677165 in, and those are 6.7999991 mm: of all the numbers
+    /// that the seven digits can stand for, the shortest is meant.
+    /// </summary>
+    internal static double Metric(double passed, double factor)
+    {
+        double exact = passed * factor;
+        if (factor == 1 || passed == 0 || !double.IsFinite(exact)) return exact;
+        double half = Math.Pow(10, Math.Floor(Math.Log10(Math.Abs(passed))) - 6) / 2 * factor;
+        int decimals = 0;
+        while (decimals < 15 && Math.Abs(Math.Round(exact, decimals) - exact) > half) decimals++;
+        return Math.Round(exact, decimals);
+    }
 }

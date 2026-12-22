@@ -183,7 +183,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         var context = JsonNode.Parse(raw)!.AsObject();
         var brief = OperationBrief.FromContext(context, mode, widthMm, depthMm, breakthroughMm ?? 0, innerRadiusMm,
             noInsideCorner, material, spindle, page, size);
-        if(bottomRadiusMm.HasValue && brief.BottomRadius.HasValue && Math.Abs(bottomRadiusMm.Value-brief.BottomRadius.Value)>ProjectToolAudit.ToleranceMm)
+        if(bottomRadiusMm.HasValue && brief.BottomRadius.HasValue && Math.Abs(bottomRadiusMm.Value-brief.BottomRadius.Value)>ProjectToolAudit.ToleranceMm(brief.BottomRadius))
             return "ERROR: supplied floor radius conflicts with the recognized pocket.";
         if(bottomRadiusMm.HasValue) brief=brief with{BottomRadius=bottomRadiusMm,BottomRadiusSource="user"};
         if(passDepthMm.HasValue) brief=brief with{PassDepth=passDepthMm};

@@ -21,33 +21,33 @@ internal static partial class EncyIpc
 
     internal static string? GeometryConflict(ProjectToolChange c, OperationBrief? milling, IReadOnlyList<HoleReading>? holes, ToolBinding target)
     {
-        const double tolerance = ProjectToolAudit.ToleranceMm;
+        static double Tolerance(double? mm) => ProjectToolAudit.ToleranceMm(mm);
         bool mill = c.Mode is "slot" or "shoulder";
         if (mill && milling == null || !mill && holes == null) return "The selected tool type does not suit this cycle.";
         if (mill) {
             var b = milling!;
-            if (b.Operation == "shoulder" && c.Mode != b.Operation || c.DepthMm + tolerance < b.Depth ||
-                c.WidthMm > b.Width + tolerance ||
-                b.InnerRadius is double radius && (c.NoInsideCorner || c.InnerRadiusMm > radius + tolerance))
+            if (b.Operation == "shoulder" && c.Mode != b.Operation || c.DepthMm + Tolerance(b.Depth) < b.Depth ||
+                c.WidthMm > b.Width + Tolerance(b.Width) ||
+                b.InnerRadius is double radius && (c.NoInsideCorner || c.InnerRadiusMm > radius + Tolerance(radius)))
                 return "The requested milling clearance or depth conflicts with recognized project geometry.";
         } else {
             foreach (var h in holes!) {
-                if (h.DiameterMm is double d && Math.Abs(d-c.WidthMm) > tolerance ||
-                    h.DepthMm > c.DepthMm + tolerance || h.Bottom is ("through" or "tip" or "cylinder") && h.Bottom != c.Mode ||
+                if (h.DiameterMm is double d && Math.Abs(d-c.WidthMm) > Tolerance(d) ||
+                    h.DepthMm > c.DepthMm + Tolerance(h.DepthMm) || h.Bottom is ("through" or "tip" or "cylinder") && h.Bottom != c.Mode ||
                     h.Bottom == "blind" && c.Mode == "through")
                     return "The requested drill geometry conflicts with one or more assigned holes.";
             }
         }
         if (target.DiameterMm is not double dia || target.ReachMm is not double reach) return "The tool geometry is unverified.";
         if (mill && (!target.Type.Split('.').Last().Equals("EndMill",StringComparison.OrdinalIgnoreCase) ||
-            dia > c.WidthMm + tolerance || dia > 2*c.InnerRadiusMm + tolerance))
+            dia > c.WidthMm + Tolerance(dia) || dia > 2*c.InnerRadiusMm + Tolerance(dia)))
             return "The installed end mill does not meet the milling geometry.";
-        if (!mill && (!InstalledDrillPoint.IsStandardDrill(target.Type) || Math.Abs(dia-c.WidthMm) > tolerance))
+        if (!mill && (!InstalledDrillPoint.IsStandardDrill(target.Type) || Math.Abs(dia-c.WidthMm) > Tolerance(dia)))
             return "The installed drill has the wrong type or diameter.";
         double? required = mill || c.Mode == "tip" ? c.DepthMm :
             InstalledDrillPoint.RequiredDepth(dia,c.DepthMm,c.BreakthroughMm,target.PointAngle);
         if (required == null) return "Missing installed drill point angle.";
-        return reach + tolerance < required ? "Insufficient working reach." : null;
+        return reach + Tolerance(required) < required ? "Insufficient working reach." : null;
     }
 
     private sealed record NativePlanReport(string Status,int ProcessId,string ProjectPath,string? PreviewId,
@@ -99,7 +99,7 @@ internal static partial class EncyIpc
             var assemblyType = project.Type.GetMethod("get_MachineTools") == null ? null :
                 runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.ToolAssemblies")).GetType("CAMIPC.ToolAssemblies.ICamIpcTechOperationWithToolAssembly");
             double scale=request.OperationUnits=="metric"?1:25.4;
-            bool NeedsAngle(double d) => request.Changes.Any(c=>c.Mode is ("through" or "cylinder") && Math.Abs(d-c.WidthMm)<=ProjectToolAudit.ToleranceMm);
+            bool NeedsAngle(double d) => request.Changes.Any(c=>c.Mode is ("through" or "cylinder") && Math.Abs(d-c.WidthMm)<=ProjectToolAudit.ToleranceMm(c.WidthMm));
             var inventory=Inventory(project,scale,NeedsAngle,includeIncomplete:true);
             Handle Operation(string id) {
                 var op=tech.Object("GetOperationById",id);

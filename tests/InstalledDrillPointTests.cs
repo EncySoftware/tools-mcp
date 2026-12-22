@@ -1,6 +1,8 @@
+using System.Runtime.Versioning;
 using ToolsMcp;
 using Xunit;
 
+[SupportedOSPlatform("windows")]
 public class InstalledDrillPointTests
 {
     [Theory]
@@ -41,6 +43,9 @@ public class InstalledDrillPointTests
     {
         Assert.True(InstalledDrillPoint.TemplateReach(40, 80));
         Assert.False(InstalledDrillPoint.TemplateReach(29, 80));
+        Assert.False(InstalledDrillPoint.TemplateReach(40.001, 80));
+        // 4 5/32 in: ENCY's interface leaves seven digits of 105.56875 mm and seven of its half
+        Assert.True(InstalledDrillPoint.TemplateReach(FakeEncy.Carried(105.56875 / 2), FakeEncy.Carried(105.56875)));
         Assert.False(InstalledDrillPoint.TemplateReach(40, 0));
     }
 }
