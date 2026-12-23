@@ -270,14 +270,19 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                                  + ". Call bulk_lookup_articles again with these only" + (named.SequenceEqual(notSearched) ? "." : ", and keep the quotes."));
             }
 
-            var exactIds = exact
+            // A match that was cut off a longer text is not ready: the last line may be read without its own.
+            var addable = exact
                 .Where(e => CanAddToLibrary(e.Comp))
-                .Select(e => Ids.Of(Str(e.Comp, "id", "componentId")))
-                .OfType<string>()
-                .Distinct(StringComparer.Ordinal)
+                .Select(e => (Id: Ids.Of(Str(e.Comp, "id", "componentId")), InDoubt: PartOf(e.Article) != null))
+                .Where(m => m.Id != null)
                 .ToList();
+            var exactIds = addable.Where(m => !m.InDoubt).Select(m => m.Id!).Distinct(StringComparer.Ordinal).ToList();
+            int inDoubt = addable.Count(m => m.InDoubt && !exactIds.Contains(m.Id!));
             if (exactIds.Count > 0)
                 reply.Append("Exact component IDs (ready for add_to_library): " + string.Join(", ", exactIds));
+            if (inDoubt > 0)
+                reply.Append((exactIds.Count > 0 ? ". " : "") + $"{inDoubt} exact {(inDoubt == 1 ? "match is" : "matches are")} left out "
+                             + $"of what is ready for add_to_library: {(inDoubt == 1 ? "its line tells" : "their lines tell")} why.");
 
             return reply.ToString().TrimEnd();
         });

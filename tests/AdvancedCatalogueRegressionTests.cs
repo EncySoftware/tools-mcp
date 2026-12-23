@@ -512,6 +512,28 @@ public class AdvancedCatalogueRegressionTests
         Assert.Contains("(only the part before a comma of \"50-1160-10,7 HOLEX\" and \"50-1160-10,9 HOLEX\")", reply);
     }
 
+    /**
+     * The last line is what gets added. With the id of a match that was cut off a longer text in it, a 10 mm reamer went
+     * to the shelf for a 10.5 mm one.
+     */
+    [Fact]
+    public async Task AMatchInDoubtIsNotReadyForTheLibrary()
+    {
+        Catalogue("50-1160-10", "206333 4/1", "CNMG 120408");
+
+        string reply = await Tools().BulkLookupArticles(["50-1160-10,7 HOLEX, CNMG 120408"]);
+
+        Assert.Contains($"  - 50-1160-10 -> 50-1160-10-A [id {G("50-1160-10")}] (only the part before a comma of ", reply);
+        Assert.EndsWith($"Exact component IDs (ready for add_to_library): {G("CNMG 120408")}. 1 exact match is left out of what "
+                        + "is ready for add_to_library: its line tells why.", reply);
+
+        reply = await Tools().BulkLookupArticles(["50-1160-10,7 HOLEX\n206333 4/1,5\t5"]);
+
+        Assert.DoesNotContain("Exact component IDs", reply);
+        Assert.EndsWith(Environment.NewLine + "2 exact matches are left out of what is ready for add_to_library: their lines "
+                        + "tell why.", reply);
+    }
+
     [Fact]
     public async Task AMatchWithSeveralCandidatesNamesItToo()
     {
