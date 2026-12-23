@@ -91,12 +91,12 @@ catalogue extension lists the account's libraries.
 
 | Tool | What it does |
 |---|---|
-| `build_kit` | Builds the chosen components plus custom tools into one `.mKit` and saves it. Up to 500. An insert picked with the holder it seats in gives the holder its corner radius. |
+| `build_kit` | Builds the chosen components plus custom tools into one `.mKit` and saves it. Up to 500. An insert picked with the holder it seats in gives the holder its corner radius. Names the parts that are not in the file, and why. |
 | `build_gtc_package` | The chosen components as a GTC package - ISO 13399 p21 data, 3D models and pictures - for ENCY Equipment → Load GTC and other systems that read GTC. Only supplier catalogues' components with a GTC class go in; our own are left out and counted. Up to 500. |
 | `build_custom_tool` | A tool the catalogue lacks, built by its numbers as an `.mKit`: drill, end mill (with a corner radius), ball nose, torus, face mill, spot or centre drill, countersink, chamfer mill, tap, reamer. A size may be given as a setup sheet writes it (`1/4in`, `#7`, `F`) and a tap by its thread (`M10`, `1/4-20 UNC`). |
 | `download_kit` | Saves one of **our** kits' files (`.mKit` / `.db`). It refuses a supplier catalogue: its file is raw catalogue data, which ENCY cannot open. |
 | `save_component_file` | Saves the supplier's STEP model, drawing or photo, named after the component. |
-| `export_library` | Saves a library as one `.mKit` and says how many of its parts are gone from the catalogue. |
+| `export_library` | Saves a library as one `.mKit`. Says how many of its parts are gone from the catalogue, and which others are not in the file and why. |
 | `export_shelf_gtc` | The catalogue parts of a shelf's saved assemblies as one GTC package, with what was left out and why. |
 | `export_tool_list` | Saves the library's ENCY tool list as a `.tom` file and reports how many assemblies were exported or omitted. |
 | `export_assembly` | Saves one saved assembly as an ENCY `.sc12tool` file. |
@@ -120,22 +120,30 @@ where a row says so.
 | `remember_project_tool_answers` | Save or forget shop-supplied dimensions by operation ID on this computer. A change of the saved project or job geometry invalidates those answers. |
 | `export_project_setup_sheet` | Save the open project's tooling setup sheet as a CSV for the operator. |
 | `preview_project_tool_changes` | Preview replacements by installed tool ID and identity for each operation. Use the preview ID to simulate the proposed changes on a copy. |
-| `simulate_project_tool_assemblies` | Recalculate and fast-simulate a temporary copy of the saved project, or of a snapshot you name, and report ENCY's error flags for each operation. Holder and machine collisions are not checked: ENCY's API simulates only fast. Provide changes and previewId to simulate a proposed plan on its saved baseline. The result identifies the checked file by SHA-256. The open project is untouched. |
+| `simulate_project_tool_assemblies` | Recalculate and fast-simulate a temporary copy of the saved project, or of a snapshot you name, and report ENCY's error flags for each operation. Holder and machine collisions are not checked: ENCY's API simulates only fast. Provide changes and previewId to simulate a proposed plan on its saved baseline. The result identifies the checked file by SHA-256. Gives up after 12 minutes, and runs one simulation at a time. For the run ENCY's own simulation parameters (collision detection and stops) are changed; the person's are put back or named in the reply, also those that an earlier run left changed when it was stopped. The open project is untouched. |
 
 ### Change the open ENCY project
 
 On the same computer, and off by default: these write only when `TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES=1` is set in the local MCP
-process environment (restart it after); otherwise they refuse. None of them saves the project: save it in ENCY to keep the changes.
+process environment (restart it after); otherwise they refuse.
+
+Each of them first opens a window on that computer that shows the project and exactly what will change, and writes only after a
+person has pressed Apply. Cancel, closing the window or no answer within 30 minutes is a no: nothing is written and the reply
+says `declined`. If ENCY is late or the call is cancelled, the reply says for each operation or package whether it was applied,
+not applied or unknown.
+
+Save the project once first: a project that has never been saved is refused. So is a request in other units than the project's.
+None of them saves the project: save it in ENCY to keep the changes.
 
 | Tool | What it does |
 |---|---|
 | `install_shelf_in_project` | Install a saved shelf directly, returning magazine positions and the actual adapters from cutter to machine. Needs the sign-in. |
 | `import_project_gtc` | Import a GTC zip (absolute path) into the indicated open project. Pass the PID and project path from `list_project_tools`. Reports the created library, actual slots and skipped tools. |
 | `assign_installed_operation_tool` | Assign an existing project tool or magazine node, without importing it again. Rechecks the project, operation, geometry and tool identity. |
-| `assign_operation_drill` | After confirming the target operation and drill, assign the selected component or saved assembly in the open project. Pass its IDs from the search and operation readout. Needs the sign-in. |
-| `assign_operation_mill` | Import the selected end mill or warehouse assembly into the selected milling operation after confirmation. Needs the sign-in. |
+| `assign_operation_drill` | Import the chosen drill or saved assembly and assign it to the selected drilling operation. Pass its IDs from the search and operation readout. ENCY also overwrites the operation's speed, feed and coolant, and replaces the tool in every operation where the project already has it: the window and the reply say so. Not for a project with a machine kit. Needs the sign-in. |
+| `assign_operation_mill` | The same for an end mill or saved assembly and the selected milling operation. Needs the sign-in. |
 | `apply_operation_cutting` | Apply a speed and feed from a numbered article condition to a specific operation in the open project. Select the endpoint, units and project measurement system. The preview (`previewOnly=true`) always runs. Needs the sign-in. |
-| `apply_project_tool_changes` | Assign the replacements of a preview, all in one go; it is listed only with the setting above. One independent, scrollable Windows dialog shows every before/after pair. The operator has 30 minutes to respond, separate from the four-minute ENCY IPC timeout. Closing the dialog or cancelling the request before writing reports notApplied. After approval the worker revalidates the fingerprint and each assignment. On failure, the report lists per-operation outcomes, including uncertain results. Previously completed changes remain in memory. |
+| `apply_project_tool_changes` | Assign the replacements of a preview, all in one go; it is listed only with the setting above. One window shows every before/after pair. Each assignment is checked again before it is made. The first failure stops the rest; changes already made stay in the open project. Where ENCY overwrites the speed, feed and coolant of an operation, the reply gives the old ones and the new ones. |
 
 ## What it looks like
 
