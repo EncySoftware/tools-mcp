@@ -10,6 +10,7 @@ public class DoctorTests : IDisposable
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "tools-doc-" + Guid.NewGuid().ToString("N")[..8]);
     private string CursorConfig => Path.Combine(_dir, "mcp.json");
     private string CodexHome => Path.Combine(_dir, "codex");
+    private string KimiHome => Path.Combine(_dir, "kimi");
 
     public DoctorTests() => Directory.CreateDirectory(_dir);
     public void Dispose() { try { Directory.Delete(_dir, true); } catch { } }
@@ -28,7 +29,7 @@ public class DoctorTests : IDisposable
         int code = await Doctor.Run(api, new FakeTokens(token),
             proc ?? new FakeProcessRunner().On("claude --version", stdout: "1.0")
                 .On("claude mcp list", stdout: "ency-tools: tools-mcp - ✔ Connected"),
-            CursorConfig, CodexHome, lines.Add);
+            CursorConfig, CodexHome, KimiHome, lines.Add);
         return (code, string.Join("\n", lines));
     }
 
@@ -88,6 +89,35 @@ public class DoctorTests : IDisposable
         var (code, output) = await Run(new FakeToolsApi());
         Assert.Equal(0, code);
         Assert.Contains("— Codex", output);
+    }
+
+    /** An entry that starts a program is ours, also by its full path; an address under our name is one Kimi cannot sign in to. */
+    [Theory]
+    [InlineData("""{"mcpServers":{"ency-tools":{"command":"tools-mcp"}}}""", 0, "✓ Kimi")]
+    [InlineData("""{"mcpServers":{"ency-tools":{"command":"C:/tools/tools-mcp.exe"}}}""", 0, "✓ Kimi")]
+    [InlineData("""{"mcpServers":{"ency-tools":{"url":"https://old.example/mcp"}}}""", 1, "✗ Kimi")]
+    [InlineData("""{"mcpServers":{"notes":{"command":"notes"}}}""", 1, "✗ Kimi")]
+    [InlineData("{ not json", 1, "✗ Kimi")]
+    [InlineData(null, 1, "✗ Kimi")]
+    public async Task KimiIsFineOnlyWhenItStartsTheProgram(string? kimiFile, int expected, string line)
+    {
+        Directory.CreateDirectory(KimiHome);
+        if (kimiFile != null) File.WriteAllText(Path.Combine(KimiHome, "mcp.json"), kimiFile);
+
+        var (code, output) = await Run(new FakeToolsApi());
+
+        Assert.Equal(expected, code);
+        Assert.Contains(line, output);
+        Assert.Equal(expected == 1, output.Contains("tools-mcp setup"));
+    }
+
+    /** Kimi may not be installed: that is information, not a failure, just as with Codex. */
+    [Fact]
+    public async Task KimiAbsentIsInformationNotFailure()
+    {
+        var (code, output) = await Run(new FakeToolsApi());
+        Assert.Equal(0, code);
+        Assert.Contains("— Kimi", output);
     }
 
     [Fact]

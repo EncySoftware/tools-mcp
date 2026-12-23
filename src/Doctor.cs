@@ -10,7 +10,7 @@ namespace ToolsMcp;
 public static class Doctor
 {
     public static async Task<int> Run(IToolsApi api, TokenProvider tokens, IProcessRunner proc,
-        string cursorConfigPath, string codexHome, Action<string> write)
+        string cursorConfigPath, string codexHome, string kimiHome, Action<string> write)
     {
         bool bad = false;
         void Ok(string s) => write("✓ " + s);
@@ -76,6 +76,12 @@ public static class Doctor
             else Fail($"Codex: server {Brand.McpServerName} is missing from {codexConfig} - run `{Brand.Cli} setup` "
                       + $"or `codex mcp add {Brand.McpServerName} -- {Brand.Cli}`");
         }
+
+        // ---- Kimi: ~/.kimi-code/mcp.json; no Kimi on the machine is information, not a failure
+        if (!Directory.Exists(kimiHome)) Info("Kimi is not installed - this is not an error");
+        else if (KimiConfig.StartsServer(kimiHome, Brand.McpServerName))
+            Ok($"Kimi: server {Brand.McpServerName} is configured ({KimiConfig.ConfigPath(kimiHome)})");
+        else Fail($"Kimi: {KimiConfig.ConfigPath(kimiHome)} has no {Brand.McpServerName} that starts {Brand.Cli} - run `{Brand.Cli} setup`");
 
         write(bad ? "There are problems - see the lines with ✗." : "Everything is fine.");
         return bad ? 1 : 0;

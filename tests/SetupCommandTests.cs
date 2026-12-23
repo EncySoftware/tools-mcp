@@ -9,6 +9,9 @@ public class SetupCommandTests : IDisposable
     /** Absent unless a test creates it — most authors have no Codex. */
     private string CodexHome => Path.Combine(_dir, "codex");
     private string CodexConfig => Path.Combine(CodexHome, "config.toml");
+    /** Absent unless a test creates it, as for Codex. */
+    private string KimiHome => Path.Combine(_dir, "kimi");
+    private string KimiFile => Path.Combine(KimiHome, "mcp.json");
 
     public SetupCommandTests() => Directory.CreateDirectory(_dir);
     public void Dispose() => Directory.Delete(_dir, recursive: true);
@@ -17,7 +20,7 @@ public class SetupCommandTests : IDisposable
                                                   bool noLogin = false, Action? onLogin = null)
     {
         var lines = new List<string>();
-        int code = await SetupCommand.Run(CursorConfig, CodexHome, proc ?? new FakeProcessRunner(),
+        int code = await SetupCommand.Run(CursorConfig, CodexHome, KimiHome, proc ?? new FakeProcessRunner(),
             () => hasLogin, () => { onLogin?.Invoke(); return Task.FromResult(0); }, noLogin, lines.Add);
         return (code, string.Join("\n", lines));
     }
@@ -183,6 +186,125 @@ public class SetupCommandTests : IDisposable
 
         Assert.False(Directory.Exists(CodexHome));
         Assert.DoesNotContain("Codex", output);
+    }
+
+    /**
+     * Kimi reads its servers from a `mcp.json` of its own, shared with every other server the person uses there:
+     * their entries stay as they were typed, letters and addresses included.
+     */
+    [Fact]
+    public async Task AddsTheServerToKimiKeepingEverythingElse()
+    {
+        Directory.CreateDirectory(KimiHome);
+        File.WriteAllText(KimiFile, """
+            {"mcpServers":{"notes":{"url":"https://notes.example/mcp?a=1&b=2","cwd":"D:/Проекты"}},"someOtherSetting":42}
+            """);
+
+        var (code, output) = await Run();
+
+        Assert.Equal(0, code);
+        string json = File.ReadAllText(KimiFile);
+        Assert.Equal("tools-mcp", Server(json, "ency-tools"));
+        Assert.Contains("https://notes.example/mcp?a=1&b=2", json);
+        Assert.Contains("D:/Проекты", json);
+        Assert.Equal(42, JsonDocument.Parse(json).RootElement.GetProperty("someOtherSetting").GetInt32());
+        Assert.Contains("Kimi: ency-tools added", output);
+    }
+
+    /** Kimi installed, no server in it yet: the file is not there. */
+    [Fact]
+    public async Task WritesTheFirstServerOfAKimi()
+    {
+        Directory.CreateDirectory(KimiHome);
+
+        await Run();
+
+        Assert.Equal("tools-mcp", Server(File.ReadAllText(KimiFile), "ency-tools"));
+    }
+
+    /** 2026-12-23: a Kimi had our name on an address it could not sign in to. The program takes its place, and the person hears what was there. */
+    [Fact]
+    public async Task AKimiEntryForAnAddressGivesWayToTheProgram()
+    {
+        Directory.CreateDirectory(KimiHome);
+        File.WriteAllText(KimiFile, """{"mcpServers":{"ency-tools":{"url":"https://old.example/ency-tools/mcp"}}}""");
+
+        var (_, output) = await Run();
+
+        string json = File.ReadAllText(KimiFile);
+        Assert.Equal("tools-mcp", Server(json, "ency-tools"));
+        Assert.DoesNotContain("old.example", json);
+        Assert.Contains("https://old.example/ency-tools/mcp", output);
+    }
+
+    [Fact]
+    public async Task KimiTwiceChangesNothing()
+    {
+        Directory.CreateDirectory(KimiHome);
+        const string mine = """{ "mcpServers": { "ency-tools": { "command": "tools-mcp", "enabled": false } } }""";
+        File.WriteAllText(KimiFile, mine);
+
+        var (_, output) = await Run();
+
+        Assert.Equal(mine, File.ReadAllText(KimiFile));
+        Assert.Contains("Kimi: ency-tools is already configured", output);
+    }
+
+    /** A broken file is the person's: it stays, they hear of it, and the rest of the setup goes on. */
+    [Theory]
+    [InlineData("{ not json")]
+    [InlineData("""{"mcpServers":{"ency-tools":{"url":"https://a.example"},"ency-tools":{"url":"https://b.example"}}}""")]
+    public async Task ABrokenKimiFileIsLeftAloneAndTheSignInStillHappens(string mine)
+    {
+        Directory.CreateDirectory(KimiHome);
+        File.WriteAllText(KimiFile, mine);
+        bool loggedIn = false;
+
+        var (_, output) = await Run(hasLogin: false, onLogin: () => loggedIn = true);
+
+        Assert.Equal(mine, File.ReadAllText(KimiFile));
+        Assert.Contains(KimiFile + " is not valid JSON", output);
+        Assert.True(loggedIn);
+    }
+
+    [Fact]
+    public async Task AKimiFileThatCannotBeWrittenIsNamedAndTheRestGoesOn()
+    {
+        Directory.CreateDirectory(KimiHome);
+        File.WriteAllText(KimiFile, "{}");
+        File.SetAttributes(KimiFile, FileAttributes.ReadOnly);
+        try
+        {
+            var (code, output) = await Run();
+
+            Assert.Equal(0, code);
+            Assert.Contains("Kimi: could not write " + KimiFile, output);
+        }
+        finally { File.SetAttributes(KimiFile, FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public async Task SkipsKimiSilentlyWhenAbsent()
+    {
+        var (_, output) = await Run();
+
+        Assert.False(Directory.Exists(KimiHome));
+        Assert.DoesNotContain("Kimi", output);
+    }
+
+    [Fact]
+    public void KimiMayKeepItsFilesElsewhere()
+    {
+        string? before = Environment.GetEnvironmentVariable("KIMI_CODE_HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("KIMI_CODE_HOME", null);
+            Assert.EndsWith(".kimi-code", KimiConfig.DefaultHome);
+            Assert.True(Path.IsPathFullyQualified(KimiConfig.DefaultHome));
+            Environment.SetEnvironmentVariable("KIMI_CODE_HOME", _dir);
+            Assert.Equal(_dir, KimiConfig.DefaultHome);
+        }
+        finally { Environment.SetEnvironmentVariable("KIMI_CODE_HOME", before); }
     }
 
     [Fact]
