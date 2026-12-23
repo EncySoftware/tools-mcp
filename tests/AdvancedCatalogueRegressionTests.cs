@@ -267,6 +267,8 @@ public class AdvancedCatalogueRegressionTests
     [InlineData("50 16 754", "50 16 754 S", ",")]
     [InlineData("390.272-50 80 027", "390.58-50 80 040", ",")]
     [InlineData("300 CM 3", "300 CM 4", ",")]
+    [InlineData("02 66 820 R20", "02 66 835 R08", ",")]
+    [InlineData("DIN208050EM50X100", "50 D.RING SEMC", ",")]
     [InlineData("12212", "12213", ",")]
     [InlineData("CNMG 120408", "DNMG 150608", ", ")]
     public async Task AStringThatIsNoArticleIsReadAsAList(string first, string second, string comma)
@@ -285,6 +287,7 @@ public class AdvancedCatalogueRegressionTests
     [Theory]
     [InlineData("50 16 754,50 16 999 S", "50 16 754", "50 16 999 S")]
     [InlineData("50 16 999,50 16 754 S", "50 16 754 S", "50 16 999")]
+    [InlineData("300 CM 3,300 CM 99", "300 CM 3", "300 CM 99")]
     public async Task AnUnknownArticleInAListDoesNotHideTheKnownOne(string list, string known, string unknown)
     {
         Catalogue(known);
@@ -313,9 +316,67 @@ public class AdvancedCatalogueRegressionTests
         Assert.DoesNotContain("quotes", reply);
     }
 
+    /** Nor is a size cut off where a word or a quantity follows it, whether the site has that size or not. */
+    [Theory]
+    [InlineData("122306 4,65 HOLEX")]
+    [InlineData("122306 4,65\t5")]
+    [InlineData("122306 4,65 5 pcs")]
+    [InlineData("122306 4,65 H7")]
+    [InlineData("122306 4,65 (2x)")]
+    [InlineData("122306 4,65(2x)")]
+    [InlineData("122306 4,66 HOLEX")]
+    [InlineData("122306 4,66mm 5 pcs")]
+    [InlineData("122306 4,66x100 5 pcs")]
+    [InlineData("122306 4,762 HOLEX")]
+    [InlineData("122306 4,762\t5")]
+    [InlineData("270310 6,2/1x2,5 H7")]
+    public async Task AWordOrAQuantityBehindASizeDoesNotCutItOff(string line)
+    {
+        Catalogue("122306 4", "122306 4,65", "270310 6", "270310 6,2/1x2");
+
+        string reply = await Tools().BulkLookupArticles([line]);
+
+        Assert.Contains("1 queried — 0 exact, 0 ambiguous/partial, 1 unmatched.", reply);
+        Assert.Contains($"Unmatched: {line}", reply);
+        Assert.DoesNotContain("quotes", reply);
+    }
+
+    /** The same between others, and in an array of lines from a table. */
+    [Theory]
+    [InlineData("122306 4,65 5 pcs", "122306 4,65 5 pcs,122306 5")]
+    [InlineData("122306 4,762 HOLEX", "122306 4,762 HOLEX,122306 5")]
+    [InlineData("122306 4,65\t5", "122306 4,65\t5\n122306 5")]
+    [InlineData("122306 4,65\t5", "122306 4,65\t5", "122306 5")]
+    public async Task ASizeWithAQuantityStaysWholeInAListToo(string line, params string[] articles)
+    {
+        Catalogue("122306 4", "122306 4,65", "122306 5");
+
+        string reply = await Tools().BulkLookupArticles(articles);
+
+        Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
+        Assert.Contains($"Unmatched: {line}", reply);
+        Assert.EndsWith($"(ready for add_to_library): {G("122306 5")}", reply);
+    }
+
+    /** Behind a dash or a slash the text does not show a size: 5 can be a quantity of 50-1160-10 as well. So the reply says how the comma was read. */
+    [Theory]
+    [InlineData("50-1160-10", "50-1160-10,5", " HOLEX")]
+    [InlineData("206333 4/1", "206333 4/1,0", "\t5")]
+    public async Task AnArticleThatIsStillCutOffComesWithAWordOnTheQuotes(string part, string article, string behind)
+    {
+        Catalogue(part, article);
+
+        string reply = await Tools().BulkLookupArticles([article + behind]);
+
+        Assert.Contains($"  - {part} -> ", reply);
+        Assert.Contains($"Unmatched: {article[(part.Length + 1)..]}{behind}", reply);
+        Assert.Contains(TakenApart, reply);
+    }
+
     /** Between others, too, a comma belongs to the article that the site has with it. */
     [Theory]
     [InlineData("50-1160-10,5,CNMG 120408", "50-1160-10", "50-1160-10,5", "CNMG 120408")]
+    [InlineData("50-1160-10,5,50 D.RING SEMC", "50-1160-10", "50-1160-10,5", "50 D.RING SEMC")]
     [InlineData("122306 4,65,201308 1,8", "122306 4", "122306 4,65", "201308 1,8")]
     [InlineData("520 M 18 1,5 25,520 M 20 1,5", "520 M 18 1", "520 M 18 1,5 25", "520 M 20 1,5")]
     [InlineData("\"A,B\", 50-1160-10,5", "50-1160-10", "A,B", "50-1160-10,5")]

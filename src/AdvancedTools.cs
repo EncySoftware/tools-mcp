@@ -470,6 +470,19 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         [GeneratedRegex(@"\G[0-9]{1,3}(?:\s*[x×]\s*[0-9]+)*\s*(?:mm|cm|um|µm|deg|in|°)?\s*(?:,|$)", RegexOptions.IgnoreCase)]
         private static partial Regex RestOfNumber();
 
+        /**
+         * Whether the comma stands within a size that a word or a quantity follows: "4,65 HOLEX", "4,65 5 pcs". A few articles begin
+         * like the rest of such a size (50 D.RING SEMC): there the site has to know the one that begins.
+         */
+        private bool IsWithinASize(int comma) => LooksDecimal(comma) && RestOfSize().IsMatch(_text, comma + 1);
+
+        /**
+         * Nothing but words behind the number, up to the next comma or tab; or anything at all, where the comma has at most two
+         * digits on both sides. With more of them the next article begins there: 50 16 754,50 16 754 S.
+         */
+        [GeneratedRegex(@"\G(?:[0-9]+[^0-9,]*(?:[\t,]|$)|(?<=(?<![0-9])[0-9]{1,2},)[0-9]{1,2}(?:\s*[x×]\s*[0-9]+)*\p{L}*[\s(])", RegexOptions.IgnoreCase)]
+        private static partial Regex RestOfSize();
+
         /** The cuts where an article from here on may end, the nearest first. The whole text may be one whatever its commas. */
         private IEnumerable<int> EndsFrom(int start) =>
             Enumerable.Range(start + 1, Math.Min(MaxCommas + 1, Last - start)).Concat(start == 0 && Last > MaxCommas + 1 ? [Last] : []);
@@ -486,6 +499,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             for (int start = 0, end; start < Last; start = end)
             {
                 end = EndsFrom(start).LastOrDefault(e => known(Between(start, e)));
+                // "122306 4,65 HOLEX" does not mean 122306 4.
+                if (IsWithinASize(_cuts[end])) end = 0;
                 // None that begins here: it ends as the text shows, or where one begins that the site knows.
                 for (int next = start + 1; end == 0; next++)
                     if (_ends.Contains(next) || EndsFrom(next).Any(e => known(Between(next, e)))) end = next;
