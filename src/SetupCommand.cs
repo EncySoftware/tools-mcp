@@ -82,14 +82,21 @@ public static class SetupCommand
             string codexConfig = CodexConfig.ConfigPath(codexHome);
             try
             {
-                write(CodexConfig.Ensure(codexHome, ServerName, Command)
-                    ? $"Codex: {ServerName} added to {codexConfig}"
-                    : $"Codex: {ServerName} is already configured in {codexConfig}");
+                string there = $"Codex: {ServerName} is already configured in {codexConfig}";
+                write(CodexConfig.Ensure(codexHome, ServerName, Command) switch
+                {
+                    CodexConfig.Change.Added => $"Codex: {ServerName} added to {codexConfig}",
+                    CodexConfig.Change.TimeoutAdded => $"{there}; {CodexConfig.ToolTimeout} added, so that Codex waits while you approve "
+                                                       + "a change in the window that asks you",
+                    CodexConfig.Change.TimeoutToAdd => $"{there}. Add {CodexConfig.ToolTimeout} to it yourself: by default Codex gives a call "
+                                                       + "60 seconds, too short to approve a change in the window that asks you",
+                    _ => there,
+                });
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                write($"Codex: could not write {codexConfig} ({e.Message}) - add it manually with "
-                      + $"`codex mcp add {ServerName} -- {Command}`");
+                write($"Codex: could not write {codexConfig} ({e.Message}) - add it manually with `codex mcp add {ServerName} -- {Command}` "
+                      + $"where it is not there yet, and {CodexConfig.ToolTimeout} in its table");
             }
         }
 

@@ -130,8 +130,17 @@ process environment (restart it after); otherwise they refuse.
 Each of them first opens a window on that computer that shows the project and exactly what will change, and writes only after a
 person has pressed Apply. Cancel, closing the window or no answer within 30 minutes is a no: nothing is written and the reply
 says `declined`. If ENCY is late, the reply says for each operation or package whether it was applied, not applied or unknown.
-A cancelled call gets no reply at all, so the next call of any tool gives it, once: what was written, or that nothing was. The
-same goes for a cancelled simulation.
+A cancelled call gets no reply at all, so a later call of any tool, as a rule the next one, gives it, once: what was written, or
+that nothing was. The same goes for a cancelled simulation.
+
+The window waits 30 minutes, but a client may give a call less time than that. When it cancels the call, the window closes and
+nothing is written; after Apply, the write in hand is finished and no other is begun.
+
+- **Codex** gives a call 60 seconds unless its table says otherwise: `setup` writes `tool_timeout_sec = 1860` there.
+- **Claude Code** waits for hours by default (`MCP_TOOL_TIMEOUT`, in milliseconds, sets it): nothing to do.
+- **Cursor** waits about an hour in the editor.
+- **Claude Desktop**, by several reports, ends a call after about a minute and has no setting for it: the window has to be
+  answered within that time there.
 
 Save the project once first: a project that has never been saved is refused. So is a request in other units than the project's.
 None of them saves the project: save it in ENCY to keep the changes.
@@ -170,7 +179,8 @@ dotnet tool install -g EncySoftware.ToolsMcp
 tools-mcp setup
 ```
 
-To update an existing installation, run `dotnet tool update -g EncySoftware.ToolsMcp` and restart the MCP client.
+To update an existing installation, run `dotnet tool update -g EncySoftware.ToolsMcp` and restart the MCP client. With Codex
+and writing into the open project switched on, run `tools-mcp setup` once more: it gives Codex the time a write needs.
 During NuGet indexing you can also install the `.nupkg` attached to the
 [latest release](https://github.com/EncySoftware/tools-mcp/releases):
 `dotnet tool install -g EncySoftware.ToolsMcp --add-source <folder with the .nupkg>`.
@@ -178,7 +188,8 @@ During NuGet indexing you can also install the `.nupkg` attached to the
 `setup` does four things, then you restart the editor:
 - writes the `ency-tools` server into `~/.cursor/mcp.json`, merging it with your other servers;
 - registers it in Claude Code for your user, when Claude Code's CLI is installed;
-- adds it to Codex's `config.toml`, when Codex is on the machine;
+- adds it to Codex's `config.toml`, when Codex is on the machine, with `tool_timeout_sec = 1860` (see
+  [Change the open ENCY project](#change-the-open-ency-project));
 - signs you in.
 
 `--no-login` skips the sign-in. One sign-in serves every editor.
@@ -200,11 +211,13 @@ During NuGet indexing you can also install the `.nupkg` attached to the
 { "mcpServers": { "ency-tools": { "command": "tools-mcp" } } }
 ```
 
-and for Codex `codex mcp add ency-tools -- tools-mcp`, or in `~/.codex/config.toml`:
+and for Codex `codex mcp add ency-tools -- tools-mcp` and then add the last line below to its table, or in
+`~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.ency-tools]
 command = "tools-mcp"
+tool_timeout_sec = 1860
 ```
 
 ## Portable ENCY on Windows

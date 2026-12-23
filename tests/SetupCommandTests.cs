@@ -1,4 +1,5 @@
 using ToolsMcp;
+using System.Text;
 using System.Text.Json;
 using Xunit;
 
@@ -112,7 +113,7 @@ public class SetupCommandTests : IDisposable
         Assert.Equal(0, code);
         string toml = File.ReadAllText(CodexConfig);
         Assert.StartsWith(mine, toml);
-        Assert.EndsWith("\r\n[mcp_servers.ency-tools]\r\ncommand = \"tools-mcp\"\r\n", toml);
+        Assert.EndsWith("\r\n[mcp_servers.ency-tools]\r\ncommand = \"tools-mcp\"\r\ntool_timeout_sec = 1860\r\n", toml);
         Assert.Contains("Codex: ency-tools added", output);
     }
 
@@ -123,7 +124,7 @@ public class SetupCommandTests : IDisposable
 
         await Run();
 
-        Assert.Equal("[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\n", File.ReadAllText(CodexConfig));
+        Assert.Equal("[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\ntool_timeout_sec = 1860\n", File.ReadAllText(CodexConfig));
     }
 
     [Fact]
@@ -139,19 +140,67 @@ public class SetupCommandTests : IDisposable
         Assert.Contains("Codex: ency-tools is already configured", output);
     }
 
-    /** Typed by hand in the other TOML spellings — still ours, still left alone. */
+    /**
+     * A write waits up to 30 minutes for the person's answer in its window, and Codex gives a call 60 seconds: a table of ours
+     * that names no time gets one after its header. The rest of the file stays byte for byte.
+     */
     [Theory]
-    [InlineData("[mcp_servers]\nency-tools = { command = \"tools-mcp\" }\n")]
-    [InlineData("mcp_servers.ency-tools.command = \"tools-mcp\"\n")]
-    [InlineData("[mcp_servers.\"ency-tools\"]\ncommand = \"tools-mcp\"\n")]
-    public async Task AnEntryInAnotherSpellingCountsAsConfigured(string mine)
+    [InlineData("[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\n",
+        "[mcp_servers.ency-tools]\ntool_timeout_sec = 1860\ncommand = \"tools-mcp\"\n")]
+    [InlineData("\uFEFFnote = \"caf\u00e9\"\r\n[ mcp_servers . \"ency-tools\" ] # [ours]\r\ncommand = \"tools-mcp\"\r\n# tool_timeout_sec = 5\r\n"
+        + "args = [\r\n  \"[x]\",\r\n]\r\n[mcp_servers.ency-tools.env]\r\ntool_timeout_sec = \"5\"\r\n",
+        "\uFEFFnote = \"caf\u00e9\"\r\n[ mcp_servers . \"ency-tools\" ] # [ours]\r\ntool_timeout_sec = 1860\r\ncommand = \"tools-mcp\"\r\n# tool_timeout_sec = 5\r\n"
+        + "args = [\r\n  \"[x]\",\r\n]\r\n[mcp_servers.ency-tools.env]\r\ntool_timeout_sec = \"5\"\r\n")]
+    [InlineData("[mcp_servers.ency-tools]", "[mcp_servers.ency-tools]\ntool_timeout_sec = 1860\n")]
+    public async Task ATableOfOursThatNamesNoTimeGetsOne(string mine, string then)
+    {
+        Directory.CreateDirectory(CodexHome);
+        File.WriteAllBytes(CodexConfig, Encoding.UTF8.GetBytes(mine));
+
+        var (_, output) = await Run();
+
+        Assert.Equal(Encoding.UTF8.GetBytes(then), File.ReadAllBytes(CodexConfig));
+        Assert.Contains("tool_timeout_sec = 1860 added", output);
+    }
+
+    /** Whatever time the person has chosen stays. */
+    [Theory]
+    [InlineData("[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\ntool_timeout_sec = 90\n")]
+    [InlineData("[mcp_servers.ency-tools]\n\"tool_timeout_sec\" = 90\ncommand = \"tools-mcp\"\n")]
+    [InlineData("[mcp_servers]\nency-tools = { command = \"tools-mcp\", tool_timeout_sec = 90 }\n")]
+    [InlineData("mcp_servers.ency-tools.command = \"tools-mcp\"\nmcp_servers.ency-tools.tool_timeout_sec = 90\n")]
+    public async Task ATimeThePersonHasChosenStays(string mine)
     {
         Directory.CreateDirectory(CodexHome);
         File.WriteAllText(CodexConfig, mine);
 
-        await Run();
+        var (_, output) = await Run();
 
         Assert.Equal(mine, File.ReadAllText(CodexConfig));
+        Assert.DoesNotContain("tool_timeout_sec", output);
+    }
+
+    /**
+     * Typed by hand in the other TOML spellings, or not the TOML that a line can safely be put into — still ours, left as it is,
+     * and the person hears what to add.
+     */
+    [Theory]
+    [InlineData("[mcp_servers]\nency-tools = { command = \"tools-mcp\" }\n", "utf-8")]
+    [InlineData("mcp_servers.ency-tools.command = \"tools-mcp\"\n", "utf-8")]
+    [InlineData("note = \"\"\"\n[mcp_servers.ency-tools]\n\"\"\"\n", "utf-8")]
+    [InlineData("[mcp_servers.ency-tools]\nargs = [\n", "utf-8")]
+    [InlineData("# caf\u00e9\n[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\n", "latin1")]
+    public async Task AnEntryThatCannotBeWrittenIntoIsLeftAlone(string mine, string encoding)
+    {
+        Directory.CreateDirectory(CodexHome);
+        byte[] bytes = Encoding.GetEncoding(encoding).GetBytes(mine);
+        File.WriteAllBytes(CodexConfig, bytes);
+
+        var (_, output) = await Run();
+
+        Assert.Equal(bytes, File.ReadAllBytes(CodexConfig));
+        Assert.Contains("Codex: ency-tools is already configured", output);
+        Assert.Contains("Add tool_timeout_sec = 1860 to it yourself", output);
     }
 
     /** A server whose name merely starts with ours is somebody else's. */
