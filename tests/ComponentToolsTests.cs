@@ -432,6 +432,14 @@ public class ComponentToolsTests : IDisposable
         Assert.Equal($"ERROR: tools.encycam.com answered {status}", await Tools().DescribeComponent(G("c1")));
     }
 
+    /** It did answer, so the reply does not say that it did not. */
+    [Fact]
+    public async Task AnAnswerThatCannotBeReadIsSaidToBeOne()
+    {
+        _api.Fail[nameof(IToolsApi.GetComponent)] = new UnreadableAnswerException(null);
+        Assert.Equal("ERROR: tools.encycam.com sent an answer that cannot be read", await Tools().DescribeComponent(G("c1")));
+    }
+
     /** Which takes which is the answer itself. */
     [Fact]
     public async Task CheckFitHasNoAnswerWithoutTheConnections()

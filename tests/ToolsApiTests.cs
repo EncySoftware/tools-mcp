@@ -363,8 +363,11 @@ public class ToolsApiTests
         Assert.Equal("""{"name":"Spindle","ids":["c1","c2","c3"]}""", stub.Requests[0].Body);
     }
 
-    [Fact]
-    public async Task ABusyGtcBuildHonoursRetryAfter()
+    /** The site may name a time, and by this computer's clock that can be over already. */
+    [Theory]
+    [InlineData(7, new[] { 7d })]
+    [InlineData(-3, new double[0])]
+    public async Task ABusyGtcBuildHonoursRetryAfter(int secondsFromNow, double[] waited)
     {
         int calls = 0;
         var clock = new QuickClock();
@@ -372,12 +375,12 @@ public class ToolsApiTests
         {
             if (++calls > 1) return new HttpResponseMessage { Content = FakeToolsApi.GtcContent(1) };
             var busy = Busy();
-            busy.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(clock.Now.AddSeconds(7));
+            busy.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(clock.Now.AddSeconds(secondsFromNow));
             return busy;
         });
         using var package = await Api(stub, clock).BuildGtcPackage("Mills", ["c1"], "t");
         Assert.Equal(2, calls);
-        Assert.Equal([TimeSpan.FromSeconds(7)], clock.Waits);
+        Assert.Equal(waited, clock.Waits.Select(wait => wait.TotalSeconds));
         Assert.Equal("Mills-gtc.zip", package.FileName);
     }
 
