@@ -24,10 +24,11 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 
     /**
      * How long a list is looked for, from the start of the call. The site takes 15 inexact articles a request, so 200 of
-     * them are 14 requests in a row, and a client that gives up first gets nothing of what they found.
+     * them are 14 requests in a row, and a client that gives up first gets nothing of what they found. Some do so after a minute.
      */
-    private static readonly TimeSpan LookupLimit = TimeSpan.FromSeconds(90);
-    private static readonly string TimeIsUp = $"this took longer than {LookupLimit.TotalSeconds:0} seconds";
+    private const int LookupSeconds = 45;
+    private static readonly TimeSpan LookupLimit = TimeSpan.FromSeconds(LookupSeconds);
+    private static readonly string TimeIsUp = $"one call looks for {LookupSeconds} seconds at most";
 
     /** What that limit runs on; a test's own clock takes no time. */
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
@@ -137,7 +138,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
     [McpServerTool(Name = "bulk_lookup_articles", ReadOnly = true), Description(
         "Looks up up to 200 distinct manufacturer article numbers, ignoring case. Returns exact, ambiguous/partial " +
         "and unmatched articles and lists the exact component IDs eligible for add_to_library. An unmatched article " +
-        "was looked for and not found; one not looked for within 90 seconds is named apart, to be asked for again.")]
+        "was looked for and not found. A call looks for 45 seconds at most: the articles it did not get to are named " +
+        "apart, for another call with these only.")]
     public Task<string> BulkLookupArticles(
         [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list.")]
         string[] articles) =>
@@ -153,7 +155,14 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 return $"ERROR: each article number must be at most {MaxArticleLength} characters long";
 
             var until = Clock.GetUtcNow() + LookupLimit;
-            var data = await api.BulkLookupArticles(normalized, token);
+            JsonObject data;
+            try { data = await api.BulkLookupArticles(normalized, token).WaitAsync(LookupLimit, Clock); }
+            catch (TimeoutException)
+            {
+                return $"ERROR: the site did not answer within {LookupSeconds} seconds: "
+                       + (normalized.Count == 1 ? "the article is still open. Call bulk_lookup_articles again in a minute."
+                           : $"all {normalized.Count} articles are still open. Call bulk_lookup_articles again with fewer of them at a time.");
+            }
             var exact = new List<(string Article, JsonObject Comp)>();
             var ambiguous = new List<(string Article, List<JsonObject> Matches)>();
             var unmatched = new List<string>();
@@ -255,7 +264,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 reply.AppendLine("Unmatched: " + string.Join(", ", unmatched));
             if (notSearched.Count > 0)
                 reply.AppendLine("Not searched: " + string.Join(", ", notSearched)
-                                 + (whyNotSearched != null ? " - " + whyNotSearched : "") + ". Ask for these again.");
+                                 + (whyNotSearched != null ? " - " + whyNotSearched : "") + ". Call bulk_lookup_articles again with these only.");
 
             var exactIds = exact
                 .Where(e => CanAddToLibrary(e.Comp))
