@@ -8,7 +8,10 @@ person's account, checks what fits what, and puts the tools into a library in th
 that library through the Tools catalogue extension. It is the tools.encycam.com counterpart of
 [dmc-mcp](https://github.com/EncySoftware/dmc-mcp).
 
-Version 0.13.2 fixes tool assignments in ENCY projects, handles published cutting ranges and keeps in-progress downloads readable when a link expires. Internal turning uses radial cut depth and axial reach separately. The minimum bore diameter for internal turning is 1 mm.
+Version 0.14.0 changes what writing into an open ENCY project does, for those who have [switched it on](#change-the-open-ency-project).
+Every write first opens a window on that computer and waits up to 30 minutes for a person to press Apply, so without a person at
+the computer nothing is written. A project that has never been saved is refused, and so are units other than the project's and,
+in a project with a machine kit, a tool from a file.
 
 ## What you can ask for
 
