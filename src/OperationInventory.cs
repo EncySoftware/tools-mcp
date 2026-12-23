@@ -235,7 +235,9 @@ internal static partial class EncyIpc
                 reasonCode = "templateWorkingLength",
                 reason = "The installed drill's working length is ENCY's template value (half the overall length), not its usable length."
             }));
-        output.WriteLine(JsonSerializer.Serialize(new{projectPath=path,operationId=id,installed,assignedTool,unverified}));
+        // where there is a machine kit, the installed tools listed are the kit's
+        string? kitMillNote = mill && results.Any(t => t.Node) ? InstalledToolType.CheckSquare : null;
+        output.WriteLine(JsonSerializer.Serialize(new{projectPath=path,operationId=id,installed,assignedTool,unverified,kitMillNote}));
         return 0;
     }
 

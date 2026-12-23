@@ -121,8 +121,15 @@ internal sealed class ApprovalWords(bool russian)
     internal string ToolChange(string operation, string id, ToolBinding? before, ToolBinding? after, OperationSpeeds? speeds = null) =>
         string.Join('\n', Operation(operation, id), Now(Tool(before)), New(Tool(after))) + (speeds == null ? "" : "\n" + SpeedsNow(speeds));
 
-    internal string? SideEffects(IEnumerable<string?> sources) =>
-        russian ? ProjectToolChangePlan.SideEffectsRu(sources) : ProjectToolChangePlan.SideEffects(sources);
+    /// <param name="kitMill">Whether a mill of the machine kit goes into a milling operation.</param>
+    internal string? SideEffects(IEnumerable<string?> sources, bool kitMill = false)
+    {
+        string? effects = russian ? ProjectToolChangePlan.SideEffectsRu(sources) : ProjectToolChangePlan.SideEffects(sources);
+        if (!kitMill) return effects;
+        string look = Say(InstalledToolType.CheckSquare,
+            "ENCY называет концевой фрезой и фрезу с распознанным или начерченным профилем: проверьте, что у фрезы из кита станка плоский торец без радиуса.");
+        return string.Join('\n', new[] { effects, look }.OfType<string>());
+    }
 
     /// <param name="sameName">The tools of the project's list that have the name of the new one.</param>
     internal string ToolFromFile(string operation, string id, ToolBinding? before, ToolFile file, OperationSpeeds speeds, IReadOnlyList<ToolInList> sameName)

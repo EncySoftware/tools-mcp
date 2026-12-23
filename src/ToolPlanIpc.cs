@@ -58,6 +58,11 @@ internal static partial class EncyIpc
         public string? SideEffects => ProjectToolChangePlan.SideEffects(Rows);
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Detail { get; init; }
 
+        /// <summary>Said once where a change puts a mill of the machine kit into a milling operation.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? KitMillNote => Rows.Any(r => r.Problem == null && InstalledToolType.IsKitMill(r.Change.Mode, r.After?.Source))
+            ? InstalledToolType.CheckSquare : null;
+
         /// <summary>Said once for all operations that have lost their speeds.</summary>
         internal NativePlanReport WithAdvice() => Rows.Zip(Outcomes ?? []).Any(r => r.First.Speeds != null && r.Second.Status is "applied" or "appliedWithWarning")
             ? this with { Detail = OperationSpeeds.HowToSet } : this;
@@ -99,7 +104,8 @@ internal static partial class EncyIpc
                 // This preview has released its ENCY mutex. No owner HWND, setter or write lock exists during the wait.
                 var rows = report.Rows.Select(r => ProjectToolChangePlan.Planned(r,
                     desk.Words.ToolChange(r.OperationName,r.Change.OperationId,r.Before,r.After))).ToList();
-                report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source)),own==null ? request.OperationUnits : null) is { } ended
+                report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source),
+                    report.Rows.Any(r => InstalledToolType.IsKitMill(r.Change.Mode, r.After?.Source))),own==null ? request.OperationUnits : null) is { } ended
                     ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,report:desk.Report,ended:ended,speeds:xml => Speeds(xml,own)).WithAdvice()
                     : report with {Status="declined", Outcomes=rows.Select(r => r.Outcome("notApplied")).ToList(), Detail=ApprovedWrites.Declined};
             }

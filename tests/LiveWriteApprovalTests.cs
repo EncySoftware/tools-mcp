@@ -510,6 +510,50 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains("Not checked for this operation: " + unchecked_, Window("cutting"));
     }
 
+    // ------------------------------------------------------------------ a mill of a machine kit
+
+    private const string CheckSquare = "ENCY calls a mill with a recognized or drawn profile an end mill too: check that a mill of the machine kit is square.";
+
+    /** ENCY's name "End mill" proves no shape of a mill of a machine kit: the question says to look, once for a whole plan. */
+    [Theory]
+    [InlineData("machine-assign")]
+    [InlineData("tool-plan")]
+    public void TheQuestionForAMillOfTheMachineKitSaysToCheckThatItIsSquare(string command)
+    {
+        TakeAKitMill();
+        if (command == "tool-plan") _planned = [FakeEncy.Slot, FakeEncy.Side];
+        Assert.Equal(2, Window(command).Split(CheckSquare).Length);
+        Assert.Contains("проверьте, что у фрезы из кита станка плоский торец без радиуса", Window(command, russian: true));
+    }
+
+    /** A tool list gives the exact class, so there is nothing to look at. */
+    [Theory]
+    [InlineData("machine-assign")]
+    [InlineData("tool-plan")]
+    public void TheQuestionForAMillOfAToolListAsksNobodyToLook(string command) =>
+        Assert.DoesNotContain("square", Window(command));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ThePreviewSaysItOfAKitMillOnly(bool kit)
+    {
+        if (kit) TakeAKitMill();
+        var request = new ToolPlanRequest(FakeEncy.ProjectPath, "metric", [_change]);
+        using var output = new StringWriter();
+        _ency.Run(["tool-plan", "7", "preview"], Desk(new StringReader(JsonSerializer.Serialize(request, AuditOutput.Json)), output));
+        var preview = JsonNode.Parse(output.ToString())!;
+        Assert.Equal("ready", (string?)preview["status"]);
+        Assert.Equal(kit ? CheckSquare : null, (string?)preview["kitMillNote"]);
+    }
+
+    private void TakeAKitMill()
+    {
+        _ency.MachineKit = true;
+        _ency.Installed.Add(new(7, "End mill 12 of the kit") { Cutter = new("guid-7", "End mill", 12, 30) });
+        _change = _change with { ToolId = "7", Identity = "guid-7", Source = "machineMagazine" };
+    }
+
     // ------------------------------------------------------------------ the units of the project
 
     public static readonly TheoryData<string> WithUnits = new() { "cutting", "machine-assign", "tool-plan" };

@@ -28,6 +28,8 @@ public class LiveBatchWorkerTests
     {
 #pragma warning disable CA1416 // ENCY is in memory here, so this worker runs wherever the tests do
         if (args is ["--ency-ipc", "assembly-simulation", ..]) return SimulationSettingsTests.Worker();
+        if (args is ["--ency-ipc", "operation-context" or "machine-fit" or "audit", ..]
+            && Environment.GetEnvironmentVariable(InstalledToolTypeTests.KitWorker) != null) return InstalledToolTypeTests.Worker(args[1..]);
         if (args is ["--ency-ipc", "operation-context" or "drill-context" or "machine-fit" or "audit", ..]) return DefaultHoleDiameterTests.Worker(args[1..]);
         if (args is ["--ency-ipc", ..]) return LiveWriteToolsTests.Worker(args[1..]);
 #pragma warning restore CA1416

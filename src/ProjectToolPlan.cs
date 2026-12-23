@@ -164,6 +164,8 @@ internal static class ProjectToolPlan
             audit.UnitsSource,
             includeCatalogue,
             plan,
+            kitMillNote = rows.Any(r => r.Step.Geometry.Operation != "drilling" && r.Selected?.Key.Source == "machineMagazine")
+                ? InstalledToolType.CheckSquare : null,
             installationRequired = rows.Where(r => r.Selected?.Key.Source is "catalogue" or "warehouseAssembly")
                 .Select(r => new { r.Step.OperationId, componentId = r.Selected!.Key.ToolId, r.Selected.Key.AssemblyId,
                     r.Selected.Key.LibraryId, r.Selected.Key.InsertId, next = "Install the chosen tool or assembly and replan using its actual project identity." }),

@@ -169,7 +169,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             ?? throw new System.Text.Json.JsonException("The audit returned no report.");
         var filename = (Path.GetFileNameWithoutExtension(report.ProjectPath) is {Length: >0} name ? name : "Project") + "-setup.csv";
         var path = SavedFiles.Save(new DownloadedFile(filename, AuditOutput.SetupCsv(report)), outputFolder);
-        return $"Saved {report.Operations.Count} operation rows: {path}";
+        return $"Saved {report.Operations.Count} operation rows: {path}" + (report.KitMillNote is { } look ? "\n" + look : "");
         } catch (Exception e) when (e is System.Text.Json.JsonException or IOException or UnauthorizedAccessException or ArgumentException) {
             return "ERROR: could not write the setup sheet: " + e.Message;
         }
@@ -250,6 +250,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             result["installed"] = local["installed"]?.DeepClone();
             result["assignedTool"] = local["assignedTool"]?.DeepClone();
             result["unverified"] = local["unverified"]?.DeepClone();
+            if (local["kitMillNote"] is { } look) result["kitMillNote"] = look.DeepClone();
             return result.ToJsonString();
         });
     }

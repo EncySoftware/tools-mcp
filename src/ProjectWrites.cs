@@ -383,7 +383,7 @@ internal static partial class EncyIpc
 
         return new(Read, Write, () => $"{operation} [{id}] → {choice!.Magazine} T#{choice.Position} {choice.Caption}{overwritten}")
         {
-            Effects = () => words.SideEffects([choice!.Node ? "machineMagazine" : "projectToolList"]),
+            Effects = () => words.SideEffects([choice!.Node ? "machineMagazine" : "projectToolList"], search.Mill && choice.Node),
             Claimed = args[2]
         };
     }

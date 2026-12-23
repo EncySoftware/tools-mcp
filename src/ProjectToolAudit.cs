@@ -31,7 +31,13 @@ internal sealed record ProjectAuditRow(string OperationId, string OperationName,
     string? AssignedId, AuditCutter? AssignedTool, GeometryReview Review, OperationBrief? MillingGeometry = null, string? Machine = null, string? Setup = null, string? Error = null, RecognizedHole[]? RecognizedHoles = null);
 
 internal sealed record AuditReport(int ProcessId, string ProjectPath, string OperationUnits, double AdditionalBreakthroughMm,
-    List<ProjectAuditRow> Operations, List<AuditCutter> ProjectInventory, AuditQuestion[] Questions, AuditQuestion[]? CatalogueQuestions = null, bool? ProjectModified = null, string? UnitsSource = null, string? SelectedOperationId = null);
+    List<ProjectAuditRow> Operations, List<AuditCutter> ProjectInventory, AuditQuestion[] Questions, AuditQuestion[]? CatalogueQuestions = null, bool? ProjectModified = null, string? UnitsSource = null, string? SelectedOperationId = null)
+{
+    /// <summary>Said once where the report finds a mill of the machine kit fit for its operation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? KitMillNote => Operations.Any(r => r.MillingGeometry != null && r.Review.Status == "fitsGeometry" &&
+        r.AssignedTool?.Source == "machineMagazine") ? InstalledToolType.CheckSquare : null;
+}
 internal sealed record AuditQuestion(string Field, string[] OperationIds);
 
 internal static class ProjectToolAudit
