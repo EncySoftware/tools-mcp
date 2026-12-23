@@ -11,6 +11,8 @@ internal sealed record HoleReading(
 {
     /// <summary>How far off the depth can be: it is the distance between two levels, and each of them came with seven digits.</summary>
     [JsonIgnore] public double DepthSlackMm { get; init; }
+    /// <summary>Why the diameter is unknown where ENCY has one: its template value, which a hole keeps until somebody sets it.</summary>
+    [JsonPropertyName("diameterNote"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DiameterNote { get; init; }
 }
 
 internal sealed record AuditCutter(string Id, string Name, string Type, double? DiameterMm, double? ReachMm,
@@ -21,6 +23,7 @@ internal sealed record HoleGroup(double? DiameterMm, double? DepthMm, string? Bo
 {
     /// <summary>That of the hole whose depth is known best. A plan is made from the written audit and allows for it too.</summary>
     [JsonPropertyName("depthUncertaintyMm"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public double DepthSlackMm { get; init; }
+    [JsonPropertyName("diameterNote"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DiameterNote { get; init; }
 }
 internal sealed record AuditReason(string Code, double? ActualMm = null, double? RequiredMm = null);
 internal sealed record GeometryReview(string Status, List<string> Missing, List<AuditReason> Reasons, HoleGroup[]? HoleGroups = null, double? RequiredReachMm = null);
@@ -40,8 +43,9 @@ internal static class ProjectToolAudit
     {
         var missing = new HashSet<string>();
         var reasons = new List<AuditReason>();
-        var groups = holes.GroupBy(h => new { h.DiameterMm, h.DepthMm, h.Bottom, h.Unresolved })
-            .Select(g => new HoleGroup(g.Key.DiameterMm, g.Key.DepthMm, g.Key.Bottom, g.Key.Unresolved, g.Count()) { DepthSlackMm = g.Min(h => h.DepthSlackMm) }).ToArray();
+        var groups = holes.GroupBy(h => new { h.DiameterMm, h.DepthMm, h.Bottom, h.Unresolved, h.DiameterNote })
+            .Select(g => new HoleGroup(g.Key.DiameterMm, g.Key.DepthMm, g.Key.Bottom, g.Key.Unresolved, g.Count())
+                { DepthSlackMm = g.Min(h => h.DepthSlackMm), DiameterNote = g.Key.DiameterNote }).ToArray();
         bool correctType = cutter != null && InstalledToolType.IsStandardDrill(cutter.Type);
         if (cutter == null) missing.Add("assignedTool");
         else if (!correctType) reasons.Add(new("requiresStandardDrill"));

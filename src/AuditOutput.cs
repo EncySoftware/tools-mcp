@@ -52,10 +52,12 @@ internal static class AuditOutput
             var tool = row.AssignedTool;
             var reasons = row.Review.Reasons.Select(r =>
                 r.Code + (r.ActualMm is double actual ? $" ({Number(actual)} mm; required {Number(r.RequiredMm)} mm)" : ""));
+            var unset = row.Review.HoleGroups?.Select(h => h.DiameterNote).FirstOrDefault(n => n != null);
+            var missing = row.Review.Missing.Select(m => m == "diameter" && unset != null ? $"{m} ({unset})" : m);
             string?[] fields = [row.Machine,row.Setup,row.OperationName,row.OperationId,row.AssignedId,
                 tool?.Name,tool?.Source,tool?.Magazine,tool?.Position.ToString(CultureInfo.InvariantCulture),
                 tool?.Adapters == null ? null : string.Join(" > ",tool.Adapters),Number(tool?.DiameterMm),Number(tool?.ReachMm),
-                Number(row.Review.RequiredReachMm),Number(tool?.PointAngleDegrees),tool?.PointAngleState,row.Review.Status,string.Join(" / ",reasons),string.Join(" / ",row.Review.Missing)];
+                Number(row.Review.RequiredReachMm),Number(tool?.PointAngleDegrees),tool?.PointAngleState,row.Review.Status,string.Join(" / ",reasons),string.Join(" / ",missing)];
             text.AppendLine(string.Join(";", fields.Select(Cell)));
         }
         return [..Encoding.UTF8.GetPreamble(), ..Encoding.UTF8.GetBytes(text.ToString())];

@@ -104,7 +104,8 @@ internal static class ProjectToolPlan
             if(common!=null && common.TryGetValue(scope,out var shared))
                 b=b with { Material=string.IsNullOrWhiteSpace(b.Material)?shared.Material:b.Material,
                     Spindle=string.IsNullOrWhiteSpace(b.Spindle)?shared.Spindle:b.Spindle };
-            var row = new PlanRow(new(op.OperationId, b, scope)) { Error = failure };
+            var row = new PlanRow(new(op.OperationId, b, scope)) { Error = failure,
+                DiameterNote = b.Diameter == null ? holes?.Select(h => h.DiameterNote).FirstOrDefault(n => n != null) : null };
             rows.Add(row);
             row.Questions.AddRange(issues);
             if (failure != null || issues.Count > 0 || b.Operation=="pocket") continue;

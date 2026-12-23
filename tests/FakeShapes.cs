@@ -35,6 +35,8 @@ public sealed class FakeHole(FakeEncy ency, string name, double diameter, double
     public double Chamfer { get; init; }
     public double Thread { get; init; }
     public double ThreadDepth { get; init; }
+    /** False where ENCY recognises no hole in the model at this item: it was taken from a point, or from a face it knows no hole by. */
+    public bool Shown { get; init; } = true;
 #pragma warning disable IDE1006
     public override TCamApiFeatureType get_FeatureType() => TCamApiFeatureType.caftHole;
     public double get_Diameter() => In(diameter);

@@ -16,6 +16,8 @@ internal sealed class PlanRow(PlanStep step)
     internal bool RememberedWidth { get; set; }
     internal List<string> Questions { get; } = [];
     internal List<string> Unchecked { get; } = [];
+    /** Why the diameter is asked for, where ENCY has one of its own. */
+    internal string? DiameterNote { get; set; }
     internal string? Scope { get; set; }
     internal int? NextOffset { get; set; }
     internal string? Error { get; set; }
@@ -84,6 +86,7 @@ internal static class SharedToolPlan
                 status = hit != null ? "candidate" : row.Error != null ? "error" : row.Questions.Count > 0 ? "needs_input" :
                     row.NextOffset.HasValue ? "more_candidates_available" : "no_verified_match",
                 missing = row.Questions,
+                diameterNote = row.DiameterNote,
                 uncheckedConstraints = row.Unchecked,
                 row.Error,
                 row.Scope,

@@ -9,6 +9,9 @@ namespace ToolsMcp;
 
 internal static partial class EncyIpc
 {
+    /** The diameter ENCY's template gives a hole, in the units of the project: it stays until somebody sets one, or the model gives it. */
+    private const double EncyHoleDiameter = 10;
+
     private static List<HoleReading> ReadHoles(Handle op, Handle project, AssemblyLoadContext runtime, double scale)
     {
         var job = op.Object("get_ModelFormerJobAssignment");
@@ -31,14 +34,19 @@ internal static partial class EncyIpc
             double d = Mm("get_Diameter"), topLevel = Mm("get_TopLevel"), bottomLevel = Mm("get_BottomLevel");
             bool levelsKnown = hole.Call("get_TopLevelMode", []).Value?.ToString() != "htlmDefault" &&
                 hole.Call("get_BottomLevelMode", []).Value?.ToString() != "hblmDefault";
-            var shape = FeatureGeometry(project, runtime, item.Text("get_Caption"), d, scale, false,recognized);
+            var cylinders = new HashSet<Shape>();
+            var shape = FeatureGeometry(project, runtime, item.Text("get_Caption"), d, scale, false,recognized,cylinders);
             string? bottom = shape?.Kind;
             if (bottom == "blind") bottom = hole.Call("get_DrillTipCompensation", []).Value?.ToString() switch {
                 "hdtNone" => "tip", "hdtToolTip" => "cylinder", _ => "blind"
             };
             double? depth = levelsKnown ? PositiveMm(SevenDigits.Distance(topLevel, bottomLevel)) : null;
-            holes.Add(new(PositiveMm(d), depth, bottom, Recognized:recognized.Count>0?recognized:null) {
-                DepthSlackMm = depth == null ? 0 : SevenDigits.Slack(topLevel) + SevenDigits.Slack(bottomLevel) });
+            // drilling takes its size from the tool, so a hole taken from a face or a point keeps the template's diameter
+            bool unset = cylinders.Count == 0 &&
+                SevenDigits.Same(Convert.ToDouble(hole.Call("get_Diameter", []).Value), EncyHoleDiameter);
+            holes.Add(new(unset ? null : PositiveMm(d), depth, bottom, Recognized:recognized.Count>0?recognized:null) {
+                DepthSlackMm = depth == null ? 0 : SevenDigits.Slack(topLevel) + SevenDigits.Slack(bottomLevel),
+                DiameterNote = unset ? $"ENCY has only its default diameter of {EncyHoleDiameter} {(scale == 1 ? "mm" : "in")} here" : null });
         }
         return holes;
     }

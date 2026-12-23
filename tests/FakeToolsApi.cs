@@ -13,9 +13,12 @@ internal sealed class FakeToolsApi : IToolsApi
     public Task<System.Text.Json.Nodes.JsonObject> FindOperationTools(OperationBrief brief, string token)
     {
         Saw(nameof(FindOperationTools), token);
+        LastBrief = brief;
         if (OperationError is { } error) throw error;
         return Task.FromResult(OperationAnswer?.DeepClone().AsObject() ?? new System.Text.Json.Nodes.JsonObject());
     }
+    /** What the last search of an operation asked for. */
+    public OperationBrief? LastBrief { get; private set; }
     /** What find_tools_for_operation throws, when a test sets it: the site's refusal. */
     public ToolsHttpException? OperationError { get; set; }
     /** What find_tools_for_operation answers, when a test sets it. */

@@ -13,7 +13,8 @@ internal static partial class EncyIpc
              or "TSTPocketingOp" or "TSTRoughingWaterlineOp" or "TSTPlaneWaterlineOp"
         : xml.Count("get_PropExists","DrillingType")!=0 && xml.Count("GetInteger","DrillingType") is >=0 and <=3;
 
-    private static Shape? FeatureGeometry(Handle project, AssemblyLoadContext runtime, string path, double diameter, double scale, bool mill, List<RecognizedHole>? recognized = null)
+    private static Shape? FeatureGeometry(Handle project, AssemblyLoadContext runtime, string path, double diameter, double scale, bool mill,
+        List<RecognizedHole>? recognized = null, HashSet<Shape>? cylinders = null)
     {
         if(!path.Contains('\\'))return null;
         try {
@@ -27,7 +28,8 @@ internal static partial class EncyIpc
             }
             var type=runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.FeatureFinder"))
                 .GetType("CAMIPC.FeatureFinder."+(mill?"ICamIpcPocketFeature":"ICamIpcHoleFeature"),true)!;
-            var found=new HashSet<Shape>();
+            // for a hole, the caller reads in it whether the model has a cylinder of this diameter at all
+            var found=cylinders ?? [];
             void Visit(Handle feature,int level) {
                 if(level>6 || feature.Count("get_IsValid")==0)return;
                 if(type.IsInstanceOfType(feature.Value)){

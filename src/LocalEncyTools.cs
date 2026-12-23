@@ -117,7 +117,8 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
     [McpServerTool(Name = "get_drilling_operation", ReadOnly = true), Description(
         "Read the selected drilling operation, its hole dimensions, material if specified, operation id and project path. " +
          "Units default to the selected operation export; supply metric or imperial for older ENCY. Dimensions returned are mm. " +
-        "Face-linked recognition returns simple or compound hole stages, entrance chamfers and thread dimensions when reported by ENCY. Step order follows the model. Unresolved dimensions or depth references require user input.")]
+        "Face-linked recognition returns simple or compound hole stages, entrance chamfers and thread dimensions when reported by ENCY. Step order follows the model. Unresolved dimensions or depth references require user input. " +
+        "diameterMm is null, with diameterNote, where ENCY has only its default of 10 (in the units of the project) and the model shows no hole of that size.")]
     public Task<string> GetDrillingOperation(string operationUnits = "auto", int? processId = null) =>
         operationUnits is "auto" or "metric" or "imperial" ? Run("drill-context", processId, [operationUnits])
             : Task.FromResult("ERROR: specify metric or imperial.");
@@ -217,6 +218,9 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                 var features=holes.SelectMany(h=>h?["recognized"] as JsonArray ?? []).Where(h=>h!=null)
                     .DistinctBy(h=>h!["assignedNode"]?.ToString()+"|"+h["featureId"]?.ToString());
                 result["recognizedHoleGeometry"]=new JsonArray(features.Select(h=>h!.DeepClone()).ToArray());
+                // why the diameter is asked for, where ENCY has one of its own
+                if(brief.Diameter==null && holes.Select(h=>h?["diameterNote"]?.GetValue<string>()).FirstOrDefault(n=>n!=null) is {} unset)
+                    result["diameterNote"]=unset;
             }
             if (context.ContainsKey("features"))
                 result["widthSource"] = brief.WidthSource;

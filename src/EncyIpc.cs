@@ -47,6 +47,40 @@ internal static partial class EncyIpc
         }
     }
 
+    /// <summary>What a call reads of the selected operation: its geometry, and the installed tools that fit it.</summary>
+    internal static int ReadSelectedOperation(string[] args, int pid, Handle project, AssemblyLoadContext assemblies, string path, TextWriter output)
+    {
+        if (args[0] == "operation-context") {
+            var selected = project.Object("GetTechnologist").Object("get_CurrentOperation").Object("get_XMLProp");
+            if (SuitableCycle(selected, true)) args[0] = "mill-context";
+            else if (SuitableCycle(selected, false)) args[0] = "drill-context";
+            else throw new InvalidOperationException("Tool selection supports drilling, slot and shoulder milling. The selected cycle is unsupported.");
+        }
+        if(args[0] is "machine-fit" or "mill-context")
+            return MachineCommand(args,project,assemblies,path,output);
+        if (args[0] == "drill-context")
+        {
+            var tech = project.Object("GetTechnologist");
+            var op = tech.Object("get_CurrentOperation");
+            var id = op.Text("GetId");
+            var xml = op.Object("get_XMLProp");
+            if (!SuitableCycle(xml,false)) throw new InvalidOperationException("Select a drilling operation first.");
+            string units=ResolveOperationUnits(tech,op,args[2]);
+            var scale = units == "imperial" ? 25.4 : 1;
+            var holes = ReadHoles(op, project, assemblies, scale);
+            const string mat="ConditionsSection.Workpiece.Material";
+            var material = xml.Count("get_PropExists",mat)==0 ? null : xml.Text("GetString",mat);
+            var activeTools = xml.Object("GetArray", "ToolSection.Tools");
+            string? toolId = activeTools.Count("get_TopItem") < 0 ? null :
+                activeTools.Object("get_Itm", 0).Text("GetCalculatedString", "ToolID");
+            output.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {processId=pid,projectPath=path,operationId=id,toolId,
+                operationName=op.Text("GetName"),operationUnits=units,unitsSource=args[2]=="auto"?"operationExport":"caller",material,holes},
+                new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+            return 0;
+        }
+        throw new ArgumentException("Invalid local ENCY command.");
+    }
+
     internal static int Execute(string[] args)
     {
         var clock = Stopwatch.StartNew();
@@ -89,34 +123,8 @@ internal static partial class EncyIpc
                 return 0;
             }
             if (args[0] == "selected-hole-features") return SelectedHoleFeatures(project, assemblies,pid,path,args[2]);
-            if (args[0] == "operation-context") {
-                var selected = project.Object("GetTechnologist").Object("get_CurrentOperation").Object("get_XMLProp");
-                if (SuitableCycle(selected, true)) args[0] = "mill-context";
-                else if (SuitableCycle(selected, false)) args[0] = "drill-context";
-                else throw new InvalidOperationException("Tool selection supports drilling, slot and shoulder milling. The selected cycle is unsupported.");
-            }
-            if(args[0] is "machine-fit" or "mill-context")
-                return MachineCommand(args,project,assemblies,path,Console.Out);
-            if (args[0] == "drill-context")
-            {
-                var tech = project.Object("GetTechnologist");
-                var op = tech.Object("get_CurrentOperation");
-                var id = op.Text("GetId");
-                var xml = op.Object("get_XMLProp");
-                if (!SuitableCycle(xml,false)) throw new InvalidOperationException("Select a drilling operation first.");
-                string units=ResolveOperationUnits(tech,op,args[2]);
-                var scale = units == "imperial" ? 25.4 : 1;
-                var holes = ReadHoles(op, project, assemblies, scale);
-                const string mat="ConditionsSection.Workpiece.Material";
-                var material = xml.Count("get_PropExists",mat)==0 ? null : xml.Text("GetString",mat);
-                var activeTools = xml.Object("GetArray", "ToolSection.Tools");
-                string? toolId = activeTools.Count("get_TopItem") < 0 ? null :
-                    activeTools.Object("get_Itm", 0).Text("GetCalculatedString", "ToolID");
-                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {processId=pid,projectPath=path,operationId=id,toolId,
-                    operationName=op.Text("GetName"),operationUnits=units,unitsSource=args[2]=="auto"?"operationExport":"caller",material,holes},
-                    new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
-                return 0;
-            }
+            if (args[0] is "operation-context" or "drill-context" or "mill-context" or "machine-fit")
+                return ReadSelectedOperation(args, pid, project, assemblies, path, Console.Out);
             if (args[0] is "cutting-preview" or "cutting-context")
             {
                 if (string.IsNullOrWhiteSpace(path) || !string.Equals(path, args[2], StringComparison.OrdinalIgnoreCase)
