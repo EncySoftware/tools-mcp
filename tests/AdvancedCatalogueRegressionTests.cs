@@ -271,6 +271,7 @@ public class AdvancedCatalogueRegressionTests
     [InlineData("300 CM 3", "300 CM 4", ",")]
     [InlineData("02 66 820 R20", "02 66 835 R08", ",")]
     [InlineData("DIN208050EM50X100", "50 D.RING SEMC", ",")]
+    [InlineData("122306 4", "1186-21 HBF", ",")]
     [InlineData("12212", "12213", ",")]
     [InlineData("CNMG 120408", "DNMG 150608", ", ")]
     public async Task AStringThatIsNoArticleIsReadAsAList(string first, string second, string comma)
@@ -290,6 +291,9 @@ public class AdvancedCatalogueRegressionTests
     [InlineData("50 16 754,50 16 999 S", "50 16 754", "50 16 999 S")]
     [InlineData("50 16 999,50 16 754 S", "50 16 754 S", "50 16 999")]
     [InlineData("300 CM 3,300 CM 99", "300 CM 3", "300 CM 99")]
+    [InlineData("500 CM 11,5 1,5 50,500 CM 12", "500 CM 11,5 1,5 50", "500 CM 12")]
+    [InlineData("1186 CM 4,1186 CM 5", "1186 CM 4", "1186 CM 5")]
+    [InlineData("122306 4,50.440.16.6", "122306 4", "50.440.16.6")]
     public async Task AnUnknownArticleInAListDoesNotHideTheKnownOne(string list, string known, string unknown)
     {
         Catalogue(known);
@@ -307,6 +311,7 @@ public class AdvancedCatalogueRegressionTests
     [InlineData("122306 4,66")]
     [InlineData("122306 4,66 mm")]
     [InlineData("122306 4,66x100")]
+    [InlineData("122306 4,7625")]
     public async Task ASizeThatTheSiteDoesNotHaveIsNotCutToAnother(string article)
     {
         Catalogue("122306 4");
@@ -318,7 +323,7 @@ public class AdvancedCatalogueRegressionTests
         Assert.DoesNotContain("quotes", reply);
     }
 
-    /** Nor is a size cut off where a word or a quantity follows it, whether the site has that size or not. */
+    /** Nor is a size cut off by what follows it, whether the site has that size or not. */
     [Theory]
     [InlineData("122306 4,65 HOLEX")]
     [InlineData("122306 4,65\t5")]
@@ -326,15 +331,36 @@ public class AdvancedCatalogueRegressionTests
     [InlineData("122306 4,65 H7")]
     [InlineData("122306 4,65 (2x)")]
     [InlineData("122306 4,65(2x)")]
+    [InlineData("122306 4,65 - 5 pcs")]
+    [InlineData("122306 4,65 5 pcs a 12,50 EUR")]
+    [InlineData("122306 4,65\t5\t12,50\t62,50")]
+    [InlineData("122306 4,65: 5 pcs")]
+    [InlineData("122306 4,65-5 pcs")]
+    [InlineData("122306 4,65/5 pcs")]
+    [InlineData("122306 4,65=5")]
+    [InlineData("122306 4,65*5")]
+    [InlineData("122306 4,65. 5 pcs")]
+    [InlineData("122306 4,65[5]")]
+    [InlineData("122306 4,65H7 5 pcs")]
+    [InlineData("122306 4,65 VHM drill 5 pcs 12,50 10,00 56,25 EUR")]
+    [InlineData("122306 4,65: 5 pcs 12,50 10,00 11,25 56,25 EUR")]
+    [InlineData("122306 4,66: 5 pcs")]
     [InlineData("122306 4,66 HOLEX")]
     [InlineData("122306 4,66mm 5 pcs")]
     [InlineData("122306 4,66x100 5 pcs")]
     [InlineData("122306 4,762 HOLEX")]
     [InlineData("122306 4,762\t5")]
+    [InlineData("122306 4,762 5 pcs")]
+    [InlineData("122306 4,762: 5 pcs")]
+    [InlineData("122306 4,7625 HOLEX")]
+    [InlineData("122306 4,7625 5 pcs")]
+    [InlineData("122306 4,7625: 5 pcs")]
+    [InlineData("122306 125,5 HOLEX")]
+    [InlineData("122306 125,4125 HOLEX")]
     [InlineData("270310 6,2/1x2,5 H7")]
     public async Task AWordOrAQuantityBehindASizeDoesNotCutItOff(string line)
     {
-        Catalogue("122306 4", "122306 4,65", "270310 6", "270310 6,2/1x2");
+        Catalogue("122306 4", "122306 4,65", "122306 125", "270310 6", "270310 6,2/1x2");
 
         string reply = await Tools().BulkLookupArticles([line]);
 
@@ -360,19 +386,83 @@ public class AdvancedCatalogueRegressionTests
         Assert.EndsWith($"(ready for add_to_library): {G("122306 5")}", reply);
     }
 
-    /** Behind a dash or a slash the text does not show a size: 5 can be a quantity of 50-1160-10 as well. So the reply says how the comma was read. */
+    /** A line with its description and prices can be longer than any article. It is not cut at its sizes either, and the site gets no name of that length. */
+    [Fact]
+    public async Task ASizeInALineLongerThanAnArticleIsNotCutOffEither()
+    {
+        const string line = "122306 4,65 solid carbide drill with internal coolant supply for steel and stainless steel 5 pcs at 12,50 EUR less 10,00 percent";
+        Assert.True(line.Length > 120);
+        Catalogue("122306 4", "122306 4,65", "122306 5");
+
+        string reply = await Tools().BulkLookupArticles([line + "\n122306 5"]);
+
+        Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
+        Assert.Contains($"Unmatched: {line}", reply);
+        Assert.EndsWith($"(ready for add_to_library): {G("122306 5")}", reply);
+        Assert.All(_api.BulkRequests.SelectMany(request => request), name => Assert.InRange(name.Length, 1, 120));
+    }
+
+    /** The commas of this list look like those of sizes, R10,4. As one name it would be too long, but the site knows every article in it. */
+    [Fact]
+    public async Task ALongListWithCommasLikeThoseOfSizesIsFound()
+    {
+        string[] articles = [.. Enumerable.Range(10, 40).Select(i => $"4TFR0{i}-200-R10")];
+        Catalogue(articles);
+
+        string reply = await Tools().BulkLookupArticles([string.Join(",", articles)]);
+
+        Assert.Contains("40 queried — 40 exact, 0 ambiguous/partial, 0 unmatched.", reply);
+        Assert.EndsWith("(ready for add_to_library): " + string.Join(", ", articles.Select(G)), reply);
+    }
+
+    /**
+     * Behind a dash or a slash the text does not show a size: 5 can be a quantity of 50-1160-10 as well. But the site has 50-1160-10,5.
+     * So it is asked for the name up to the end of the number too.
+     */
     [Theory]
     [InlineData("50-1160-10", "50-1160-10,5", " HOLEX")]
     [InlineData("206333 4/1", "206333 4/1,0", "\t5")]
-    public async Task AnArticleThatIsStillCutOffComesWithAWordOnTheQuotes(string part, string article, string behind)
+    [InlineData("300.45.119", "300.45.119,0", ": 5 pcs")]
+    [InlineData("43-1000-38-3", "43-1000-38-3,175", " 5 pcs")]
+    [InlineData("270310 6,2/1", "270310 6,2/1,5", " 5 pcs")]
+    [InlineData("50-1160-10", "50-1160-10,5", " pcs")]
+    public async Task ASizeBehindADashIsKnownByTheArticleThatTheSiteHas(string part, string article, string behind)
     {
         Catalogue(part, article);
 
         string reply = await Tools().BulkLookupArticles([article + behind]);
 
-        Assert.Contains($"  - {part} -> ", reply);
-        Assert.Contains($"Unmatched: {article[(part.Length + 1)..]}{behind}", reply);
-        Assert.Contains(TakenApart, reply);
+        Assert.Contains("1 queried — 0 exact, 0 ambiguous/partial, 1 unmatched.", reply);
+        Assert.Contains($"Unmatched: {article}{behind}", reply);
+        Assert.Contains(article, _api.BulkRequests.Single());
+    }
+
+    /** Each name that the site is asked for in vain costs it a search. So not 122306 4,122306 as well: no article ends in a size with so many digits. */
+    [Fact]
+    public async Task OfTwoCodesOnlyTheWholeStringIsAskedForInVain()
+    {
+        Catalogue("122306 4", "122306 5");
+
+        await Tools().BulkLookupArticles(["122306 4,122306 5"]);
+
+        Assert.Equal(["122306 4", "122306 5", "122306 4,122306 5"], _api.BulkRequests.Single());
+    }
+
+    /** In a list such a line is put together only when the site has answered. It is looked for then, and not left out of the reply. */
+    [Theory]
+    [InlineData("50-1160-10,5 HOLEX", "50-1160-10", "50-1160-10,5")]
+    [InlineData("40-2001-12-3,5-HB", "40-2001-12-3", "40-2001-12-3,5", "40-2001-12-3,5-HB")]
+    public async Task AnArticleThatTheSiteHelpedToReadIsLookedForToo(string article, params string[] catalogue)
+    {
+        Catalogue([.. catalogue, "CNMG 120408"]);
+
+        string reply = await Tools().BulkLookupArticles([article + ",CNMG 120408"]);
+
+        bool has = catalogue.Contains(article);
+        Assert.Contains($"2 queried — {(has ? 2 : 1)} exact, 0 ambiguous/partial, {(has ? 0 : 1)} unmatched.", reply);
+        Assert.Contains(has ? $"  - {article} -> " : $"Unmatched: {article}", reply);
+        Assert.DoesNotContain(G(catalogue[0]), reply);
+        Assert.Equal([article], _api.BulkRequests.Skip(1).Single());
     }
 
     /** Only a single string is tried as a list. The description used to promise it for every one, and both articles then passed for missing. */
@@ -480,6 +570,40 @@ public class AdvancedCatalogueRegressionTests
         string reply = await Tools().BulkLookupArticles([string.Join(";", articles.Chunk(2).Select(pair => string.Join(",", pair)))]);
 
         Assert.StartsWith("ERROR: bulk_lookup_articles takes at most 200 articles per call", reply);
+    }
+
+    /** Each of these lines is one article with a quantity and prices, however many commas it has. */
+    [Fact]
+    public async Task TheCommasOfPricesDoNotCountAsArticles()
+    {
+        string[] lines = [.. Enumerable.Range(100, 60).Select(i => $"122{i} 4,65 5 pcs 12,50 10,00 56,25 EUR")];
+
+        _api.BulkLookupFor = asked => SiteLookup(asked, "not_searched");
+        string reply = await Tools().BulkLookupArticles([string.Join("\n", lines)]);
+
+        Assert.Contains("60 queried — 0 exact, 0 ambiguous/partial, 60 unmatched.", reply);
+        Assert.Contains("Unmatched: " + string.Join(", ", lines), reply);
+    }
+
+    /** The limit is for different articles. */
+    [Fact]
+    public async Task AnArticleThatStandsInAListManyTimesCountsOnce()
+    {
+        Catalogue("4TFR080-200-R10");
+
+        string reply = await Tools().BulkLookupArticles([string.Join(",", Enumerable.Repeat("4TFR080-200-R10", 900))]);
+
+        Assert.Contains("1 queried — 1 exact, 0 ambiguous/partial, 0 unmatched.", reply);
+    }
+
+    /** By its text this can be one name. But no article has more than four pieces, so there are more than 200 of them, and the site is not asked. */
+    [Fact]
+    public async Task AListOfFarTooManyIsRefusedAtOnce()
+    {
+        string reply = await Tools().BulkLookupArticles([string.Join(",", Enumerable.Range(100, 801).Select(i => $"4TFR{i}-200-R10"))]);
+
+        Assert.StartsWith("ERROR: bulk_lookup_articles takes at most 200 articles per call", reply);
+        Assert.Empty(_api.BulkRequests);
     }
 
     [Theory]

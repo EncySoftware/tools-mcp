@@ -156,21 +156,23 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             var normalized = NormalizeArticles(articles);
             if (normalized.Count == 0)
                 return "ERROR: provide at least one article number";
-            if (normalized.Count > MaxBulkArticles)
+            // Before the site is asked a long list can look like one article. So what stands between its commas counts too.
+            var pieces = TextsOf(articles).SelectMany(text => text.Pieces()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (normalized.Count > MaxBulkArticles || pieces.Count > MaxBulkArticles * MaxPieces)
                 return TooManyArticles;
             // The catalogue truncates longer articles, which could resolve to a different part.
-            if (normalized.Any(article => article.Length > MaxArticleLength))
+            if (pieces.Any(piece => piece.Length > MaxArticleLength))
                 return $"ERROR: each article number must be at most {MaxArticleLength} characters long";
 
             if (Clock.GetUtcNow() >= until)
                 return $"ERROR: the sign-in alone took the {LookupSeconds} seconds that one call has, so nothing was looked for. Call bulk_lookup_articles again.";
 
+            var asked = NamesToAsk(articles).ToList();
             var rows = new List<JsonObject>();
             try
             {
-                // One request holds the list and all else that its commas can mean, where it takes that many. The list comes
-                // first: of the inexact names in a request the site looks for no more than the first.
-                foreach (string[] names in normalized.Concat(NamesToAsk(articles)).Distinct(StringComparer.OrdinalIgnoreCase).Chunk(MaxBulkArticles))
+                // One request holds the list and all else that its commas can mean, where it takes that many.
+                foreach (string[] names in asked.Chunk(MaxBulkArticles))
                     rows.AddRange(RowsOf(await Ask(names, until, token, cancellationToken)));
             }
             catch (TimeoutException)
@@ -185,6 +187,9 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             bool takenApart = TextsOf(articles).Any(text => text.Articles(known.Contains).Skip(1).Any());
             if (normalized.Count > MaxBulkArticles)
                 return TooManyArticles;
+            // An article that only the answer put together is still to be asked for. None is longer than what the site takes.
+            rows.AddRange(normalized.Except(asked, StringComparer.OrdinalIgnoreCase)
+                .Select(article => Row(article, article.Length <= MaxArticleLength ? NotSearched : "not_found", [])));
             // What was asked for only to read the commas is no article of the list.
             rows = [.. normalized.Select(article => rows.Find(r => ArticleOf(r).Equals(article, StringComparison.OrdinalIgnoreCase))).OfType<JsonObject>()];
             string? whyNotSearched = await LookForTheRest(rows, until, token, cancellationToken);
@@ -405,9 +410,13 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
     internal static List<string> NormalizeArticles(IEnumerable<string>? raw, Func<string, bool>? known = null) =>
         [.. TextsOf(raw).SelectMany(text => text.Articles(known ?? (_ => false))).Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxBulkArticles + 1)];
 
-    /** Every name that the commas of a call leave open. The site cuts a longer one off, and what is left could be another article. */
+    /**
+     * Every name that the commas of a call leave open. The articles as the text shows them come first: of the inexact names in a
+     * request the site looks for no more than the first. It cuts a longer name off, and what is left could be another article.
+     */
     internal static IEnumerable<string> NamesToAsk(IEnumerable<string>? raw) =>
-        TextsOf(raw).SelectMany(text => text.Names()).Where(name => name.Length is > 0 and <= MaxArticleLength);
+        NormalizeArticles(raw).Concat(TextsOf(raw).SelectMany(text => text.Names()))
+            .Where(name => name.Length is > 0 and <= MaxArticleLength).Distinct(StringComparer.OrdinalIgnoreCase);
 
     private static IEnumerable<ArticleText> TextsOf(IEnumerable<string>? raw)
     {
@@ -430,15 +439,15 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         }
     }
 
+    /** The most pieces that the commas of one article make: none in the catalogue has more than three commas. */
+    private const int MaxPieces = 4;
+
     /**
      * One article, or several with commas between them. A comma can belong to an article too, as in 50-1160-10,5, and the text
      * does not always show it: 50 16 754,50 16 754 S are two. So the site is asked, and the longest name that it knows counts.
      */
     private sealed partial class ArticleText
     {
-        /** No article in the catalogue has more commas. */
-        private const int MaxCommas = 3;
-
         private readonly string _text;
         /** Where an article may begin or end: the beginning of the text, the commas that can part two, and its end. */
         private readonly int[] _cuts;
@@ -453,12 +462,15 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             {
                 for (end = start + 1; end < Last && LooksDecimal(_cuts[end]); end++) { }
                 // More of them in a row than an article has, or a longer text, are a list all the same.
-                bool isOne = end - start <= MaxCommas + 1 && Between(start, end).Length <= MaxArticleLength;
+                bool isOne = end - start <= MaxPieces && Between(start, end).Length <= MaxArticleLength;
                 _ends.UnionWith(isOne ? [end] : Enumerable.Range(start + 1, end - start));
             }
         }
 
         private int Last => _cuts.Length - 1;
+
+        /** The articles where every comma parts two. */
+        public IEnumerable<string> Pieces() => Enumerable.Range(0, Last).Select(start => Between(start, start + 1));
 
         private string Between(int start, int end) => StripBalancedQuotes(_text[(_cuts[start] + 1).._cuts[end]].Trim()).Trim();
 
@@ -471,41 +483,71 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         private static partial Regex RestOfNumber();
 
         /**
-         * Whether the comma stands within a size that a word or a quantity follows: "4,65 HOLEX", "4,65 5 pcs". A few articles begin
+         * Whether the text shows the comma to stand within a size, whatever follows: "4,65 HOLEX", "4,65: 5 pcs". A few articles begin
          * like the rest of such a size (50 D.RING SEMC): there the site has to know the one that begins.
          */
-        private bool IsWithinASize(int comma) => LooksDecimal(comma) && RestOfSize().IsMatch(_text, comma + 1);
+        private bool IsWithinASize(int cut) =>
+            LooksDecimal(_cuts[cut]) && RestOfSize().Match(_text, _cuts[cut] + 1) is { Success: true } rest
+            // In "300 CM 3,300 CM 99" the next article begins there, and like the one before it.
+            && !(rest.Groups[1] is { Success: true } begin && Enumerable.Range(1, Math.Min(MaxPieces, cut))
+                .Any(back => Between(cut - back, cut).StartsWith(begin.Value, StringComparison.OrdinalIgnoreCase)));
 
         /**
-         * Nothing but words behind the number, up to the next comma or tab; or anything at all, where the comma has at most two
-         * digits on both sides. With more of them the next article begins there: 50 16 754,50 16 754 S.
+         * Nothing but words behind the number, up to the next comma or tab; or anything at all, where the comma has at most two digits
+         * before it and four behind it. With more of them the next article begins there, 50 16 754,50 16 754 S, and so it does where
+         * a point and a digit follow, 4,50.440.16.6. Three digits or four are given with what follows them: they can be either.
          */
-        [GeneratedRegex(@"\G(?:[0-9]+[^0-9,]*(?:[\t,]|$)|(?<=(?<![0-9])[0-9]{1,2},)[0-9]{1,2}(?:\s*[x×]\s*[0-9]+)*\p{L}*[\s(])", RegexOptions.IgnoreCase)]
+        [GeneratedRegex(@"\G(?:[0-9]+[^0-9,]*(?:[\t,]|$)|(?<=(?<![0-9])[0-9]{1,2},)(?![0-9]+\.[0-9])(?:[0-9]{1,2}(?![0-9])|([0-9]{3,4}[^0-9])))")]
         private static partial Regex RestOfSize();
+
+        /**
+         * The name up to the end of the number that the comma can stand in: 50-1160-10,5 of "50-1160-10,5 HOLEX", or nothing. Behind a
+         * dash or a slash the text does not show a size: 5 can be a quantity of 50-1160-10 as well. The site can show it, if it has that
+         * name. It has none with more than three digits there.
+         */
+        private string UpToTheNumber(int start, int cut) =>
+            cut < Last && RestOfDecimal().Match(_text, _cuts[cut] + 1) is { Success: true, Length: <= 3 } digits
+                ? _text[(_cuts[start] + 1)..(digits.Index + digits.Length)].Trim() : "";
+
+        /** The digits behind a comma that can be a decimal one. No size has a second comma, 10,5,50, or a point behind it, 10,12.50. */
+        [GeneratedRegex(@"\G(?<=[^0-9,][0-9]{1,3},)[0-9]+(?![0-9]|\.[0-9])")]
+        private static partial Regex RestOfDecimal();
 
         /** The cuts where an article from here on may end, the nearest first. The whole text may be one whatever its commas. */
         private IEnumerable<int> EndsFrom(int start) =>
-            Enumerable.Range(start + 1, Math.Min(MaxCommas + 1, Last - start)).Concat(start == 0 && Last > MaxCommas + 1 ? [Last] : []);
+            Enumerable.Range(start + 1, Math.Min(MaxPieces, Last - start)).Concat(start == 0 && Last > MaxPieces ? [Last] : []);
 
-        /** The whole text, its pieces, and neighbours with a comma between them that can be a decimal one. */
+        /**
+         * The whole text, its pieces, and neighbours with a comma between them that can be a decimal one. Where the text does not show
+         * whether it is, the name up to the end of the number too.
+         */
         public IEnumerable<string> Names() =>
             from start in Enumerable.Range(0, Last)
             from end in EndsFrom(start)
             where (start == 0 && end == Last) || _cuts[(start + 1)..end].All(comma => LooksDecimal(comma) || OnlyANumberFollows(comma))
-            select Between(start, end);
+            from name in new[] { Between(start, end), IsWithinASize(end) ? "" : UpToTheNumber(start, end) }
+            select name;
 
         public IEnumerable<string> Articles(Func<string, bool> known)
         {
             for (int start = 0, end; start < Last; start = end)
             {
-                end = EndsFrom(start).LastOrDefault(e => known(Between(start, e)));
-                // "122306 4,65 HOLEX" does not mean 122306 4.
-                if (IsWithinASize(_cuts[end])) end = 0;
-                // None that begins here: it ends as the text shows, or where one begins that the site knows.
-                for (int next = start + 1; end == 0; next++)
-                    if (_ends.Contains(next) || EndsFrom(next).Any(e => known(Between(next, e)))) end = next;
+                end = EndOf(start, known);
                 if (Between(start, end) is { Length: > 0 } article) yield return article;
             }
+        }
+
+        /** Where the article ends that begins here. */
+        private int EndOf(int start, Func<string, bool> known)
+        {
+            // "122306 4,65 HOLEX" does not mean 122306 4, and "50-1160-10,5 HOLEX" not 50-1160-10 where the site has 50-1160-10,5.
+            bool PartsASize(int cut) => IsWithinASize(cut) || (UpToTheNumber(start, cut) is { Length: > 0 } name && known(name));
+
+            int end = EndsFrom(start).LastOrDefault(e => known(Between(start, e)));
+            if (end > 0 && !PartsASize(end)) return end;
+            // None that begins here: it ends as the text shows, or where one begins that the site knows.
+            for (end = start + 1; (!_ends.Contains(end) || PartsASize(end)) && !EndsFrom(end).Any(e => known(Between(end, e))); end++) { }
+            return end;
         }
     }
 
@@ -574,7 +616,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         while (fracEnd < s.Length && char.IsDigit(s[fracEnd])) fracEnd++;
         int fracLen = fracEnd - (commaIndex + 1);
 
-        if (intLen is < 1 or > 3 || fracLen is < 1 or > 3) return false;
+        // four digits behind it are a size as well, 3/16 inch is 4,7625 mm, but five are an article: 12212
+        if (intLen is < 1 or > 3 || fracLen is < 1 or > 4) return false;
         return HasMeasurementPrefix(s, intStart) || HasMeasurementSuffix(s, fracEnd);
     }
 
@@ -587,8 +630,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         if (prev is 'R' or 'r' or 'M' or 'm' or 'D' or 'd' or 'L' or 'l'
             && (intStart == 1 || !char.IsLetterOrDigit(s[intStart - 2])))
             return true;
-        // "Drill 7,5" and "122306 4,65": what stands before the size is a word or the code it belongs to
-        if (prev == ' ' && intStart >= 2 && (char.IsLetterOrDigit(s[intStart - 2]) || s[intStart - 2] is 'Ø' or 'ø' or '⌀'))
+        // "Drill 7,5" and "122306 4,65": what stands before the size is a word or the code it belongs to. In a table it is a tab.
+        if (prev is ' ' or '\t' && intStart >= 2 && (char.IsLetterOrDigit(s[intStart - 2]) || s[intStart - 2] is 'Ø' or 'ø' or '⌀'))
             return true;
         return false;
     }
