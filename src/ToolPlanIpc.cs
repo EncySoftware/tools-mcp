@@ -90,7 +90,12 @@ internal static partial class EncyIpc
                     return Speeds(project.Object("GetTechnologist").Object("GetOperationById",id).Object("get_XMLProp"),own);
                 })).Where(r => r.Problem != null).ToList();
                 if (unread.Count > 0)
-                    throw new InvalidOperationException(string.Join(", ",unread.Select(r => $"{r.OperationName} [{r.Change.OperationId}]"))+": "+unread[0].Problem);
+                {
+                    // The server passes 300 characters on: the reason goes first, and of many operations two are named.
+                    string named = string.Join(", ",unread.Take(2).Select(r => $"{r.OperationName} [{r.Change.OperationId}]"));
+                    if (unread.Count > 2) named += $" and {unread.Count-2} more";
+                    throw new InvalidOperationException($"{unread[0].Problem} {(unread.Count == 1 ? "Operation" : "Operations")}: {named}.");
+                }
                 // This preview has released its ENCY mutex. No owner HWND, setter or write lock exists during the wait.
                 var rows = report.Rows.Select(r => ProjectToolChangePlan.Planned(r,
                     desk.Words.ToolChange(r.OperationName,r.Change.OperationId,r.Before,r.After))).ToList();

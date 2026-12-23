@@ -381,9 +381,32 @@ public sealed class LiveWriteApprovalTests : IDisposable
         var unreadable = _ency.Operations.Single(o => o.GetId() == operation);
         unreadable.Set(Rpm, "none");
         string refusal = Assert.ThrowsAny<Exception>(() => Run(command, () => true)).GetBaseException().Message;
-        if (command == "tool-plan") Assert.StartsWith($"{unreadable.Name} [{operation}]: Could not read the speed, feed and coolant that the change overwrites (", refusal);
+        if (command == "tool-plan")
+        {
+            Assert.StartsWith("Could not read the speed, feed and coolant that the change overwrites (", refusal);
+            Assert.EndsWith($"). Operation: {unreadable.Name} [{operation}].", refusal);
+        }
         Assert.Null(_window);
         Assert.Empty(_ency.Writes);
+    }
+
+    /** What keeps one from being read mostly keeps them all. The server passes 300 characters on, and nine names with their ids filled them: why was cut off. */
+    [Theory]
+    [InlineData(2, "")]
+    [InlineData(9, " and 7 more")]
+    public void TheRefusalOfAWholePlanSaysWhy(int count, string more)
+    {
+        for (int i = 1; i <= count; i++)
+            _ency.Operations.Add(new(_ency, Guid.NewGuid().ToString(), $"Pocket finishing {i}", "TST2DContouringOp", "41", FakeEncy.Speeds(3000, 400, "Tool")));
+        var unreadable = _ency.Operations[^count..];
+        _planned = [.. unreadable.Select(o => o.GetId())];
+        unreadable.ForEach(o => o.Set(Rpm, "none"));
+
+        string said = LiveBatchWorker.Reason(Assert.ThrowsAny<Exception>(() => Run("tool-plan", () => true)).GetBaseException().Message);
+
+        Assert.StartsWith("Could not read the speed, feed and coolant that the change overwrites (", said);
+        Assert.EndsWith($"). Operations: Pocket finishing 1 [{_planned[0]}], Pocket finishing 2 [{_planned[1]}]{more}.", said);
+        Assert.Null(_window);
     }
 
     [Theory]
