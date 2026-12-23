@@ -171,18 +171,27 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 
             var asked = NamesToAsk(articles).ToList();
             var rows = new List<JsonObject>();
-            try
+            int answered = 0;
+            string? brokenOff = null;
+            // One request holds the list and all else that its commas can mean, where it takes that many. The first one
+            // holds the articles as the text shows them, so a failure after it costs only the other ways to read them.
+            foreach (string[] names in asked.Chunk(MaxBulkArticles))
             {
-                // One request holds the list and all else that its commas can mean, where it takes that many.
-                foreach (string[] names in asked.Chunk(MaxBulkArticles))
-                    rows.AddRange(RowsOf(await Ask(names, until, token, cancellationToken)));
+                try { rows.AddRange(RowsOf(await Ask(names, until, token, cancellationToken))); }
+                catch (Exception e) when (answered > 0 && !cancellationToken.IsCancellationRequested && WhyUnanswered(e) is { } why)
+                {
+                    brokenOff = why;
+                    break;
+                }
+                catch (TimeoutException)
+                {
+                    return $"ERROR: no answer within {LookupSeconds} seconds: "
+                           + (normalized.Count == 1 ? "the article is still open. Call bulk_lookup_articles again in a minute."
+                               : $"all {normalized.Count} articles are still open. Call bulk_lookup_articles again with fewer of them at a time.");
+                }
+                answered += names.Length;
             }
-            catch (TimeoutException)
-            {
-                return $"ERROR: no answer within {LookupSeconds} seconds: "
-                       + (normalized.Count == 1 ? "the article is still open. Call bulk_lookup_articles again in a minute."
-                           : $"all {normalized.Count} articles are still open. Call bulk_lookup_articles again with fewer of them at a time.");
-            }
+            var unasked = asked.Skip(answered).ToList();
             // An ambiguous one is known too: several makers have an article of exactly that name.
             var known = rows.Where(r => StatusOf(r) is "exact" or "matched" or "ambiguous").Select(ArticleOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
             normalized = NormalizeArticles(articles, known.Contains);
@@ -190,11 +199,11 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (normalized.Count > MaxBulkArticles)
                 return TooManyArticles;
             // An article that only the answer put together is still to be asked for. None is longer than what the site takes.
-            rows.AddRange(normalized.Except(asked, StringComparer.OrdinalIgnoreCase)
+            rows.AddRange(normalized.Except(asked.Take(answered), StringComparer.OrdinalIgnoreCase)
                 .Select(article => Row(article, article.Length <= MaxArticleLength ? NotSearched : "not_found", [])));
             // What was asked for only to read the commas is no article of the list.
             rows = [.. normalized.Select(article => rows.Find(r => ArticleOf(r).Equals(article, StringComparison.OrdinalIgnoreCase))).OfType<JsonObject>()];
-            string? whyNotSearched = await LookForTheRest(rows, until, token, cancellationToken);
+            string? whyNotSearched = await LookForTheRest(rows, until, token, cancellationToken) ?? brokenOff;
 
             var exact = new List<(string Article, JsonObject Comp)>();
             var ambiguous = new List<(string Article, List<JsonObject> Matches)>();
@@ -230,14 +239,21 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 
             var cutOff = TextsOf(articles).SelectMany(text => text.CutOff(known.Contains))
                 .ToLookup(cut => cut.Article, cut => InAList(cut.Whole), StringComparer.OrdinalIgnoreCase);
+            // A name that no request reached can hold a match's article between its commas: then the match may be a part of it.
+            static string AtCommas(string text) => "," + string.Join(",", text.Split(',').Select(part => part.Trim())) + ",";
             string? PartOf(string article) =>
-                cutOff.Contains(article) ? "only the part before a comma of " + string.Join(" and ", cutOff[article].Distinct()) : null;
+                cutOff.Contains(article) ? "only the part before a comma of " + string.Join(" and ", cutOff[article].Distinct())
+                : unasked.Any(name => AtCommas(name).Contains(AtCommas(article), StringComparison.OrdinalIgnoreCase))
+                    ? "may be only part of a longer text, which was not looked for" : null;
 
             var reply = new StringBuilder();
             reply.AppendLine($"Bulk lookup: {normalized.Count} queried — {exact.Count} exact, {ambiguous.Count} ambiguous/partial, {unmatched.Count} unmatched"
                              + (notSearched.Count > 0 ? $", {notSearched.Count} not searched." : "."));
             if (takenApart)
                 reply.AppendLine("The commas were read as separators: an article with a comma of its own goes in double quotes.");
+            // where nothing stands as not searched, the reply has no other place to say that the search broke off
+            if (brokenOff != null && notSearched.Count == 0)
+                reply.AppendLine($"Not every way to read the commas was looked for - {brokenOff}.");
 
             if (exact.Count > 0)
             {
@@ -313,15 +329,22 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         {
             JsonObject answer;
             try { answer = await Ask(batch, until, token, cancellationToken); }
-            catch (TimeoutException) { return TimeIsUp; }
-            catch (ToolsHttpException e) { return Replies.Reason(e); }
-            catch (UnreadableAnswerException e) { return e.Message; }
-            catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { return "tools.encycam.com did not answer"; }
+            catch (Exception e) when (WhyUnanswered(e) is { } why) { return why; }
             foreach (var row in ObjectsOf(Arr(answer, "results", "items")))
                 if (places.TryGetValue(ArticleOf(row), out int place)) rows[place] = row;
         }
         return null;
     }
+
+    /** Why a request brought no answer, in the words of the reply; null where the failure is neither the site's nor the time's. */
+    private static string? WhyUnanswered(Exception e) => e switch
+    {
+        TimeoutException => TimeIsUp,
+        ToolsHttpException refused => Replies.Reason(refused),
+        UnreadableAnswerException unreadable => unreadable.Message,
+        HttpRequestException or TaskCanceledException => "tools.encycam.com did not answer",
+        _ => null,
+    };
 
     /** The rows of an answer. An older form of it has a list for each status instead. */
     private static List<JsonObject> RowsOf(JsonObject answer)

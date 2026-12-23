@@ -821,6 +821,56 @@ public class AdvancedCatalogueRegressionTests
         Assert.Equal(TimeSpan.FromSeconds(15), clock.Waits.Aggregate(TimeSpan.Zero, (sum, wait) => sum + wait));
     }
 
+    /**
+     * As the text shows them these are 200 articles, a full request: the whole line of the chuck, which can be one article
+     * too, is left for a second one.
+     */
+    private const string Chuck = "Heavy Duty Shrink Chuck, DIN ISO 7388-1, SK50 · 50.440.16.6";
+    private static readonly string[] MoreThanARequest = [.. Enumerable.Range(1, 197).Select(i => $"GONE-{i}"), Chuck];
+
+    /**
+     * A failure after the first request threw its answers away. What is found is kept now, and a match that a name not
+     * asked about holds is no sure one.
+     */
+    [Theory]
+    [InlineData(true, "the catalogue is busy with other requests right now")]
+    [InlineData(false, "tools.encycam.com did not answer")]
+    public async Task AFailureAfterTheFirstRequestKeepsWhatWasFound(bool busy, string why)
+    {
+        _api.BulkLookupFor = asked => asked.Contains(Chuck)
+            ? throw (busy ? new ToolsHttpException(429, "") : new HttpRequestException("reset"))
+            : SiteLookup(asked, "not_searched", "GONE-1", "DIN ISO 7388-1");
+
+        string reply = await Tools().BulkLookupArticles([string.Join("\n", MoreThanARequest)]);
+
+        Assert.Contains("200 queried — 2 exact, 0 ambiguous/partial, 198 unmatched.", reply);
+        Assert.Contains($"  - DIN ISO 7388-1 -> DIN ISO 7388-1-A [id {G("DIN ISO 7388-1")}] "
+                        + "(may be only part of a longer text, which was not looked for)" + Environment.NewLine, reply);
+        Assert.Contains($"Not every way to read the commas was looked for - {why}.", reply);
+        Assert.EndsWith($"(ready for add_to_library): {G("GONE-1")}. 1 exact match is left out of what is ready for "
+                        + "add_to_library: its line tells why.", reply);
+    }
+
+    /** The time can be up after the first request too, and what that one found is not thrown away either. */
+    [Fact]
+    public async Task ALaterRequestAfterTheTimeIsUpKeepsWhatWasFound()
+    {
+        var clock = new QuickClock();
+        _api.BulkLookupFor = asked =>
+        {
+            clock.Now += TimeSpan.FromSeconds(50);
+            return SiteLookup(asked, "not_searched", "GONE-1");
+        };
+
+        string reply = await new AdvancedTools(_api, new FakeTokens()) { Clock = clock }
+            .BulkLookupArticles([string.Join("\n", MoreThanARequest)]);
+
+        Assert.Single(_api.BulkRequests);
+        Assert.Contains("200 queried — 1 exact, 0 ambiguous/partial, 15 unmatched, 184 not searched.", reply);
+        Assert.Contains("Not searched: GONE-17, GONE-18, ", reply);
+        Assert.Contains("SK50 · 50.440.16.6 - one call looks for 45 seconds at most. Call bulk_lookup_articles again with these only.", reply);
+    }
+
     /** Some clients give up after 60 seconds, and fourteen requests one after another outlast that. Then they had nothing, not even what was found. */
     [Fact]
     public async Task BulkLookupStopsBeforeAClientGivesUpAndNamesTheRest()
