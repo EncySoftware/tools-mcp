@@ -144,7 +144,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         "Looks up up to 200 distinct manufacturer article numbers, ignoring case. Returns exact, ambiguous/partial " +
         "and unmatched articles and lists the exact component IDs eligible for add_to_library. An unmatched article " +
         "was looked for and not found. A call looks for 45 seconds at most: the articles it did not get to are named " +
-        "apart, for another call with these only.")]
+        "apart, and the reply says what to send next.")]
     public Task<string> BulkLookupArticles(
         [Description("Article numbers of up to 120 characters each. Send one article to an entry, and leave out quantities, prices and descriptions. " +
             "Accepts an array or a comma/newline/semicolon-separated list. " +
