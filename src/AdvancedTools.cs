@@ -226,6 +226,11 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 }
             }
 
+            var cutOff = TextsOf(articles).SelectMany(text => text.CutOff(known.Contains))
+                .ToLookup(cut => cut.Article, cut => InAList(cut.Whole), StringComparer.OrdinalIgnoreCase);
+            string? PartOf(string article) =>
+                cutOff.Contains(article) ? "only the part before a comma of " + string.Join(" and ", cutOff[article].Distinct()) : null;
+
             var reply = new StringBuilder();
             reply.AppendLine($"Bulk lookup: {normalized.Count} queried — {exact.Count} exact, {ambiguous.Count} ambiguous/partial, {unmatched.Count} unmatched"
                              + (notSearched.Count > 0 ? $", {notSearched.Count} not searched." : "."));
@@ -236,7 +241,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             {
                 reply.AppendLine("Exact matches:");
                 foreach (var (article, comp) in exact)
-                    reply.AppendLine($"  - {article} -> {FormatComponentBrief(comp, Str(comp, "id", "componentId") ?? "")}");
+                    reply.AppendLine($"  - {article} -> {FormatComponentBrief(comp, Str(comp, "id", "componentId") ?? "")}" + (PartOf(article) is { } part ? $" ({part})" : ""));
             }
 
             if (ambiguous.Count > 0)
@@ -247,7 +252,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                     var shown = matches.Take(MaxCandidates).Select(m => FormatComponentBrief(m, Str(m, "id", "componentId") ?? ""));
                     string suffix = matches.Count > MaxCandidates ? $" (+{matches.Count - MaxCandidates} more)" : "";
                     string count = matches.Count == MaxCandidates ? $"first {MaxCandidates}" : matches.Count.ToString(CultureInfo.InvariantCulture);
-                    reply.AppendLine($"  - {article} ({count} candidates): {string.Join("; ", shown)}{suffix}");
+                    reply.AppendLine($"  - {article} ({count} candidates{(PartOf(article) is { } part ? ", " + part : "")}): {string.Join("; ", shown)}{suffix}");
                 }
                 if (ambiguous.Any(a => a.Matches.Count == MaxCandidates))
                     reply.AppendLine($"The site lists no more than {MaxCandidates} candidates an article: find_components(query) shows whether there are others.");
@@ -534,6 +539,21 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             {
                 end = EndOf(start, known);
                 if (Between(start, end) is { Length: > 0 } article) yield return article;
+            }
+        }
+
+        /**
+         * Those that end at a comma that can be a decimal one, where the site does not know what follows, and the text up to the end
+         * of that: it can have been one article.
+         */
+        public IEnumerable<(string Article, string Whole)> CutOff(Func<string, bool> known)
+        {
+            for (int start = 0, end; start < Last; start = end)
+            {
+                end = EndOf(start, known);
+                if (end == Last || !RestOfDecimal().IsMatch(_text, _cuts[end] + 1)) continue;
+                int next = EndOf(end, known);
+                if (!known(Between(end, next))) yield return (Between(start, end), Between(start, next));
             }
         }
 

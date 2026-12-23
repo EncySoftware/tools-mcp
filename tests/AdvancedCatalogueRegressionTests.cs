@@ -282,6 +282,7 @@ public class AdvancedCatalogueRegressionTests
 
         Assert.Contains("2 queried — 2 exact, 0 ambiguous/partial, 0 unmatched.", reply);
         Assert.Contains(TakenApart, reply);
+        Assert.DoesNotContain("only the part", reply);
         Assert.EndsWith($"(ready for add_to_library): {G(first)}, {G(second)}", reply);
         Assert.Single(_api.BulkRequests);
     }
@@ -463,6 +464,68 @@ public class AdvancedCatalogueRegressionTests
         Assert.Contains(has ? $"  - {article} -> " : $"Unmatched: {article}", reply);
         Assert.DoesNotContain(G(catalogue[0]), reply);
         Assert.Equal([article], _api.BulkRequests.Skip(1).Single());
+    }
+
+    /** Where the site does not have the size, the article before the comma still counts. Its line looked like that of any other match. */
+    [Theory]
+    [InlineData("50-1160-10,7 HOLEX", "50-1160-10", "50-1160-10,7 HOLEX")]
+    [InlineData("50-1160-10,7 HOLEX 12,50 EUR", "50-1160-10", "50-1160-10,7 HOLEX 12,50 EUR")]
+    [InlineData("50-1160-10,7", "50-1160-10", "50-1160-10,7")]
+    [InlineData("206333 4/1,5\t5", "206333 4/1", "206333 4/1,5\t5")]
+    [InlineData("50-1160-10,3188 HOLEX", "50-1160-10", "50-1160-10,3188 HOLEX")]
+    [InlineData("122306 3,96875 HOLEX", "122306 3", "122306 3,96875 HOLEX")]
+    [InlineData("50 16 754,50 16 999 S", "50 16 754", "50 16 754,50 16 999 S")]
+    [InlineData("CNMG 120408, 50-1160-10,7 HOLEX, R390-020", "50-1160-10", "50-1160-10,7 HOLEX")]
+    public async Task AMatchNamesTheTextThatItWasCutOff(string text, string article, string whole)
+    {
+        Catalogue(article, "CNMG 120408", "R390-020");
+
+        string reply = await Tools().BulkLookupArticles([text]);
+
+        Assert.Contains($"  - {article} -> {article}-A [id {G(article)}] (only the part before a comma of \"{whole}\")" + Environment.NewLine, reply);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(reply, "only the part"));
+        Assert.Contains(TakenApart, reply);
+    }
+
+    /** No size has four digits before its comma, a point behind it or a second comma. So here it can only part two. */
+    [Theory]
+    [InlineData("R390-1020,5 pcs", "R390-1020")]
+    [InlineData("50-1160-10,12.50 EUR", "50-1160-10")]
+    [InlineData("50-1160-10,5,5 pcs", "50-1160-10,5")]
+    public async Task WhereTheCommaCannotBeADecimalOneTheMatchIsNotInDoubt(string text, string article)
+    {
+        Catalogue("50-1160-10", article);
+
+        string reply = await Tools().BulkLookupArticles([text]);
+
+        Assert.Contains($"  - {article} -> {article}-A [id {G(article)}]" + Environment.NewLine, reply);
+    }
+
+    [Fact]
+    public async Task AMatchThatWasCutOffSeveralTextsNamesThemAll()
+    {
+        Catalogue("50-1160-10");
+
+        string reply = await Tools().BulkLookupArticles(["50-1160-10,7 HOLEX\n50-1160-10,9 HOLEX\n50-1160-10,7 HOLEX"]);
+
+        Assert.Contains("(only the part before a comma of \"50-1160-10,7 HOLEX\" and \"50-1160-10,9 HOLEX\")", reply);
+    }
+
+    [Fact]
+    public async Task AMatchWithSeveralCandidatesNamesItToo()
+    {
+        _api.BulkLookupFor = asked =>
+        {
+            var answer = SiteLookup(asked, "not_searched", "50-1160-10");
+            var row = answer["results"]!.AsArray().Single(r => (string)r!["query"]! == "50-1160-10")!;
+            row["status"] = "ambiguous";
+            row["candidates"]!.AsArray().Add(new JsonObject { ["id"] = G("other maker"), ["name"] = "50-1160-10" });
+            return answer;
+        };
+
+        string reply = await Tools().BulkLookupArticles(["50-1160-10,7 HOLEX"]);
+
+        Assert.Contains("  - 50-1160-10 (2 candidates, only the part before a comma of \"50-1160-10,7 HOLEX\"): 50-1160-10-A", reply);
     }
 
     /** Only a single string is tried as a list. The description used to promise it for every one, and both articles then passed for missing. */
