@@ -145,8 +145,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         "apart, for another call with these only.")]
     public Task<string> BulkLookupArticles(
         [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list. " +
-            "A string with commas is looked up as one article first, and read as a list where the catalogue has none of that name. " +
-            "In a list, an article with a comma of its own goes in double quotes.")]
+            "A single string with commas is looked up as one article first, and read as a list where the catalogue has none of that name. " +
+            "In a list, an article with a comma of its own goes in double quotes. In an array of several entries, each entry is one article.")]
         string[] articles, CancellationToken cancellationToken = default) => BulkLookup(articles, Clock.GetUtcNow() + LookupLimit, cancellationToken);
 
     /** Until when the reply has to be there. The sign-in may have to be renewed first, and the client waits for that too. */

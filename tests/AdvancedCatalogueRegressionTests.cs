@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using ToolsMcp;
 using Xunit;
@@ -371,6 +373,22 @@ public class AdvancedCatalogueRegressionTests
         Assert.Contains($"  - {part} -> ", reply);
         Assert.Contains($"Unmatched: {article[(part.Length + 1)..]}{behind}", reply);
         Assert.Contains(TakenApart, reply);
+    }
+
+    /** Only a single string is tried as a list. The description used to promise it for every one, and both articles then passed for missing. */
+    [Fact]
+    public async Task InAnArrayOfSeveralEachEntryIsOneArticleAndTheDescriptionSaysSo()
+    {
+        Catalogue("50 16 754", "50 16 754 S", "CNMG 120408");
+
+        string reply = await Tools().BulkLookupArticles(["50 16 754,50 16 754 S", "CNMG 120408"]);
+
+        Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
+        Assert.Contains("Unmatched: 50 16 754,50 16 754 S", reply);
+        string described = typeof(AdvancedTools).GetMethod(nameof(AdvancedTools.BulkLookupArticles))!.GetParameters()[0]
+            .GetCustomAttribute<DescriptionAttribute>()!.Description;
+        Assert.Contains("A single string with commas is looked up as one article first", described);
+        Assert.EndsWith("In an array of several entries, each entry is one article.", described);
     }
 
     /** Between others, too, a comma belongs to the article that the site has with it. */
