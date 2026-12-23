@@ -24,8 +24,8 @@ internal sealed class FakeToolsApi : IToolsApi
     { Saw(nameof(FindDrills), token); return Task.FromResult(new System.Text.Json.Nodes.JsonObject()); }
     public Task<System.Text.Json.Nodes.JsonObject> FindMills(string operation,double widthMm,double depthMm,double? innerRadiusMm,string material,string? spindle,int page,int size,string token)
     { Saw(nameof(FindMills),token); return Task.FromResult(new System.Text.Json.Nodes.JsonObject()); }
-    public Task<DownloadedFile> ExportMill(string componentId,string? libraryId,string? assemblyId,string token) => throw new NotSupportedException();
-    public Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token)
+    public Task<DownloadedFile> ExportMill(string componentId,string? libraryId,string? assemblyId,string token,CancellationToken cancel=default) => throw new NotSupportedException();
+    public Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default)
         => throw new NotSupportedException();
 
     public string Site => "https://tools.test";
@@ -113,13 +113,13 @@ internal sealed class FakeToolsApi : IToolsApi
         return Task.FromResult(Cutting);
     }
     public Task<System.Text.Json.Nodes.JsonObject?> GetComponentAnalogs(string id, double? diameterToleranceMm,
-        bool? differentMaker, int page, int size, string token)
+        bool? differentMaker, int page, int size, string token, CancellationToken cancel = default)
     {
         Saw(nameof(GetComponentAnalogs), token);
         LastAnalogsQuery = (id, diameterToleranceMm, differentMaker, page, size);
         return Task.FromResult(Analogs.GetValueOrDefault(id));
     }
-    public async Task<System.Text.Json.Nodes.JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token)
+    public async Task<System.Text.Json.Nodes.JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token, CancellationToken cancel = default)
     {
         Saw(nameof(BulkLookupArticles), token);
         LastBulkArticles = articles;
@@ -209,14 +209,14 @@ internal sealed class FakeToolsApi : IToolsApi
     public LeftOut? KitLeftOut { get; set; }
 
     public Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom,
-                                    string token)
+                                    string token, CancellationToken cancel = default)
     {
         Saw(nameof(BuildKit), token);
         LastBuild = (name, ids, custom);
         return Task.FromResult(new KitExport(new DownloadedFile(name + ".mKit", [1, 2, 3]), KitLeftOut));
     }
 
-    public Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token)
+    public Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token, CancellationToken cancel = default)
     {
         Saw(nameof(BuildCustomTool), token);
         LastCustomTool = spec;
@@ -227,7 +227,7 @@ internal sealed class FakeToolsApi : IToolsApi
     public int GtcLeftOut { get; set; }
     public (string Name, IReadOnlyList<string> Ids)? LastGtc { get; private set; }
 
-    public Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token)
+    public Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default)
     {
         Saw(nameof(BuildGtcPackage), token);
         LastGtc = (name, ids);
@@ -318,7 +318,7 @@ internal sealed class FakeToolsApi : IToolsApi
         return Task.CompletedTask;
     }
 
-    public Task<ToolListExport> ExportToolList(string id, string token)
+    public Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default)
     {
         Saw(nameof(ExportToolList), token);
         return Task.FromResult(new ToolListExport(new DownloadedFile(Libraries[id].Name + ".tom", [7]), 8, 2));
@@ -337,14 +337,14 @@ internal sealed class FakeToolsApi : IToolsApi
         return Task.FromResult(Libraries[library] = shelf with { Items = rows });
     }
 
-    public Task<DownloadedFile> ExportAssembly(string library, string assembly, string token)
+    public Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default)
     {
         Saw(nameof(ExportAssembly), token);
         return Task.FromResult(new DownloadedFile("T15.sc12tool", [42]));
     }
 
     /** As the server counts them: each part that is gone once, an assembly's parts among them. */
-    public Task<LibraryExport> ExportLibrary(string id, string token)
+    public Task<LibraryExport> ExportLibrary(string id, string token, CancellationToken cancel = default)
     {
         Saw(nameof(ExportLibrary), token);
         LastBuild = (Libraries[id].Name, [], []);

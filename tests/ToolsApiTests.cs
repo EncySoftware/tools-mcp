@@ -429,41 +429,134 @@ public class ToolsApiTests
         int calls = 0;
         var clock = new QuickClock();
         var stub = new StubHandler().OnReply(method, path, () => ++calls < 3 ? Busy() : new HttpResponseMessage { Content = new StringContent("{\"total\":7}") });
-        var api = Api(stub, clock);
 
-        var file = path["/api/".Length..] switch
-        {
-            "pull" => (await api.BuildKit("Mills", ["c1"], [], "t")).File,
-            "custom-tool" => await api.BuildCustomTool(new CustomTool("Drill", 8, 70), "t"),
-            "me/libraries/L1/pull" => (await api.ExportLibrary("L1", "t")).File,
-            "me/libraries/L1/tools.tom" => (await api.ExportToolList("L1", "t")).File,
-            "me/libraries/L1/assemblies/A1/tool.sc12tool" => await api.ExportAssembly("L1", "A1", "t"),
-            "mills/c1/tool.sc12tool" => await api.ExportMill("c1", null, null, "t"),
-            "drills/c1/tool.sc12tool" => await api.ExportDrill("c1", null, null, "t"),
-            _ => null
-        };
-        if (file == null) Assert.Equal(7, (int)(await api.GetComponentAnalogs("c1", 0.2, true, 0, 20, "t"))!["total"]!);
-        else Assert.Equal("{\"total\":7}"u8.ToArray(), file.Bytes);
+        Assert.Equal("{\"total\":7}", await Asked(Api(stub, clock), path));
 
         Assert.Equal([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5)], clock.Waits);
         Assert.Equal(3, stub.Requests.Count);
         Assert.Single(stub.Requests.Select(r => r.Body).Distinct());
     }
 
-    /** After three more tries, or where it asks for over half a minute, its refusal is the answer. */
-    [Theory]
-    [InlineData(null, 4)]
-    [InlineData(31, 1)]
-    public async Task ASiteThatStaysBusyIsNotAskedForEver(int? retryAfterSeconds, int requests)
+    /** What the site sends for each of the requests it takes only a few of at a time. */
+    private static async Task<string?> Asked(ToolsApi api, string path, CancellationToken cancel = default)
     {
+        string request = path["/api/".Length..];
+        if (request == "components/c1/analogs") return (await api.GetComponentAnalogs("c1", 0.2, true, 0, 20, "t", cancel))?.ToJsonString();
+        if (request == "components/bulk-lookup") return (await api.BulkLookupArticles(["R390"], "t", cancel)).ToJsonString();
+        if (request == "pull/gtc")
+        {
+            using var package = await api.BuildGtcPackage("Mills", ["c1"], "t", cancel);
+            return package.FileName;
+        }
+        var file = request switch
+        {
+            "pull" => (await api.BuildKit("Mills", ["c1"], [], "t", cancel)).File,
+            "custom-tool" => await api.BuildCustomTool(new CustomTool("Drill", 8, 70), "t", cancel),
+            "me/libraries/L1/pull" => (await api.ExportLibrary("L1", "t", cancel)).File,
+            "me/libraries/L1/tools.tom" => (await api.ExportToolList("L1", "t", cancel)).File,
+            "me/libraries/L1/assemblies/A1/tool.sc12tool" => await api.ExportAssembly("L1", "A1", "t", cancel),
+            "mills/c1/tool.sc12tool" => await api.ExportMill("c1", null, null, "t", cancel),
+            _ => await api.ExportDrill("c1", null, null, "t", cancel)
+        };
+        return System.Text.Encoding.UTF8.GetString(file.Bytes);
+    }
+
+    /** One of them that nobody waits for any more must not go on asking: it would take the place of one that somebody does. */
+    [Theory]
+    [InlineData("GET", "/api/components/c1/analogs")]
+    [InlineData("POST", "/api/components/bulk-lookup")]
+    [InlineData("POST", "/api/pull")]
+    [InlineData("POST", "/api/pull/gtc")]
+    [InlineData("POST", "/api/custom-tool")]
+    [InlineData("POST", "/api/me/libraries/L1/pull")]
+    [InlineData("GET", "/api/me/libraries/L1/tools.tom")]
+    [InlineData("GET", "/api/me/libraries/L1/assemblies/A1/tool.sc12tool")]
+    [InlineData("GET", "/api/mills/c1/tool.sc12tool")]
+    [InlineData("GET", "/api/drills/c1/tool.sc12tool")]
+    public async Task WhatWasGivenUpIsNotAskedForAgain(string method, string path)
+    {
+        var clock = new StandingClock();
+        var stub = new StubHandler().OnReply(method, path, () => Busy());
+        using var call = new CancellationTokenSource();
+        var asked = Asked(Api(stub, clock), path, call.Token);
+        await clock.Waiting(1);
+
+        await call.CancelAsync();
+
+        await clock.Waiting(0);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asked.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Single(stub.Requests);
+    }
+
+    /** Nor is one that is under way waited for to its end. */
+    [Fact]
+    public async Task ARequestThatWasGivenUpEnds()
+    {
+        var stub = new StubHandler { Silent = true };
+        using var call = new CancellationTokenSource();
+        var asked = StubHandler.Api(stub).BulkLookupArticles(["R390"], "t", call.Token);
+        Assert.False(stub.Requests.Single().GivenUp.IsCancellationRequested);
+
+        await call.CancelAsync();
+
+        Assert.True(stub.Requests.Single().GivenUp.IsCancellationRequested);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asked.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    /** After three more tries, or where it would have to be waited for over half a minute in all, its refusal is the answer. */
+    [Theory]
+    [InlineData(null, 4, 15)]
+    [InlineData(10, 4, 30)]
+    [InlineData(20, 2, 20)]
+    [InlineData(30, 2, 30)]
+    [InlineData(31, 1, 0)]
+    public async Task ASiteThatStaysBusyIsNotAskedForEver(int? retryAfterSeconds, int requests, int waited)
+    {
+        var clock = new QuickClock();
         var stub = new StubHandler().OnReply("POST", "/api/components/bulk-lookup", () => Busy(retryAfterSeconds));
 
         var refused = await Assert.ThrowsAsync<ToolsHttpException>(
-            () => Api(stub, new QuickClock()).BulkLookupArticles(["R390"], "t"));
+            () => Api(stub, clock).BulkLookupArticles(["R390"], "t"));
 
         Assert.Equal(429, refused.Status);
         Assert.Contains("too many concurrent bulk lookups", refused.Body);
         Assert.Equal(requests, stub.Requests.Count);
+        Assert.Equal(waited, clock.Waits.Sum(wait => wait.TotalSeconds));
+    }
+
+    /** The client's cancel comes to the tool: each of them hands it on to what it asks the site for. */
+    [Theory]
+    [InlineData("find_component_analogs")]
+    [InlineData("bulk_lookup_articles")]
+    [InlineData("build_kit")]
+    [InlineData("build_gtc_package")]
+    [InlineData("build_custom_tool")]
+    [InlineData("export_library")]
+    [InlineData("export_tool_list")]
+    [InlineData("export_assembly")]
+    [InlineData("export_shelf_gtc")]
+    public async Task ACancelledCallAsksTheSiteForNothing(string tool)
+    {
+        string id = TestIds.G("c1");
+        var stub = new StubHandler().OnJson("GET", "/api/me/libraries/" + id,
+            $$$"""{"id":"{{{id}}}","name":"Shop","items":[{"present":true,"assembly":{"id":"A1","parts":[{"component":"{{{id}}}","present":true}]}}]}""");
+        var (api, tokens, cancelled) = (StubHandler.Api(stub), new FakeTokens(), new CancellationToken(canceled: true));
+
+        string reply = await (tool switch
+        {
+            "find_component_analogs" => new AdvancedTools(api, tokens).FindComponentAnalogs(id, cancellationToken: cancelled),
+            "bulk_lookup_articles" => new AdvancedTools(api, tokens).BulkLookupArticles(["R390"], cancelled),
+            "build_kit" => new BuildTools(api, tokens).BuildKit("Mills", [id], cancellationToken: cancelled),
+            "build_gtc_package" => new BuildTools(api, tokens).BuildGtcPackage("Mills", [id], cancellationToken: cancelled),
+            "build_custom_tool" => new BuildTools(api, tokens).BuildCustomTool("drill", 8, 70, cancellationToken: cancelled),
+            "export_library" => new LibraryTools(api, tokens).ExportLibrary(id, cancellationToken: cancelled),
+            "export_tool_list" => new LibraryTools(api, tokens).ExportToolList(id, cancellationToken: cancelled),
+            "export_assembly" => new LibraryTools(api, tokens).ExportAssembly(id, id, cancellationToken: cancelled),
+            _ => new LibraryTools(api, tokens).ExportShelfGtc(id, cancellationToken: cancelled)
+        });
+
+        Assert.StartsWith("ERROR: tools.encycam.com did not answer", reply);
+        Assert.Equal(tool == "export_shelf_gtc" ? ["/api/me/libraries/" + id] : [], stub.Requests.Select(r => r.Uri.AbsolutePath));
     }
 
     /** The web server's page, half of an answer, nothing: none of it is an answer, and the parser's words for it tell a person nothing. */

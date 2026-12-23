@@ -94,9 +94,9 @@ public interface IToolsApi
 {
     Task<JsonObject> FindOperationTools(OperationBrief brief, string token);
     Task<JsonObject> FindMills(string operation, double widthMm, double depthMm, double? innerRadiusMm, string material, string? spindle, int page, int size, string token);
-    Task<DownloadedFile> ExportMill(string componentId, string? libraryId, string? assemblyId, string token);
+    Task<DownloadedFile> ExportMill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default);
     Task<JsonObject> FindDrills(double diameterMm, double depthMm, string bottom, double breakthroughMm, string material, int page, int size, string token, string? spindle = null);
-    Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token);
+    Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default);
     string Site { get; }
     Task<Account> GetMe(string token);
     Task<IReadOnlyList<KitSummary>> ListKits(string? query, string? discipline, int? encyVersion, string token);
@@ -110,8 +110,8 @@ public interface IToolsApi
     Task<Compat?> GetCompat(string id, string token);
     Task<IReadOnlyList<Component>> GetAdapterChain(string first, string second, string token);
     Task<CuttingData?> GetCuttingData(string id, string token);
-    Task<JsonObject?> GetComponentAnalogs(string id, double? diameterToleranceMm, bool? differentMaker, int page, int size, string token);
-    Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token);
+    Task<JsonObject?> GetComponentAnalogs(string id, double? diameterToleranceMm, bool? differentMaker, int page, int size, string token, CancellationToken cancel = default);
+    Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token, CancellationToken cancel = default);
     Task<JsonObject?> GetCuttingStats(string id, string token);
     Task<JsonObject> ReviewCutting(string id,CuttingPass context,string token);
     Task<JsonObject> SavePersonalCutting(string id,PersonalCuttingInput input,string token);
@@ -119,9 +119,9 @@ public interface IToolsApi
     Task<AssemblyChain?> GetAssembly(string id, string? spindle, string token);
     Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> GetAcceptsAmong(IReadOnlyList<string> ids, string token);
     Task<DownloadedFile?> GetComponentFile(string id, ComponentFileKind kind, string token);
-    Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom, string token);
-    Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token);
-    Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token);
+    Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom, string token, CancellationToken cancel = default);
+    Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default);
+    Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token, CancellationToken cancel = default);
     Task<IReadOnlyList<LibrarySummary>> ListLibraries(string token);
     Task<JsonObject> ShelfReplacements(string library, string component, double tolerance, int page, string token);
     Task<JsonObject> AssemblyGap(string library, string assembly, int after, string token);
@@ -131,10 +131,10 @@ public interface IToolsApi
     Task<Library> RemoveFromLibrary(string id, IReadOnlyList<LibraryEntry> items, string token);
     Task<Library> RenameLibrary(string id, string name, string token);
     Task DeleteLibrary(string id, string token);
-    Task<LibraryExport> ExportLibrary(string id, string token);
-    Task<ToolListExport> ExportToolList(string id, string token);
+    Task<LibraryExport> ExportLibrary(string id, string token, CancellationToken cancel = default);
+    Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default);
     Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token);
-    Task<DownloadedFile> ExportAssembly(string library, string assembly, string token);
+    Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default);
 }
 
 public class ToolsApi : IToolsApi
@@ -232,13 +232,13 @@ public class ToolsApi : IToolsApi
         GetOrNull<CuttingData>($"/components/{Esc(id)}/cutting", token);
 
     public Task<JsonObject?> GetComponentAnalogs(string id, double? diameterToleranceMm, bool? differentMaker,
-        int page, int size, string token) =>
+        int page, int size, string token, CancellationToken cancel = default) =>
         GetOrNull<JsonObject>($"/components/{Esc(id)}/analogs" + Params(
             ("diameterToleranceMm", diameterToleranceMm), ("differentMaker", differentMaker),
-            ("page", page), ("size", size)), token);
+            ("page", page), ("size", size)), token, cancel);
 
-    public Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token) =>
-        Send<JsonObject>(HttpMethod.Post, "/components/bulk-lookup", token, new { articles });
+    public Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token, CancellationToken cancel = default) =>
+        Send<JsonObject>(HttpMethod.Post, "/components/bulk-lookup", token, new { articles }, cancel);
 
     public Task<JsonObject?> GetCuttingStats(string id, string token) =>
         GetOrNull<JsonObject>($"/components/{Esc(id)}/cutting-stats", token);
@@ -271,17 +271,17 @@ public class ToolsApi : IToolsApi
     }
 
     public async Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom,
-                                         string token)
+                                         string token, CancellationToken cancel = default)
     {
-        var response = await SendForFile(HttpMethod.Post, "/pull", token, new { name, ids, custom });
+        var response = await SendForFile(HttpMethod.Post, "/pull", token, new { name, ids, custom }, cancel);
         var leftOut = NotInTheKit(response);
         return new KitExport(await FileOf(response, name + ".mKit"), leftOut);
     }
 
     /** The count comes as X-Left-Out, read before FileOf lets the answer go. */
-    public async Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token)
+    public async Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default)
     {
-        var response = await SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids });
+        var response = await SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids }, cancel);
         int leftOut = response.Headers.TryGetValues("X-Left-Out", out var values)
                       && int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
             ? n
@@ -301,8 +301,8 @@ public class ToolsApi : IToolsApi
         }
     }
 
-    public async Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token) =>
-        await FileOf(await SendForFile(HttpMethod.Post, "/custom-tool", token, spec), (spec.Name ?? "Custom tool") + ".mKit");
+    public async Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token, CancellationToken cancel = default) =>
+        await FileOf(await SendForFile(HttpMethod.Post, "/custom-tool", token, spec, cancel), (spec.Name ?? "Custom tool") + ".mKit");
 
     public Task<IReadOnlyList<LibrarySummary>> ListLibraries(string token) =>
         Get<IReadOnlyList<LibrarySummary>>("/me/libraries", token);
@@ -331,17 +331,17 @@ public class ToolsApi : IToolsApi
         await EnsureOk(response);
     }
 
-    public async Task<LibraryExport> ExportLibrary(string id, string token)
+    public async Task<LibraryExport> ExportLibrary(string id, string token, CancellationToken cancel = default)
     {
-        var response = await SendForFile(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/pull", token, new { });
+        var response = await SendForFile(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/pull", token, new { }, cancel);
         int? missing = Count(response, "X-Missing");
         var leftOut = NotInTheKit(response);
         return new LibraryExport(await FileOf(response, "Library.mKit"), missing, leftOut);
     }
 
-    public async Task<ToolListExport> ExportToolList(string id, string token)
+    public async Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default)
     {
-        var response = await SendForFile(HttpMethod.Get, "/me/libraries/" + Esc(id) + "/tools.tom", token);
+        var response = await SendForFile(HttpMethod.Get, "/me/libraries/" + Esc(id) + "/tools.tom", token, cancel: cancel);
         int? exported = Count(response, "X-Exported"), leftOut = Count(response, "X-Left-Out");
         return new ToolListExport(await FileOf(response, "Tools.tom"), exported, leftOut);
     }
@@ -374,58 +374,63 @@ public class ToolsApi : IToolsApi
     public Task<JsonObject> FindMills(string operation, double widthMm, double depthMm, double? innerRadiusMm, string material,
         string? spindle, int page, int size, string token) => Get<JsonObject>("/mills" + Params(("operation",operation),("width",widthMm),
         ("depth",depthMm),("innerRadius",innerRadiusMm),("material",material),("spindle",spindle),("cursor",page),("size",size)),token);
-    public async Task<DownloadedFile> ExportMill(string componentId, string? libraryId, string? assemblyId, string token) =>
-        await FileOf(await SendForFile(HttpMethod.Get,$"/mills/{Esc(componentId)}/tool.sc12tool"+Params(("library",libraryId),("assembly",assemblyId)),token),"Mill.sc12tool");
+    public async Task<DownloadedFile> ExportMill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default) =>
+        await FileOf(await SendForFile(HttpMethod.Get,$"/mills/{Esc(componentId)}/tool.sc12tool"+Params(("library",libraryId),("assembly",assemblyId)),token,cancel:cancel),"Mill.sc12tool");
 
-    public async Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token) =>
+    public async Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default) =>
         await FileOf(await SendForFile(HttpMethod.Get, $"/drills/{Esc(componentId)}/tool.sc12tool"
-            + Params(("library", libraryId), ("assembly", assemblyId)), token), "Drill.sc12tool");
+            + Params(("library", libraryId), ("assembly", assemblyId)), token, cancel: cancel), "Drill.sc12tool");
 
-    public async Task<DownloadedFile> ExportAssembly(string library, string assembly, string token) =>
-        await FileOf(await SendForFile(HttpMethod.Get, $"/me/libraries/{Esc(library)}/assemblies/{Esc(assembly)}/tool.sc12tool", token), "Tool.sc12tool");
+    public async Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default) =>
+        await FileOf(await SendForFile(HttpMethod.Get, $"/me/libraries/{Esc(library)}/assemblies/{Esc(assembly)}/tool.sc12tool", token, cancel: cancel), "Tool.sc12tool");
 
     // ------------------------------------------------------------------ plumbing
 
-    private Task<HttpResponseMessage> Send(HttpMethod method, string path, string token, object? body = null) =>
-        Send(method, path, token, body, HttpCompletionOption.ResponseContentRead);
+    private Task<HttpResponseMessage> Send(HttpMethod method, string path, string token, object? body = null, CancellationToken cancel = default) =>
+        Send(method, path, token, body, HttpCompletionOption.ResponseContentRead, cancel);
 
     /** A request whose answer is a file: its body is left unread, for FileOf to measure before it reads it. */
-    private Task<HttpResponseMessage> SendForFile(HttpMethod method, string path, string token, object? body = null) =>
-        Send(method, path, token, body, HttpCompletionOption.ResponseHeadersRead);
+    private Task<HttpResponseMessage> SendForFile(HttpMethod method, string path, string token, object? body = null, CancellationToken cancel = default) =>
+        Send(method, path, token, body, HttpCompletionOption.ResponseHeadersRead, cancel);
 
     /**
      * The answer to a request. For everybody together the site runs two analog searches, two list lookups and two builds of
      * a file at a time: one it turns away (429) it has not begun, so that is sent again when it says, or in five seconds.
-     * After three more tries, or where it asks for over 30 s, that refusal is the answer.
+     * After three more tries, or where the waits would come to over 30 s in all, that refusal is the answer. cancel: nobody
+     * waits for the answer any more, and nothing is asked again, for that would take the place of somebody who does.
      */
     private async Task<HttpResponseMessage> Send(HttpMethod method, string path, string token, object? body,
-                                                 HttpCompletionOption completion)
+                                                 HttpCompletionOption completion, CancellationToken cancel)
     {
+        var waited = TimeSpan.Zero;
         for (int attempt = 0; ; attempt++)
         {
-            var response = await SendOnce(method, path, token, body, completion);
+            var response = await SendOnce(method, path, token, body, completion, cancel);
             if (response.StatusCode != HttpStatusCode.TooManyRequests || attempt >= 3) return response;
             var retry = response.Headers.RetryAfter;
             var delay = retry?.Delta ?? (retry?.Date - Clock.GetUtcNow()) ?? TimeSpan.FromSeconds(5);
-            if (delay > TimeSpan.FromSeconds(30)) return response;
+            if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
+            waited += delay;
+            if (waited > TimeSpan.FromSeconds(30)) return response;
             response.Dispose();
-            await Task.Delay(delay > TimeSpan.Zero ? delay : TimeSpan.Zero, Clock);
+            await Task.Delay(delay, Clock, cancel);
         }
     }
 
     private async Task<HttpResponseMessage> SendOnce(HttpMethod method, string path, string token, object? body,
-                                                     HttpCompletionOption completion)
+                                                     HttpCompletionOption completion, CancellationToken cancel)
     {
         using var request = new HttpRequestMessage(method, _api + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body != null) request.Content = JsonContent.Create(body, body.GetType(), options: Json);
-        using var timeout = new CancellationTokenSource(path == "/pull/gtc" ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(1));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        timeout.CancelAfter(path == "/pull/gtc" ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(1));
         return await _http.SendAsync(request, completion, timeout.Token);
     }
 
-    private async Task<T> Send<T>(HttpMethod method, string path, string token, object body)
+    private async Task<T> Send<T>(HttpMethod method, string path, string token, object body, CancellationToken cancel = default)
     {
-        using var response = await Send(method, path, token, body);
+        using var response = await Send(method, path, token, body, cancel);
         await EnsureOk(response);
         return await Read<T>(response) ?? throw new UnreadableAnswerException(null);
     }
@@ -437,9 +442,9 @@ public class ToolsApi : IToolsApi
         return await Read<T>(response) ?? throw new UnreadableAnswerException(null);
     }
 
-    private async Task<T?> GetOrNull<T>(string path, string token) where T : class
+    private async Task<T?> GetOrNull<T>(string path, string token, CancellationToken cancel = default) where T : class
     {
-        using var response = await Send(HttpMethod.Get, path, token);
+        using var response = await Send(HttpMethod.Get, path, token, cancel: cancel);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         await EnsureOk(response);
         return await Read<T>(response);

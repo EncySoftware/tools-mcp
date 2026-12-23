@@ -151,6 +151,59 @@ public sealed class ManualClock(DateTimeOffset start) : TimeProvider
     public override DateTimeOffset GetUtcNow() => Now;
 }
 
+/** A clock that stands until the test moves it on: what waits by it wakes when its time has come, and what gives up is gone from it. */
+public sealed class StandingClock : TimeProvider
+{
+    private sealed class Alarm(StandingClock clock, Action ring, DateTimeOffset due) : ITimer
+    {
+        public DateTimeOffset Due => due;
+        public void Ring() => ring();
+        public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        public void Dispose() { lock (clock._alarms) clock._alarms.Remove(this); }
+        public ValueTask DisposeAsync() { Dispose(); return default; }
+    }
+
+    private readonly List<Alarm> _alarms = [];
+    private DateTimeOffset _now = new(2026, 12, 22, 9, 0, 0, TimeSpan.Zero);
+    public override DateTimeOffset GetUtcNow() => _now;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var alarm = new Alarm(this, () => callback(state), _now + dueTime);
+        lock (_alarms) _alarms.Add(alarm);
+        return alarm;
+    }
+
+    /** Until so many wait by this clock. */
+    public async Task Waiting(int count)
+    {
+        for (int tries = 0; tries < 500; tries++, await Task.Delay(10))
+            lock (_alarms) if (_alarms.Count == count) return;
+        throw new TimeoutException($"{_alarms.Count} wait by the clock, not {count}.");
+    }
+
+    public void Pass(double seconds)
+    {
+        var end = _now.AddSeconds(seconds);
+        while (Next(end) is { } alarm)
+        {
+            _now = alarm.Due;
+            alarm.Ring();
+        }
+        _now = end;
+    }
+
+    private Alarm? Next(DateTimeOffset end)
+    {
+        lock (_alarms)
+        {
+            var next = _alarms.Where(a => a.Due <= end).MinBy(a => a.Due);
+            if (next != null) _alarms.Remove(next);
+            return next;
+        }
+    }
+}
+
 /** A clock on which every wait is over at once: it moves on by the wait, and keeps it. */
 public sealed class QuickClock : TimeProvider
 {

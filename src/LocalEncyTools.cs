@@ -100,7 +100,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(libraryId) is not { } id) return Ids.NotALibrary(libraryId);
-            var shelf = await LibraryTools.BuildShelfGtc(api, id, token);
+            var shelf = await LibraryTools.BuildShelfGtc(api, id, token, cancellationToken);
             using var package = shelf.Package;
             var file = await SavedFiles.Save(package, null);
             var result = await ImportProjectGtc(processId, projectPath, file, magazine, cancellationToken);
@@ -278,7 +278,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             if (string.IsNullOrWhiteSpace(projectPath)) return "ERROR: specify the project. " + ApprovedWrites.Unsaved;
             if (!Guid.TryParse(operationId, out _) || !TryWarehouseIds(libraryId, assemblyId, out var library, out var assembly))
                 return "ERROR: specify the selected project and operation, and both warehouse IDs or neither.";
-            var file = mill ? await api.ExportMill(cid, library, assembly, token) : await api.ExportDrill(cid, library, assembly, token);
+            var file = mill ? await api.ExportMill(cid, library, assembly, token, cancellationToken) : await api.ExportDrill(cid, library, assembly, token, cancellationToken);
             var path = DrillFileCache.Store(file.Bytes);
             return await Write(mill ? "mill-assign" : "drill-assign", processId, [projectPath, operationId, path], new(operationId, "notApplied"), cancellationToken);
         });

@@ -125,12 +125,13 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         "far as measured. In ENCY: Tools, Load existing tool list.")]
     public Task<string> ExportToolList(
         [Description("The library's id")] string id,
-        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>
+        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             _files.Check(folder);
             if (Ids.Of(id) is not { } lid) return Ids.NotALibrary(id);
-            var export = await api.ExportToolList(lid, token);
+            var export = await api.ExportToolList(lid, token, cancellationToken);
             string counts = (export.Exported, export.LeftOut) switch
             {
                 (int saved, int omitted) => $"Exported {saved} of {saved + omitted} assemblies; {omitted} omitted.",
@@ -186,13 +187,14 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     [McpServerTool(Name = "export_assembly"), Description(
         "Saves one assembly as an ENCY .sc12tool file. Get the library id and assembly id from list_libraries and show_library.")]
     public Task<string> ExportAssembly(string libraryId, string assemblyId,
-        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>
+        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(libraryId) is not { } lib) return Ids.NotALibrary(libraryId);
             if (Ids.Of(assemblyId) is not { } aid) return $"ERROR: '{assemblyId}' is not an assembly id - see show_library";
             _files.Check(folder);
-            return _files.Deliver(await api.ExportAssembly(lib, aid, token), folder);
+            return _files.Deliver(await api.ExportAssembly(lib, aid, token, cancellationToken), folder);
         });
 
     [McpServerTool(Name = "remove_from_library"), Description(
@@ -261,17 +263,18 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         "Builds one GTC zip from the catalogue parts in a shelf's saved assemblies, like Tools catalogue → Add to project. Says how many parts it left out and why: loose components are not in it. Gives a download or local file; use import_project_gtc locally or Equipment → Load GTC in ENCY.")]
     public Task<string> ExportShelfGtc(
         [Description("The library's id")] string id,
-        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>
+        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(id) is not { } lid) return Ids.NotALibrary(id);
             _files.Check(folder);
-            var shelf = await BuildShelfGtc(api, lid, token);
+            var shelf = await BuildShelfGtc(api, lid, token, cancellationToken);
             using var package = shelf.Package;
             return $"{await _files.Deliver(package, folder)}. {shelf.Summary} " + BuildTools.GtcHint;
         });
 
-    internal static async Task<(GtcPackage Package, string Summary)> BuildShelfGtc(IToolsApi api, string id, string token)
+    internal static async Task<(GtcPackage Package, string Summary)> BuildShelfGtc(IToolsApi api, string id, string token, CancellationToken cancel = default)
     {
         var library = await api.GetLibrary(id, token) ?? throw new ArgumentException($"No library {id}.");
         var parts = library.Items.Where(i => i.Assembly != null).SelectMany(i => i.Assembly!.Parts).ToList();
@@ -280,7 +283,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         if (ids.Count == 0)
             throw new ArgumentException("The saved assemblies have no available catalogue components." + NotPackaged(library, ids, 0));
         if (ids.Count > 500) throw new ArgumentException("A GTC package holds at most 500 distinct components.");
-        var gtc = await api.BuildGtcPackage(library.Name, ids, token);
+        var gtc = await api.BuildGtcPackage(library.Name, ids, token, cancel);
         return (gtc, $"Packaged {ids.Count - gtc.LeftOut}/{ids.Count} catalogue components of its assemblies."
                      + NotPackaged(library, ids, gtc.LeftOut) + gtc.ModelNotice);
     }
@@ -312,12 +315,13 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         "the library in ENCY through the extension.")]
     public Task<string> ExportLibrary(
         [Description("The library's id")] string id,
-        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>
+        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             _files.Check(folder);
             if (Ids.Of(id) is not { } lid) return Ids.NotALibrary(id);
-            var export = await api.ExportLibrary(lid, token);
+            var export = await api.ExportLibrary(lid, token, cancellationToken);
             string missing = export.Missing switch
             {
                 null => "The server did not report whether any part is missing from the file. ",

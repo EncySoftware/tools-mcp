@@ -78,11 +78,14 @@ public sealed class LiveWriteToolsTests : IDisposable
 
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
-            "ExportMill" or "ExportDrill" => Task.FromResult(new DownloadedFile("tool.sc12tool", Files)),
-            "BuildGtcPackage" => Task.FromResult(new GtcPackage(new HttpResponseMessage { Content = new ByteArrayContent(Package()) }, Shelf + "-gtc.zip", 1, 0)),
+            "ExportMill" or "ExportDrill" => Made(args!, () => new DownloadedFile("tool.sc12tool", Files)),
+            "BuildGtcPackage" => Made(args!, () => new GtcPackage(new HttpResponseMessage { Content = new ByteArrayContent(Package()) }, Shelf + "-gtc.zip", 1, 0)),
             "ReviewCutting" => Task.FromResult(Review),
             _ => method.Invoke(Site, args)
         };
+
+        private static Task<T> Made<T>(object?[] args, Func<T> file) =>
+            args.OfType<CancellationToken>().Single() is { IsCancellationRequested: true } cancelled ? Task.FromCanceled<T>(cancelled) : Task.FromResult(file());
 
         private static byte[] Package()
         {
@@ -257,6 +260,18 @@ public sealed class LiveWriteToolsTests : IDisposable
         Assert.Empty(worked["writes"]!.AsArray());
         Assert.Equal("notApplied", (string?)reply["status"]);
         Assert.Equal("The call was cancelled. Nothing was written.", (string?)reply["detail"]);
+    }
+
+    /** The file for these three comes from the site first: a call given up by then goes no further. */
+    [Theory]
+    [InlineData("assign_operation_mill")]
+    [InlineData("assign_operation_drill")]
+    [InlineData("install_shelf_in_project")]
+    public async Task ACallCancelledBeforeItsFileCameStartsNothing(string tool)
+    {
+        Environment.SetEnvironmentVariable(Answer, "yes");
+        Assert.StartsWith("ERROR: tools.encycam.com did not answer", await Call(tool, new CancellationToken(canceled: true)));
+        Assert.False(File.Exists(Path.Combine(_folder, "worker.json")));
     }
 
     /** ENCY goes on with a write it has begun, whatever becomes of the worker: only the project can tell how it ended. */

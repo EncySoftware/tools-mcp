@@ -343,6 +343,69 @@ public class AdvancedCatalogueRegressionTests
         Assert.Equal([TimeSpan.FromSeconds(25)], clock.Waits);
     }
 
+    /** Fewer articles would not have helped: none of them was asked for. */
+    [Fact]
+    public async Task BulkLookupSaysThatTheSignInTookItsTime()
+    {
+        var clock = new QuickClock();
+        string reply = await new AdvancedTools(_api, new FakeTokens(asked: () => clock.Now += TimeSpan.FromSeconds(45))) { Clock = clock }
+            .BulkLookupArticles(["R390", "2P340"]);
+        Assert.Equal("ERROR: the sign-in alone took the 45 seconds that one call has, so nothing was looked for. Call bulk_lookup_articles again.", reply);
+        Assert.Empty(_api.BulkRequests);
+    }
+
+    /** The agent asks again after the reply, and two at a time is all the site takes: the wait for a busy site ends with the call, and so does a request. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BulkLookupLeavesNoRequestBehind(bool cancelled)
+    {
+        var clock = new StandingClock();
+        var busy = new StubHandler().OnReply("POST", "/api/components/bulk-lookup", () =>
+        {
+            var refusal = new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests);
+            refusal.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(10));
+            return refusal;
+        });
+        var silent = new StubHandler { Silent = true };
+        foreach (var site in new[] { busy, silent })
+        {
+            using var client = new CancellationTokenSource();
+            var api = new ToolsApi(new HttpClient(site), "https://tools.test/api") { Clock = clock };
+            // of the 45 seconds the sign-in leaves 5, half of what a busy site asks for
+            var reply = new AdvancedTools(api, new FakeTokens(asked: () => clock.Pass(40))) { Clock = clock }.BulkLookupArticles(["R390"], client.Token);
+            await clock.Waiting(site == busy ? 2 : 1);
+            Assert.False(site.Requests.Single().GivenUp.IsCancellationRequested);
+
+            if (cancelled) await client.CancelAsync();
+            else clock.Pass(5);
+
+            Assert.StartsWith(cancelled ? "ERROR: tools.encycam.com did not answer" : "ERROR: no answer within 45 seconds", await reply.WaitAsync(TimeSpan.FromSeconds(10)));
+            await clock.Waiting(0);
+            if (site == silent) Assert.True(site.Requests.Single().GivenUp.IsCancellationRequested);
+            Assert.Single(site.Requests);
+        }
+    }
+
+    /** What is asked for after the first request ends in the same way. */
+    [Fact]
+    public async Task BulkLookupLeavesNoneOfItsLaterRequestsBehindEither()
+    {
+        var clock = new StandingClock();
+        var stub = new StubHandler();
+        stub.OnReply("POST", "/api/components/bulk-lookup", () => stub.Requests.Count == 1 ? LookedUp(stub) : new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests));
+        var api = new ToolsApi(new HttpClient(stub), "https://tools.test/api") { Clock = clock };
+        var reply = new AdvancedTools(api, new FakeTokens(asked: () => clock.Pass(42))) { Clock = clock }
+            .BulkLookupArticles([.. Enumerable.Range(1, 16).Select(i => $"GONE-{i}")]);
+        await clock.Waiting(2);
+
+        clock.Pass(3);
+
+        Assert.EndsWith("Not searched: GONE-16 - one call looks for 45 seconds at most. Call bulk_lookup_articles again with these only.", await reply.WaitAsync(TimeSpan.FromSeconds(10)));
+        await clock.Waiting(0);
+        Assert.Equal(2, stub.Requests.Count);
+    }
+
     /** One "too many" in the middle used to end the search: the client waits it out, and the list is looked for to its end. */
     [Fact]
     public async Task BulkLookupGoesOnWhereTheSiteWasBusyForAMoment()

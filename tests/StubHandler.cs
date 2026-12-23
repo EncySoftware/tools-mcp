@@ -4,8 +4,11 @@ using ToolsMcp;
 /** tools.encycam.com in a box: canned answers by "METHOD /path", and every request kept with its token and body. */
 internal sealed class StubHandler : HttpMessageHandler
 {
-    public sealed record Seen(HttpMethod Method, Uri Uri, string? Authorization, string? Body);
+    /** GivenUp: cancelled once the sender no longer waits for the answer. */
+    public sealed record Seen(HttpMethod Method, Uri Uri, string? Authorization, string? Body, CancellationToken GivenUp);
 
+    /** A site that takes requests and answers none. */
+    public bool Silent { get; init; }
     public List<Seen> Requests { get; } = new();
     private readonly Dictionary<string, Func<HttpResponseMessage>> _answers = new();
 
@@ -45,8 +48,10 @@ internal sealed class StubHandler : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested(); // as the real one: what is given up before it is sent is not sent
         string? body = request.Content == null ? null : await request.Content.ReadAsStringAsync(ct);
-        Requests.Add(new Seen(request.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), body));
+        Requests.Add(new Seen(request.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), body, ct));
+        if (Silent) await Task.Delay(Timeout.Infinite, ct);
         return _answers.TryGetValue(request.Method.Method + " " + request.RequestUri!.AbsolutePath, out var answer)
             ? answer()
             : new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("""{"status":404,"message":"no such route in the stub"}""") };

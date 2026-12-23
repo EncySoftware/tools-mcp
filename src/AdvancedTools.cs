@@ -42,7 +42,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         [Description("Allowed cutting diameter tolerance in mm (default 0.2, capped at 2)")] double diameterToleranceMm = 0.2,
         [Description("Only return analogs from a different maker (default true)")] bool differentMaker = true,
         [Description("Page index, 0 to 100")] int page = 0,
-        [Description("Rows per page, 1 to 50 (default 20)")] int size = 20) =>
+        [Description("Rows per page, 1 to 50 (default 20)")] int size = 20,
+        CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(id) is not { } cid) return Ids.NotAComponent(id);
@@ -52,7 +53,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             int clampedSize = Math.Clamp(size, 1, SearchTools.MaxPageSize);
             double tolerance = Math.Min(diameterToleranceMm, MaxToleranceMm);
 
-            var data = await api.GetComponentAnalogs(cid, tolerance, differentMaker, page, clampedSize, token);
+            var data = await api.GetComponentAnalogs(cid, tolerance, differentMaker, page, clampedSize, token, cancellationToken);
             if (data == null) return NoComponent(cid);
 
             // Older replies omit the paging fields. When supplied, the server's actual
@@ -143,10 +144,10 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
     public Task<string> BulkLookupArticles(
         [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list. " +
             "An article with a comma of its own goes in double quotes.")]
-        string[] articles) => BulkLookup(articles, Clock.GetUtcNow() + LookupLimit);
+        string[] articles, CancellationToken cancellationToken = default) => BulkLookup(articles, Clock.GetUtcNow() + LookupLimit, cancellationToken);
 
     /** Until when the reply has to be there. The sign-in may have to be renewed first, and the client waits for that too. */
-    private Task<string> BulkLookup(string[] articles, DateTimeOffset until) =>
+    private Task<string> BulkLookup(string[] articles, DateTimeOffset until, CancellationToken cancellationToken) =>
         Replies.WithToken(tokens, async token =>
         {
             var normalized = NormalizeArticles(articles);
@@ -158,13 +159,11 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (normalized.Any(article => article.Length > MaxArticleLength))
                 return $"ERROR: each article number must be at most {MaxArticleLength} characters long";
 
+            if (Clock.GetUtcNow() >= until)
+                return $"ERROR: the sign-in alone took the {LookupSeconds} seconds that one call has, so nothing was looked for. Call bulk_lookup_articles again.";
+
             JsonObject data;
-            try
-            {
-                var left = until - Clock.GetUtcNow();
-                if (left <= TimeSpan.Zero) throw new TimeoutException();
-                data = await api.BulkLookupArticles(normalized, token).WaitAsync(left, Clock);
-            }
+            try { data = await Ask(normalized, until, token, cancellationToken); }
             catch (TimeoutException)
             {
                 return $"ERROR: no answer within {LookupSeconds} seconds: "
@@ -180,7 +179,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (Arr(data, "results", "items") is { } results)
             {
                 var rows = ObjectsOf(results);
-                whyNotSearched = await LookForTheRest(rows, until, token);
+                whyNotSearched = await LookForTheRest(rows, until, token, cancellationToken);
                 foreach (var row in rows)
                 {
                     string article = ArticleOf(row);
@@ -290,10 +289,23 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         });
 
     /**
+     * The site's answer to a list, or a TimeoutException where it has not come by then. A request that is not waited for
+     * any longer ends here, also while it waits for a busy site: the agent asks again, and the site takes two at a time.
+     */
+    private async Task<JsonObject> Ask(IReadOnlyList<string> articles, DateTimeOffset until, string token, CancellationToken cancellationToken)
+    {
+        var left = until - Clock.GetUtcNow();
+        if (left <= TimeSpan.Zero) throw new TimeoutException();
+        using var asking = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try { return await api.BulkLookupArticles(articles, token, asking.Token).WaitAsync(left, Clock, cancellationToken); }
+        finally { asking.Cancel(); }
+    }
+
+    /**
      * Asks again for the articles the site did not look for, a request's worth at a time, and puts each answer in its
      * row. Where a request fails or the time is up it stops and says why: what is found by then is worth more than an error.
      */
-    private async Task<string?> LookForTheRest(List<JsonObject> rows, DateTimeOffset until, string token)
+    private async Task<string?> LookForTheRest(List<JsonObject> rows, DateTimeOffset until, string token, CancellationToken cancellationToken)
     {
         // An older site answered "not_found" for these as well. There the place in the list tells: it looked for the
         // first 15 that are no exact match, and for none after them.
@@ -308,10 +320,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         for (int i = 0; i < rows.Count; i++) places.TryAdd(ArticleOf(rows[i]), i);
         foreach (string[] batch in rows.Where(r => StatusOf(r) == NotSearched).Select(ArticleOf).ToList().Chunk(MaxInexactPerRequest))
         {
-            var left = until - Clock.GetUtcNow();
-            if (left <= TimeSpan.Zero) return TimeIsUp;
             JsonObject answer;
-            try { answer = await api.BulkLookupArticles(batch, token).WaitAsync(left, Clock); }
+            try { answer = await Ask(batch, until, token, cancellationToken); }
             catch (TimeoutException) { return TimeIsUp; }
             catch (ToolsHttpException e) { return Replies.Reason(e); }
             catch (UnreadableAnswerException e) { return e.Message; }

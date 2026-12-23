@@ -67,14 +67,15 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
         [Description("The kit's name")] string name,
         [Description("The components' ids, from find_components")] string[] componentIds,
         [Description("Custom drills and end mills to add")] CustomToolInput[]? customTools = null,
-        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>
+        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             _files.Check(folder);
             var (ids, bad) = Ids.All(componentIds);
             if (bad != null) return Ids.NotAComponent(bad);
             var custom = (customTools ?? []).Select(t => t.ToCustomTool()).ToList();
-            var kit = await api.BuildKit(name, ids, custom, token);
+            var kit = await api.BuildKit(name, ids, custom, token, cancellationToken);
             string leftOut = NotInTheFile(kit.LeftOut);
             return $"{_files.Deliver(kit.File, folder)} - {ids.Count} components and {custom.Count} custom tools"
                    + (leftOut.Length > 0 ? " asked for. " : ". ") + leftOut + ImportHint;
@@ -101,13 +102,14 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
     public Task<string> BuildGtcPackage(
         [Description("The package's name")] string name,
         [Description("The components' ids, from find_components")] string[] componentIds,
-        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>
+        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             _files.Check(folder);
             var (ids, bad) = Ids.All(componentIds);
             if (bad != null) return Ids.NotAComponent(bad);
-            using var package = await api.BuildGtcPackage(name, ids, token);
+            using var package = await api.BuildGtcPackage(name, ids, token, cancellationToken);
             int picked = ids.Distinct().Count();
             string what = package.LeftOut > 0
                 ? $"a GTC package of {picked - package.LeftOut} of the {picked} parts; {package.LeftOut} "
@@ -134,14 +136,15 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
         [Description("A tap's pitch, mm; a metric tap takes its coarse pitch when left out")] double? pitchMm = null,
         [Description("The diameter as a setup sheet writes it: 1/4in, #7, F, 6.8mm")] string? size = null,
         [Description("A tap's thread: M10, M10x1.25, 1/4-20 UNC, #10-32")] string? thread = null,
-        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null) =>
+        [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             _files.Check(folder);
             if (lengthMm is not { } length) return "ERROR: give the tool's lengthMm, its overall length";
             var tool = new CustomToolInput(family, diameterMm, length, shankDiameterMm, name, cornerRadiusMm, angleDeg,
                 pitchMm, size, thread).ToCustomTool();
-            var file = await api.BuildCustomTool(tool, token);
+            var file = await api.BuildCustomTool(tool, token, cancellationToken);
             return $"{_files.Deliver(file, folder)}. " + ImportHint;
         });
 }
