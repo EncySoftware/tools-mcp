@@ -18,7 +18,11 @@ internal sealed record PlannedWrite(string? OperationId, string Name, string Sta
 }
 
 /// <summary>What the project shows of a change: made, not made, or neither the one nor the other, and what there is to say about it.</summary>
-internal sealed record Finding(bool? Made, string? Detail = null);
+internal sealed record Finding(bool? Made, string? Detail = null)
+{
+    /// <summary>Nothing in the project can tell whether it was made.</summary>
+    public bool Open { get; init; }
+}
 
 /// <summary>What a worker talks through: the pipes to the server, and the window on the person's desktop with its language.</summary>
 internal sealed record WorkerDesk(TextReader In, TextWriter Out, TextWriter Error, ApprovalWords Words,
@@ -107,7 +111,8 @@ internal static class ApprovedWrites
     private static ChangeOutcome Judged(PlannedWrite now, ChangeOutcome begun, Func<PlannedWrite, string, Finding>? judge, bool atRest, string? error)
     {
         if (Unreadable(now)) return Unknown(begun, error ?? Why(now));
-        var (made, detail) = (judge ?? ByState)(now, begun.Before!);
+        var found = (judge ?? ByState)(now, begun.Before!);
+        var (made, detail) = found;
         string? speeds = made switch {
             true => detail == null ? begun.Speeds?.Overwritten(now.Speeds) : null, // a judge with something to say has spoken of them
             false when atRest => null, // they are still there
@@ -121,7 +126,7 @@ internal static class ApprovedWrites
             true => Is(error == null ? "applied" : "appliedWithWarning"),
             // what a change that was not made has left behind is more than nothing
             false => Is(error == null && detail == null ? "notApplied" : "failed"),
-            null => Is(error == null ? "stateUnknown" : "changedUnexpectedly")
+            null => Is(error == null || found.Open ? "stateUnknown" : "changedUnexpectedly")
         };
     }
 

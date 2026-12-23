@@ -226,8 +226,15 @@ internal static partial class EncyIpc
     private static readonly string[] ToolValues = ["Properties.Diameter", "Properties.Length", "Properties.WorkingLength", "Properties.ShoulderLength",
         "Properties.ShankDiameter", "Properties.TeethCount", "Properties.HolderName", "AxialOverhang"];
 
+    // What a person sets in a tool by hand and loses with the tool. Each value is a question to ENCY, so they are asked only of a tool that the import can replace.
+    private static readonly string[] SetByHand = ["Properties.Radius", "Properties.EndRadius", "Properties.EndDiameter", "Properties.Angle", "Properties.ShapeLength",
+        "Properties.ShankTaperAngle", "Properties.MinCutDiameter", "Properties.ThreadPitch", "Properties.Hand", "Properties.ToolMaterial", "Properties.Construction",
+        "Properties.Toolings(0).ToolingPoint", "Properties.Toolings(0).DeltaZ", "Properties.Toolings(0).LengthCorrector", "Properties.Toolings(0).RadiusCorrector",
+        "Properties.Toolings(1).LengthCorrector", "Properties.Toolings(1).RadiusCorrector", "MaxPlungeAngle", "MountingAngle", "Durability", "ToolNotes"];
+
     /// <summary>The tools of the project's list, each with a digest of what an import can change in it.</summary>
-    private static List<ToolInList> ToolList(Handle project)
+    /// <param name="replaceable">Whether the import can put its tool in the place of this one.</param>
+    private static List<ToolInList> ToolList(Handle project, Func<ToolBinding, bool> replaceable)
     {
         var tools = project.Object("get_ToolsList");
         var list = new List<ToolInList>();
@@ -236,8 +243,8 @@ internal static partial class EncyIpc
             var tool = tools.Object("get_ToolInfo", i);
             var properties = tool.Object("get_ToolProperties");
             var binding = Binding(tool);
-            list.Add(new(binding, ProjectToolChangePlan.Digest(new { binding,
-                values = ToolValues.Select(key => Has(properties, key) ? properties.Text("GetCalculatedString", key) : null) }), []));
+            list.Add(new(binding, ProjectToolChangePlan.Digest(new { binding, values = (replaceable(binding) ? [.. ToolValues, .. SetByHand] : ToolValues)
+                .Select(key => Has(properties, key) ? properties.Text("GetCalculatedString", key) : null) }), []));
         }
         return list;
     }
@@ -272,7 +279,7 @@ internal static partial class EncyIpc
             var xml = op.Object("get_XMLProp");
             operation = op.Text("GetName");
             file = ToolFile.Read(fileName);
-            list = ToolList(project);
+            list = ToolList(project, Named);
             state = new(ListedTool(xml), Speeds(xml, units(id)), list.DistinctBy(t => t.Tool.Id).ToDictionary(t => t.Tool.Id, t => t.Digest));
             held = HeldTool(project, null, state.Tool);
             var sameName = list.Where(t => Named(t.Tool)).Select(t => t with { Operations = OperationsWith(project, t.Tool.Id) }).ToList();
@@ -313,8 +320,11 @@ internal static partial class EncyIpc
         {
             var before = JsonSerializer.Deserialize<ImportState>(earlier, AuditOutput.Json)!;
             var different = list.Where(t => !before.List.TryGetValue(t.Tool.Id, out var digest) || digest != t.Digest).ToList();
-            bool same = before.Tool == state!.Tool && OperationSpeeds.Same(before.Speeds, state.Speeds);
-            if (Named(held) && (!same || different.Any(t => t.Tool.Id == state.Tool))) return new(true, Changed(before));
+            bool another = before.Tool != state!.Tool, same = !another && OperationSpeeds.Same(before.Speeds, state.Speeds);
+            if (Named(held) && (another || different.Any(t => t.Tool.Id == state.Tool))) return new(true, Changed(before));
+            // Other speeds alone prove nothing: they can be the person's work of the same moments.
+            if (!another && list.Any(t => Named(t.Tool)) && !different.Any(t => Named(t.Tool)))
+                return new(null, "The project had a tool of this name before, and nothing that can be read in it shows whether ENCY has replaced it.") { Open = true };
             string? Left(string what, bool known) => string.Join("; ", different.Where(t => before.List.ContainsKey(t.Tool.Id) == known)
                 .Select(t => new ApprovalWords(false).Tool(t.Tool))) is { Length: > 0 } tools ? $"{what} in the project's tool list: {tools}." : null;
             string text = string.Join(' ', new[] { same ? null : ApprovedWrites.Neither, Left("New", false), Left("Changed", true) }.OfType<string>());
@@ -457,7 +467,7 @@ internal static partial class EncyIpc
                 : "The operation shows these values already, so nothing was written. ENCY did not tell whether it works with them: enter them once more in ENCY to be sure.",
             // The values stand in the operation as soon as they are set. ENCY works with them only after a call of its own.
             Judge = (now, before) => now.Now == before ? new(false) : now.Now == now.Wanted
-                ? new(null, "The operation shows the new speed and feed, but ENCY may not have taken them over. Repeat the request: it asks again if ENCY has not.")
+                ? new(null, "The operation shows the new speed and feed, but ENCY may not have taken them over. Repeat the request: it asks again if ENCY has not.") { Open = true }
                 : new(null, ApprovedWrites.Neither)
         };
     }

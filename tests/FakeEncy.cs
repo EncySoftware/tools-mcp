@@ -336,11 +336,15 @@ public sealed class FakeEncy
         public string Origin { get; init; } = "";
         public string Holder { get; set; } = "";
         public double Overhang { get; set; } = 100;
+        public double CornerRadius { get; set; }
+        /** The number of the tool, unless the person has set another one. */
+        public int? LengthCorrector { get; set; }
         /** The speed, feed and coolant ENCY keeps with the tool. Its API does not tell them either. */
         public Dictionary<string, object> Speeds { get; init; } = [];
 
-        /** The tool of a file with the same origin takes this one's place. The id and the number stay. */
-        internal void Become(ToolFile file) => (caption, type, diameter, Holder, Overhang) = (file.Name, file.Type, file.Diameter, file.Holder ?? "", 100);
+        /** The tool of a file with the same origin takes this one's place. The id and the number stay, what was set by hand is gone. */
+        internal void Become(ToolFile file) => (caption, type, diameter, Holder, Overhang, CornerRadius, LengthCorrector) =
+            (file.Name, file.Type, file.Diameter, file.Holder ?? "", 100, 0, null);
 
         public string get_ToolID() => id;
         public string get_ToolGUID() => guid;
@@ -350,7 +354,8 @@ public sealed class FakeEncy
         public int get_MagazineNumber() => 0;
         public int get_ToolNumber() => number;
         public Sizes get_ToolProperties() => new(new() { ["Properties.Diameter"] = diameter, ["Properties.Length"] = 100d, ["Properties.WorkingLength"] = reach,
-            ["Properties.ShoulderLength"] = reach, ["Properties.HolderName"] = Holder, ["AxialOverhang"] = Overhang });
+            ["Properties.ShoulderLength"] = reach, ["Properties.HolderName"] = Holder, ["AxialOverhang"] = Overhang,
+            ["Properties.Radius"] = CornerRadius, ["Properties.Toolings(0).LengthCorrector"] = LengthCorrector ?? number });
     }
 
     public sealed class Sizes(Dictionary<string, object> values)

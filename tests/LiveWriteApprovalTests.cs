@@ -284,6 +284,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     [InlineData("speed")]
     [InlineData("coolant")]
     [InlineData("overhang")]
+    [InlineData("corner radius")]
     [InlineData("operation")]
     public void WhatAnImportTakesAwayIsCheckedAgainBeforeTheWrite(string edited)
     {
@@ -293,6 +294,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
             if (edited == "speed") _ency.Operations[0].Values["ConditionsSection.Spindle.Speed.RPM"] = 5000d;
             if (edited == "coolant") _ency.Operations[0].Values["ConditionsSection.Coolant.Mist"] = true;
             if (edited == "overhang") _ency.Tools[^1].Overhang = 70;
+            if (edited == "corner radius") _ency.Tools[^1].CornerRadius = 0.8;
             if (edited == "operation") _ency.Operations[2].ToolId = "42";
             return true;
         }))!;
@@ -788,29 +790,85 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.EndsWith("It is there now, but ENCY may still be working on it.", (string?)outcome["detail"]);
     }
 
-    /** The usual retry of an agent. The tool keeps its id, so only what else has changed can tell. */
-    [Theory]
-    [InlineData("tool")]
-    [InlineData("speeds")]
-    public void TheSameToolOnceMoreIsKnownByWhatItChanged(string what)
+    /** The cutter has been in the project since an earlier import, as ENCY has made it then. */
+    private void ImportBeforeAndLeaveIt()
     {
         ImportBefore();
-        if (what == "speeds")
-        {
-            _ency.Tools[^1].Overhang = 100;
-            _ency.Operations[0].Set("ConditionsSection.Spindle.Speed.RPM", 5000d);
-        }
+        _ency.Tools[^1].Overhang = 100;
+    }
+
+    /** The usual retry of an agent. The tool keeps its id, so only what the person had set in it by hand can tell. */
+    [Theory]
+    [InlineData("overhang")]
+    [InlineData("corner radius")]
+    [InlineData("corrector")]
+    public void TheSameToolOnceMoreIsKnownByWhatItChanged(string what)
+    {
+        ImportBeforeAndLeaveIt();
+        if (what == "overhang") _ency.Tools[^1].Overhang = 62;
+        if (what == "corner radius") _ency.Tools[^1].CornerRadius = 0.8;
+        if (what == "corrector") _ency.Tools[^1].LengthCorrector = 31;
         var outcome = ReadAgain("mill-assign");
         Assert.Equal("applied", (string?)outcome["status"]);
-        Assert.Contains($"speed, feed and coolant were {(what == "speeds" ? 5000 : 200)} rpm · 200 mm/min · coolant 1 (Flood). They are now 200 rpm", (string?)outcome["detail"]);
+        Assert.Contains("speed, feed and coolant were 200 rpm · 200 mm/min · coolant 1 (Flood). They are now 200 rpm", (string?)outcome["detail"]);
         Assert.Contains($"also in Side finishing [{FakeEncy.Side}]", (string?)outcome["detail"]);
     }
 
-    /** The operation had a tool of this name before, so the name is no sign that the import was made. */
+    private const string Rpm = "ConditionsSection.Spindle.Speed.RPM";
+
+    /**
+     * The project had this tool before, and it shows no difference: ENCY has replaced it by its like, or has not done anything. Other speeds
+     * are no sign either. The import brings back those of the tool, and the person can have changed them in the same moments.
+     */
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void WhetherAToolWasReplacedByItsLikeIsLeftOpen(bool made, bool otherSpeeds)
+    {
+        void IsOpen(JsonNode outcome, string? error)
+        {
+            Assert.Equal("stateUnknown", (string?)outcome["status"]);
+            Assert.Equal((error == null ? "" : error + " ") + $"The operation's speed, feed and coolant were {(made && otherSpeeds ? 5000 : 200)} rpm · 200 mm/min · coolant 1 (Flood). "
+                + "The project had a tool of this name before, and nothing that can be read in it shows whether ENCY has replaced it.", (string?)outcome["detail"]);
+        }
+        void Before() => _ency.Operations[0].Set(Rpm, made && otherSpeeds ? 5000d : 200d);
+        void Meanwhile() { if (!made && otherSpeeds) _ency.Operations[0].Set(Rpm, 5000d); }
+
+        ImportBeforeAndLeaveIt();
+        Before();
+        _ency.Ignores = !made;
+        IsOpen(ReadAgain("mill-assign", Meanwhile), null);
+        Before();
+        _ency.OnWrite = _ => {
+            if (made) _ency.Operations[0].Set(Rpm, 200d);
+            Meanwhile();
+            throw new InvalidOperationException("Time is out.");
+        };
+        IsOpen(Outcome("mill-assign"), "Time is out.");
+    }
+
+    /** The operation cannot take the tool, and another one uses it. ENCY may have replaced it there. */
+    [Fact]
+    public void AToolThatStandsElsewhereIsNotCalledUntouched()
+    {
+        ImportBeforeAndLeaveIt();
+        _ency.Operations[0].ToolId = "41";
+        _ency.Refuses = true;
+        Assert.Equal("stateUnknown", (string?)ReadAgain("mill-assign")["status"]);
+        _ency.Tools[^1].CornerRadius = 0.8;
+        var outcome = ReadAgain("mill-assign");
+        Assert.Equal("failed", (string?)outcome["status"]);
+        Assert.Equal("Changed in the project's tool list: Walter MC326 12 · T#8 · ID 103.", (string?)outcome["detail"]);
+    }
+
+    /** ENCY gives a tool that it replaces the name from the file, so one that still has its old name was left alone. */
     [Fact]
     public void AnImportThatChangedNothingIsNotTakenForMade()
     {
-        ImportBefore();
+        ImportBeforeAndLeaveIt();
+        _toolName = "Walter MC326 12 long";
         _ency.OnWrite = _ => throw new InvalidOperationException("Time is out.");
         Assert.Equal("failed", (string?)Outcome("mill-assign")["status"]);
         _ency.OnWrite = null;
