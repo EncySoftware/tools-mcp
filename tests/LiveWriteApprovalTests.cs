@@ -497,6 +497,13 @@ public sealed class LiveWriteApprovalTests : IDisposable
     [InlineData("Walter MC326-12 WK40TF", "material, limits of the machine and the holder")]
     [InlineData("mc326-12", "material, limits of the machine and the holder")]
     [InlineData("MC326-120", "whether its tool is MC326-12 (it is not named so), material, limits of the machine and the holder")]
+    // the article ends where the caption does, or at a space or a bracket, and begins the same way
+    [InlineData("(MC326-12) long", "material, limits of the machine and the holder")]
+    [InlineData("[MC326-12]", "material, limits of the machine and the holder")]
+    [InlineData("MC326-12(WK40TF)", "material, limits of the machine and the holder")]
+    [InlineData("MC326-12.5", "whether its tool is MC326-12 (it is not named so), material, limits of the machine and the holder")]
+    [InlineData("MC326-12-KH", "whether its tool is MC326-12 (it is not named so), material, limits of the machine and the holder")]
+    [InlineData("K-MC326-12", "whether its tool is MC326-12 (it is not named so), material, limits of the machine and the holder")]
     public void TheWindowSaysWhereTheToolIsNotTheArticleOfTheData(string tool, string unchecked_)
     {
         _ency.Tools[0] = new("41", "guid-41", tool, "TST.EndMill", 8, 25, 3) { Speeds = FakeEncy.Speeds(3000, 400, "Tool") };

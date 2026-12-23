@@ -211,9 +211,10 @@ internal sealed class ApprovalWords(bool russian)
     /// </summary>
     private static bool NamedAs(ToolBinding? tool, string article)
     {
+        // the article begins and ends where the caption does, or at a space or a bracket: DR-8 is not DR-8.5, nor X12 an X12-KH
         // a tool file of the site writes square brackets as round ones
         static string Plain(string name) => Regex.Replace(name.Replace('[', '(').Replace(']', ')'), @"\s+", " ").Trim();
-        return tool != null && Regex.IsMatch(Plain(tool.Caption), $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(Plain(article))}(?![\p{{L}}\p{{N}}])",
+        return tool != null && Regex.IsMatch(Plain(tool.Caption), $@"(?<![^\s()]){Regex.Escape(Plain(article))}(?![^\s()])",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
