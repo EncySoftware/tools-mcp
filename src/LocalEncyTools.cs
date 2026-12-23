@@ -98,7 +98,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         "Imports a saved catalogue shelf into an open ENCY project in one call. Use a libraryId from list_libraries and the PID and exact project path from list_project_tools. Creates a component library, installs compatible tools, reports actual holders and positions. Does not save the project." + LiveProjectChangeTools.Asks)]
     public Task<string> InstallShelfInProject(string libraryId, int processId, string projectPath, string? magazine = null,
         CancellationToken cancellationToken = default) =>
-        WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, async token =>
+        WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, token => UnlessGivenUp(new(null, "notApplied"), cancellationToken, async () =>
         {
             if (Ids.Of(libraryId) is not { } id) return Ids.NotALibrary(libraryId);
             var shelf = await LibraryTools.BuildShelfGtc(api, id, token, cancellationToken);
@@ -106,7 +106,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             var file = await SavedFiles.Save(package, null);
             var result = await ImportProjectGtc(processId, projectPath, file, magazine, cancellationToken);
             return With(result, "package", $"{shelf.Summary} GTC: {file}");
-        });
+        }));
 
     [McpServerTool(Name="get_selected_hole_features",ReadOnly=true),Description("Read ENCY-recognized holes and compound hole stages for selected model geometry before planning operations. Returns reported entrances, thread dimensions and feature-local axial levels in mm. Reads selected faces and recognized features without starting full-project recognition or modifying the model. For a project without a current operation, specify the displayed metric or imperial system.")]
     public Task<string> GetSelectedHoleFeatures(string operationUnits="auto",int? processId=null) =>
@@ -274,7 +274,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
 
     private Task<string> AssignCutter(bool mill,int processId,string projectPath,string operationId,string componentId,string? libraryId,string? assemblyId,
         CancellationToken cancellationToken) =>
-        WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, async token =>
+        WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, token => UnlessGivenUp(new(operationId, "notApplied"), cancellationToken, async () =>
         {
             if (Ids.Of(componentId) is not { } cid) return Ids.NotAComponent(componentId);
             if (string.IsNullOrWhiteSpace(projectPath)) return "ERROR: specify the project. " + ApprovedWrites.Unsaved;
@@ -283,7 +283,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             var file = mill ? await api.ExportMill(cid, library, assembly, token, cancellationToken) : await api.ExportDrill(cid, library, assembly, token, cancellationToken);
             var path = DrillFileCache.Store(file.Bytes);
             return await Write(mill ? "mill-assign" : "drill-assign", processId, [projectPath, operationId, path], new(operationId, "notApplied"), cancellationToken);
-        });
+        }));
 
     /// <summary>The program that serves as the worker: this one, started again. The tests put one with their own ENCY here.</summary>
     internal static Func<ProcessStartInfo> Program { get; set; } = () =>
@@ -306,6 +306,16 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         start.ArgumentList.Add(pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
         foreach (var value in arguments) start.ArgumentList.Add(value);
         return start;
+    }
+
+    /// <summary>A call given up while its file is still coming writes nothing: said so, not as a site that did not answer.</summary>
+    private static async Task<string> UnlessGivenUp(ChangeOutcome target, CancellationToken cancellationToken, Func<Task<string>> write)
+    {
+        try { return await write(); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return ApprovedWrites.Interrupted([target], "The call was cancelled.");
+        }
     }
 
     /// <summary>The way of every command that changes the open project: its worker asks the person before it writes.</summary>

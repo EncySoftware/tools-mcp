@@ -277,7 +277,7 @@ public sealed class LiveWriteToolsTests : IDisposable
         Assert.Equal("The call was cancelled. Nothing was written.", (string?)reply["detail"]);
     }
 
-    /** The file for these three comes from the site first: a call given up by then goes no further. */
+    /** The file for these three comes from the site first: a call given up by then goes no further, and says so. */
     [Theory]
     [InlineData("assign_operation_mill")]
     [InlineData("assign_operation_drill")]
@@ -285,7 +285,8 @@ public sealed class LiveWriteToolsTests : IDisposable
     public async Task ACallCancelledBeforeItsFileCameStartsNothing(string tool)
     {
         Environment.SetEnvironmentVariable(Answer, "yes");
-        Assert.StartsWith("ERROR: tools.encycam.com did not answer", await Call(tool, new CancellationToken(canceled: true)));
+        // the next call is told this: nothing was written, and no site is to blame
+        Assert.Contains("The call was cancelled. Nothing was written.", await Call(tool, new CancellationToken(canceled: true)));
         Assert.False(File.Exists(Path.Combine(_folder, "worker.json")));
     }
 
