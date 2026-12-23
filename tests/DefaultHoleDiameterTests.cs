@@ -7,9 +7,9 @@ using ToolsMcp;
 using Xunit;
 
 /*
- * ENCY's hole item has the diameter 10, in the units of the project, as its template value, and a hole taken from a face
- * or a point keeps it, for drilling takes its size from the tool. Unless the model shows a hole of that diameter there,
- * the size of such a hole is not known.
+ * ENCY starts every hole with a diameter of its own, 10 in its template and 0.4 where it works in inches, and a hole taken
+ * from a face or a point keeps it, for drilling takes its size from the tool. A change of the project's units scales it.
+ * Unless the model shows a hole of that diameter in every place that has it, the size of such a hole is not known.
  */
 [Collection("environment")]
 [SupportedOSPlatform("windows")]
@@ -17,7 +17,7 @@ public sealed class DefaultHoleDiameterTests : IDisposable
 {
     /** The hole of the operation in the worker's project: its diameter in mm, and "shown" where the model has it. */
     private const string WorkerHole = "TOOLS_MCP_TEST_HOLE";
-    private const string Note = "ENCY has only its default diameter of 10 mm here";
+    private const string Note = "ENCY has 10 mm here, which may be only its default";
 
     private readonly string? _hole = Environment.GetEnvironmentVariable(WorkerHole);
     private readonly Func<System.Diagnostics.ProcessStartInfo> _program = LocalEncyTools.Program;
@@ -47,7 +47,9 @@ public sealed class DefaultHoleDiameterTests : IDisposable
         return EncyIpc.ReadSelectedOperation(args, ency.Pid, ency.Project(args[0]), AssemblyLoadContext.Default, FakeEncy.ProjectPath, Console.Out);
     }
 
-    private void Hole(double mm, bool shown) => _ency.Operations[1].Job.Add(new FakeHole(_ency, "Hole", mm, 0, -20) { Shown = shown });
+    /** A place of the operation: each has its own node of the model, where ENCY looks for what it has recognised there. */
+    private void Hole(double mm, bool shown, string node = "Hole") =>
+        _ency.Operations[1].Job.Add(new FakeHole(_ency, node, mm, 0, -20) { Shown = shown });
 
     private AuditReport Audit() =>
         EncyIpc.Audit(_ency.Project("audit"), AssemblyLoadContext.Default, FakeEncy.ProjectPath, 7, "auto", forPlanning: true);
@@ -70,9 +72,12 @@ public sealed class DefaultHoleDiameterTests : IDisposable
 
     [Theory]
     [InlineData(10, true)]
+    [InlineData(10.16, true)]
     [InlineData(8, false)]
     [InlineData(10.5, false)]
-    [InlineData(9.9999, false)]
+    [InlineData(9.999, false)]
+    [InlineData(10.001, false)]
+    [InlineData(0.4, false)]
     public void EveryOtherSizeStands(double mm, bool shown)
     {
         Hole(mm, shown);
@@ -80,18 +85,48 @@ public sealed class DefaultHoleDiameterTests : IDisposable
         Assert.Equal((mm, (string?)null), (group.DiameterMm!.Value, group.DiameterNote));
     }
 
-    /** In an inch project the template is 10 inches, and a hole of 10 mm is a size somebody gave. */
+    /** What an inch template leaves in a metric project: 0.4 in are 10.16 mm. */
     [Fact]
-    public void TheDefaultIsTenInTheUnitsOfTheProject()
+    public void TheDefaultOfAnInchTemplateIsNoSizeEither()
+    {
+        Hole(10.16, shown: false);
+        var group = Assert.Single(Row(Audit()).Review.HoleGroups!);
+        Assert.Equal((null, "ENCY has 10.16 mm here, which may be only its default"), (group.DiameterMm, group.DiameterNote));
+    }
+
+    /** In an inch project: 10 in, 0.4 in, and 10 mm, which a change of the units made 0.3937 in. */
+    [Theory]
+    [InlineData(254, "10")]
+    [InlineData(10.16, "0.4")]
+    [InlineData(10, "0.3937")]
+    public void TheDefaultsOfAnInchProject(double mm, string shown)
     {
         _ency.Units = "imperial";
-        Hole(254, shown: false);
+        Hole(mm, shown: false);
         var group = Assert.Single(Row(Audit()).Review.HoleGroups!);
-        Assert.Equal((null, "ENCY has only its default diameter of 10 in here"), (group.DiameterMm, group.DiameterNote));
+        Assert.Equal((null, $"ENCY has {shown} in here, which may be only its default"), (group.DiameterMm, group.DiameterNote));
+    }
 
-        _ency.Operations[1].Job.Clear();
-        Hole(10, shown: false);
-        Assert.Equal(10, Assert.Single(Row(Audit()).Review.HoleGroups!).DiameterMm!.Value, 4);
+    [Fact]
+    public void AnotherSizeOfAnInchProjectStands()
+    {
+        _ency.Units = "imperial";
+        Hole(12.7, shown: false);
+        Assert.Equal(12.7, Assert.Single(Row(Audit()).Review.HoleGroups!).DiameterMm!.Value, 4);
+    }
+
+    /** One hole the model shows says nothing of the others that hold the same default. */
+    [Fact]
+    public void TheModelHasToShowTheSizeInEveryPlaceThatHasIt()
+    {
+        Hole(10, shown: true, "Hole 1");
+        Hole(10, shown: false, "Hole 2");
+        Hole(8, shown: false, "Hole 3");
+        var groups = Row(Audit()).Review.HoleGroups!;
+        var unknown = groups.Where(g => g.DiameterMm == null).ToArray();
+        Assert.Equal(2, unknown.Sum(g => g.Count));
+        Assert.All(unknown, g => Assert.Equal(Note, g.DiameterNote));
+        Assert.Equal(8, Assert.Single(groups.Where(g => g.DiameterMm != null)).DiameterMm);
     }
 
     [Fact]

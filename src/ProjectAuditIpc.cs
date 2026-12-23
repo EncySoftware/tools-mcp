@@ -9,8 +9,12 @@ namespace ToolsMcp;
 
 internal static partial class EncyIpc
 {
-    /** The diameter ENCY's template gives a hole, in the units of the project: it stays until somebody sets one, or the model gives it. */
-    private const double EncyHoleDiameter = 10;
+    /// <summary>
+    /// What ENCY starts a hole with: 10 in its template, of which it makes 0.4 (10 / 25) where it works in inches. A change of
+    /// the project's units scales both: 10 mm becomes 0.3937 in, and 0.4 in becomes 10.16 mm.
+    /// </summary>
+    private static bool IsEncyDefault(double raw, double mm) =>
+        new[] { raw - 10, mm - 10, mm - 10.16 }.Any(off => Math.Abs(off) < 1e-5);
 
     private static List<HoleReading> ReadHoles(Handle op, Handle project, AssemblyLoadContext runtime, double scale)
     {
@@ -18,6 +22,8 @@ internal static partial class EncyIpc
         var holeType = runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.ModelFormerTypes"))
             .GetType("CAMIPC.ModelFormerTypes.ICamIpcHoleModelItem", true)!;
         var holes = new List<HoleReading>();
+        // the holes whose diameter may be only ENCY's own, and whether the model shows a hole of that size there
+        var started = new List<(int Hole, double Raw, double Mm, bool Shown)>();
         for (int i = 0, count = job.Count("get_Count"); i < count; i++)
         {
             var item = job.Object("get_Item", i);
@@ -41,13 +47,17 @@ internal static partial class EncyIpc
                 "hdtNone" => "tip", "hdtToolTip" => "cylinder", _ => "blind"
             };
             double? depth = levelsKnown ? PositiveMm(SevenDigits.Distance(topLevel, bottomLevel)) : null;
-            // drilling takes its size from the tool, so a hole taken from a face or a point keeps the template's diameter
-            bool unset = cylinders.Count == 0 &&
-                SevenDigits.Same(Convert.ToDouble(hole.Call("get_Diameter", []).Value), EncyHoleDiameter);
-            holes.Add(new(unset ? null : PositiveMm(d), depth, bottom, Recognized:recognized.Count>0?recognized:null) {
-                DepthSlackMm = depth == null ? 0 : SevenDigits.Slack(topLevel) + SevenDigits.Slack(bottomLevel),
-                DiameterNote = unset ? $"ENCY has only its default diameter of {EncyHoleDiameter} {(scale == 1 ? "mm" : "in")} here" : null });
+            double raw = Convert.ToDouble(hole.Call("get_Diameter", []).Value);
+            if (IsEncyDefault(raw, d)) started.Add((holes.Count, raw, d, cylinders.Count > 0));
+            holes.Add(new(PositiveMm(d), depth, bottom, Recognized:recognized.Count>0?recognized:null) {
+                DepthSlackMm = depth == null ? 0 : SevenDigits.Slack(topLevel) + SevenDigits.Slack(bottomLevel) });
         }
+        // drilling takes its size from the tool, so a hole taken from a face or a point keeps the diameter ENCY started it with:
+        // such a size counts only where the model shows a hole of it in every place that has it
+        foreach (var (index, raw, mm, _) in started)
+            if (started.Any(other => !other.Shown && Math.Abs(other.Mm - mm) < 1e-5))
+                holes[index] = holes[index] with { DiameterMm = null, DiameterNote =
+                    $"ENCY has {raw.ToString("0.####", CultureInfo.InvariantCulture)} {(scale == 1 ? "mm" : "in")} here, which may be only its default" };
         return holes;
     }
 
