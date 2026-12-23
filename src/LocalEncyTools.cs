@@ -57,13 +57,14 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                 var row=review["items"]?.AsArray().FirstOrDefault(r=>(string?)r?["key"]==conditionKey);
                 // Where the upper limit comes from, or that there is nothing to compare with, in the site's own sentence.
                 limitSource=(string?)review["limitSource"];
-                if(row==null)return "ERROR: the requested condition has changed or conflicts with this pass."+(limitSource==null?"":" "+limitSource);
+                string Refused(string why)=>$"ERROR: {why}"+(limitSource==null?"":" "+limitSource);
+                if(row==null)return Refused("the requested condition has changed or conflicts with this pass.");
                 if(!previewOnly&&!acceptUnverified&&(string?)row["status"]=="partial")
                     return "ERROR: confirm the unverified pass conditions before applying this row.";
                 System.Text.Json.Nodes.JsonNode? pair;
                 if(personalCorrectionId==null)pair=row["fixedPairs"]?.AsArray().FirstOrDefault(p=>(string?)p?["boundary"]==boundary);
                 else pair = ReviewedCorrection(review["personalCorrections"]?.AsArray(), personalCorrectionId, conditionKey);
-                if(pair==null)return "ERROR: no verified fixed pair for this boundary, correction and supplied limits.";
+                if(pair==null)return Refused("no verified fixed pair for this boundary, correction and supplied limits.");
                 settings=[new("rpm",(double)pair["rpm"]!),new("mm/min",(double)pair["feedMmMin"]!)];
                 source=CuttingSource.Of(review,row,context,condition,boundary,personalCorrectionId==null?null:pair);
             } else {

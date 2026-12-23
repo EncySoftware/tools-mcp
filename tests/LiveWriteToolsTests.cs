@@ -365,6 +365,12 @@ public sealed class LiveWriteToolsTests : IDisposable
         var applied = JsonNode.Parse(await ApplyReviewed(acceptUnverified: true))!;
         Assert.Equal(("applied", checkedOnly), ((string?)applied["status"], (string?)applied["limitSource"]));
 
+        const string noPair = "ERROR: no verified fixed pair for this boundary, correction and supplied limits.";
+        review["items"]![0]!["fixedPairs"] = new JsonArray();
+        Assert.Equal(noPair + " " + checkedOnly, await ApplyReviewed(previewOnly: true));
+        review.Remove("limitSource");
+        Assert.Equal(noPair, await ApplyReviewed(previewOnly: true));
+
         review["items"] = new JsonArray();
         review["limitSource"] = nothing;
         Assert.Equal("ERROR: the requested condition has changed or conflicts with this pass. " + nothing, await ApplyReviewed());
