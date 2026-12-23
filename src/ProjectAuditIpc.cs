@@ -152,7 +152,7 @@ internal static partial class EncyIpc
         double scale=verified=="imperial"?25.4:1;
         var drillingDiameters = operations.Where(s => s.Holes != null).SelectMany(s => s.Holes!)
             .Where(h => h.Bottom is "through" or "cylinder" && h.DiameterMm.HasValue).Select(h => h.DiameterMm!.Value).Distinct().ToArray();
-        bool NeedsDrillAngle(double d) => forPlanning || drillingDiameters.Any(required => Math.Abs(d-required) <= ProjectToolAudit.ToleranceMm(required));
+        bool NeedsDrillAngle(double d) => forPlanning || drillingDiameters.Any(required => InstalledDrillPoint.IsHoleSize(d, required));
         var inventory = Inventory(project,scale,NeedsDrillAngle,includeIncomplete:true);
         AuditCutter Describe(Installed t) => new(t.ID,t.Caption,t.Type,PositiveMm(t.DiameterMm),
             t.ReachVerified ? PositiveMm(t.ReachMm) : null,InstalledDrillPoint.ValidAngle(t.Angle) ? t.Angle : null,

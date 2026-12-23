@@ -432,10 +432,14 @@ public sealed class FakeEncy
     /** A part of a machine kit. It gives its sizes in millimetres, whatever the units of the project. */
     public sealed class Component(string id, string type, double diameter, double reach)
     {
+        /** What else the kit says of the part, by ENCY's names. */
+        public Dictionary<string, double> Parameters { get; } = [];
         public string get_ID() => id;
         public string GetToolType() => type;
         public double GetDiameter() => diameter;
         public double GetWorkingLength() => reach;
+        public Strings GetParameters() => new([.. Parameters.Keys]);
+        public double GetParameter(string key) => Parameters[key];
     }
 
     public sealed class Import(List<Node> added)

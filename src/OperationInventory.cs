@@ -63,6 +63,17 @@ internal static partial class EncyIpc
         double? Angle,string Magazine,int Position,bool Node, IReadOnlyList<string>? Adapters = null, bool ReachVerified = true,
         string? MagazineCaption = null);
 
+    /// <summary>
+    /// A size of a machine kit, which ENCY keeps in single precision: 3.18 mm comes out of it as 3.180000066757202. This
+    /// gives the number it was written as, also where the way here has lost a last bit; a size that comes in full stays.
+    /// </summary>
+    private static double AsWritten(double size)
+    {
+        float kept = (float)size;
+        return Math.Abs(kept - size) <= Math.Abs(size) * 1e-13
+            ? double.Parse(kept.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture) : size;
+    }
+
     // Magazine node IDs and legacy project tool IDs can overlap. A T position identifies neither.
     internal static Installed? AssignedTool(IEnumerable<Installed> inventory, string? nodeId, string? legacyId)
     {
@@ -85,7 +96,7 @@ internal static partial class EncyIpc
                     var node=mag.Object("GetTool",j);
                     var component=node.Object("GetComponent");
                     var toolType = component.Text("GetToolType");
-                    double diameter = Convert.ToDouble(component.Call("GetDiameter",[]).Value);
+                    double diameter = AsWritten(Convert.ToDouble(component.Call("GetDiameter",[]).Value));
                     double? angle = null;
                     if (needsAngle(diameter) && InstalledDrillPoint.IsStandardDrill(toolType) && component.Type.GetMethod("GetParameters") != null &&
                         component.Type.GetMethod("GetParameter") != null) {
@@ -96,7 +107,7 @@ internal static partial class EncyIpc
                             // Optional geometry: the tool remains available for tip-referenced searches.
                         }
                     }
-                    double working = Convert.ToDouble(component.Call("GetWorkingLength",[]).Value);
+                    double working = AsWritten(Convert.ToDouble(component.Call("GetWorkingLength",[]).Value));
                     // a kit that gave no usable length leaves ENCY's template value, half the overall length: not the drill's reach
                     bool reachVerified = true;
                     if (InstalledDrillPoint.IsStandardDrill(toolType) && component.Type.GetMethod("GetParameters") != null &&
@@ -149,7 +160,7 @@ internal static partial class EncyIpc
             !tool.ReachVerified || tool.ReachMm + ProjectToolAudit.ToleranceMm(tool.ReachMm) < required) return false;
         if (mill) return tool.Type.Split('.').Last().Equals("EndMill", StringComparison.OrdinalIgnoreCase) &&
             tool.DiameterMm <= width + tolerance && (radius == null || tool.DiameterMm <= 2 * radius + tolerance);
-        return InstalledDrillPoint.IsStandardDrill(tool.Type) && Math.Abs(tool.DiameterMm - width) <= tolerance;
+        return InstalledDrillPoint.IsStandardDrill(tool.Type) && InstalledDrillPoint.IsHoleSize(tool.DiameterMm, width);
     }
 
     /// <summary>What an installed tool has to fit: the exact dimensions of a search, which an assignment repeats.</summary>
@@ -170,11 +181,11 @@ internal static partial class EncyIpc
         internal bool Mill => Mode is "slot" or "shoulder";
         internal double Required(Installed t) => Mill || Mode == "tip" ? Depth :
             InstalledDrillPoint.RequiredDepth(t.DiameterMm, Depth, Extra, t.Angle) ?? double.PositiveInfinity;
-        internal bool NeedsAngle(double d) => Mode is ("through" or "cylinder") && Math.Abs(d-Width) <= ProjectToolAudit.ToleranceMm(Width);
+        internal bool NeedsAngle(double d) => Mode is ("through" or "cylinder") && InstalledDrillPoint.IsHoleSize(d, Width);
         internal bool Fits(Installed t) => FitsInstalledTool(t, Mill, Width, Radius, Required(t));
     }
 
-    private static int MachineCommand(string[] args,Handle project,AssemblyLoadContext runtime,string path){
+    internal static int MachineCommand(string[] args,Handle project,AssemblyLoadContext runtime,string path,TextWriter output){
         var tech=project.Object("GetTechnologist");var op=tech.Object("get_CurrentOperation");var xml=op.Object("get_XMLProp");
         var id=op.Text("GetId");
         if(args[0]=="mill-context" && !SuitableCycle(xml,true))
@@ -184,7 +195,7 @@ internal static partial class EncyIpc
             double scale=units=="imperial"?25.4:1;
             var geometry = ReadMillGeometry(op, project, runtime, scale);
             const string key="ConditionsSection.Workpiece.Material";
-            Console.WriteLine(JsonSerializer.Serialize(new{processId=int.Parse(args[1],CultureInfo.InvariantCulture),projectPath=path,operationId=id,operationName=op.Text("GetName"),
+            output.WriteLine(JsonSerializer.Serialize(new{processId=int.Parse(args[1],CultureInfo.InvariantCulture),projectPath=path,operationId=id,operationName=op.Text("GetName"),
                 material=xml.Count("get_PropExists",key)==0?null:xml.Text("GetString",key),
                 operationUnits=units,unitsSource=args[2]=="auto"?"operationExport":"caller",
                 features=geometry.Features,availableWidthMm=geometry.AvailableWidthMm,widthSource=geometry.WidthSource,
@@ -196,7 +207,8 @@ internal static partial class EncyIpc
         if(!SuitableCycle(xml,mill))throw new InvalidOperationException("Selected operation does not match the search.");
         double tolerance = ProjectToolAudit.ToleranceMm(width);
         var inventory = Inventory(project, search.Scale, search.NeedsAngle);
-        var results = inventory.Where(search.Fits).ToList();
+        // as the site lists them: a drill of the hole's own diameter before the ones its makers rounded to it
+        var results = inventory.Where(search.Fits).OrderBy(t => !mill && Math.Abs(t.DiameterMm - width) > tolerance).ToList();
         var installed = results.Select(t => new {
             t.ID, t.Identity, t.Caption, t.Type, t.DiameterMm, t.ReachMm, t.Angle, t.Magazine, t.Position, t.Node,
             requiredMm = search.Required(t), source = t.Node ? "machineMagazine" : "projectToolList"
@@ -208,17 +220,17 @@ internal static partial class EncyIpc
             matchesGeometry = results.Contains(current)
         };
         var unverified = inventory.Where(t => mode is ("through" or "cylinder") &&
-            InstalledDrillPoint.IsStandardDrill(t.Type) && Math.Abs(t.DiameterMm-width) <= tolerance && t.ReachMm + ProjectToolAudit.ToleranceMm(t.ReachMm) >= depth + extra &&
+            InstalledDrillPoint.IsStandardDrill(t.Type) && InstalledDrillPoint.IsHoleSize(t.DiameterMm, width) && t.ReachMm + ProjectToolAudit.ToleranceMm(t.ReachMm) >= depth + extra &&
             t.ReachVerified && !InstalledDrillPoint.ValidAngle(t.Angle)).Select(t => new {
                 t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
                 reasonCode = "missingPointAngle", reason = "The installed drill's point angle is unknown."
             }).Concat(inventory.Where(t => !mill && !t.ReachVerified && InstalledDrillPoint.IsStandardDrill(t.Type) &&
-                Math.Abs(t.DiameterMm-width) <= tolerance).Select(t => new {
+                InstalledDrillPoint.IsHoleSize(t.DiameterMm, width)).Select(t => new {
                 t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
                 reasonCode = "templateWorkingLength",
                 reason = "The installed drill's working length is ENCY's template value (half the overall length), not its usable length."
             }));
-        Console.WriteLine(JsonSerializer.Serialize(new{projectPath=path,operationId=id,installed,assignedTool,unverified}));
+        output.WriteLine(JsonSerializer.Serialize(new{projectPath=path,operationId=id,installed,assignedTool,unverified}));
         return 0;
     }
 

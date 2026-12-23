@@ -55,7 +55,7 @@ internal static class ProjectToolAudit
             if (h.Bottom is not ("tip" or "through" or "cylinder")) missing.Add("bottom");
             if (!correctType) continue;
             if (cutter!.DiameterMm == null) missing.Add("toolDiameter");
-            else if (h.DiameterMm is double d && Math.Abs(cutter.DiameterMm.Value - d) > ToleranceMm(d))
+            else if (h.DiameterMm is double d && !InstalledDrillPoint.IsHoleSize(cutter.DiameterMm.Value, d))
                 reasons.Add(new("diameterMismatch", cutter.DiameterMm, d));
             if (cutter.ReachMm == null) missing.Add("workingReach");
             if (h.DepthMm is not double depth) { fullReachKnown = false; continue; }
@@ -65,7 +65,7 @@ internal static class ProjectToolAudit
                 if (!InstalledDrillPoint.ValidAngle(cutter.PointAngleDegrees)) {
                     missing.Add("pointAngle"); fullReachKnown = false;
                 } else if (cutter.DiameterMm is double diameter && h.DiameterMm is double needed &&
-                           Math.Abs(diameter-needed) <= ToleranceMm(needed))
+                           InstalledDrillPoint.IsHoleSize(diameter, needed))
                     required = InstalledDrillPoint.RequiredDepth(diameter, depth, 0, cutter.PointAngleDegrees)!.Value;
                 else fullReachKnown = false;
             } else if (h.Bottom != "tip") fullReachKnown = false;

@@ -46,7 +46,8 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
         });
 
     [McpServerTool(Name = "find_operation_drills", ReadOnly = true), Description(
-        "Find standard drills by exact hole diameter and verified working reach in mm. " +
+        "Find standard drills by hole diameter and verified working reach in mm. A drill counts as the hole's size within 0.005 mm " +
+        "of it (0.003 mm below 1 mm), since makers round their sizes. " +
         "Matching saved assemblies in the caller's warehouse come first. bottom=tip measures to the point, " +
         "cylinder measures full-diameter blind depth, through adds point length and breakthroughMm. " +
         "For cylinder/through, use the supplier's axial point length or calculate it from the included point angle. Optional spindle filters known incompatible holders; unknown interfaces are marked. Material accepts published grade, number or ISO group. " +

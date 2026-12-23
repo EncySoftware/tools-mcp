@@ -42,7 +42,7 @@ internal static partial class EncyIpc
         if (mill && (!target.Type.Split('.').Last().Equals("EndMill",StringComparison.OrdinalIgnoreCase) ||
             dia > c.WidthMm + Tolerance(dia) || dia > 2*c.InnerRadiusMm + Tolerance(dia)))
             return "The installed end mill does not meet the milling geometry.";
-        if (!mill && (!InstalledDrillPoint.IsStandardDrill(target.Type) || Math.Abs(dia-c.WidthMm) > Tolerance(dia)))
+        if (!mill && (!InstalledDrillPoint.IsStandardDrill(target.Type) || !InstalledDrillPoint.IsHoleSize(dia, c.WidthMm)))
             return "The installed drill has the wrong type or diameter.";
         double? required = mill || c.Mode == "tip" ? c.DepthMm :
             InstalledDrillPoint.RequiredDepth(dia,c.DepthMm,c.BreakthroughMm,target.PointAngle);
@@ -134,7 +134,7 @@ internal static partial class EncyIpc
             var assemblyType = project.Type.GetMethod("get_MachineTools") == null ? null :
                 runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.ToolAssemblies")).GetType("CAMIPC.ToolAssemblies.ICamIpcTechOperationWithToolAssembly");
             double scale=request.OperationUnits=="metric"?1:25.4;
-            bool NeedsAngle(double d) => request.Changes.Any(c=>c.Mode is ("through" or "cylinder") && Math.Abs(d-c.WidthMm)<=ProjectToolAudit.ToleranceMm(c.WidthMm));
+            bool NeedsAngle(double d) => request.Changes.Any(c=>c.Mode is ("through" or "cylinder") && InstalledDrillPoint.IsHoleSize(d,c.WidthMm));
             var inventory=Inventory(project,scale,NeedsAngle,includeIncomplete:true);
             Handle Operation(string id) {
                 var op=tech.Object("GetOperationById",id);

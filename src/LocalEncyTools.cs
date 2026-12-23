@@ -174,7 +174,8 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
 
     [McpServerTool(Name="find_tools_for_selected_operation", ReadOnly=true), Description(
         "Search the selected project's installed magazine/tools first, then matching warehouse assemblies and catalogue cutters. " +
-        "mode: tip/cylinder/through for drilling, slot/shoulder for milling. widthMm is the exact hole diameter or available milling width. " +
+        "mode: tip/cylinder/through for drilling, slot/shoulder for milling. widthMm is the hole diameter or available milling width; " +
+        "a drill within 0.005 mm of the hole's diameter (0.003 mm below 1 mm) counts as its size. " +
         "Omit unknown geometry to read it from the operation. Missing fields can reuse verified local answers; set useRemembered=false to ignore them. All dimensions in mm. operationUnits defaults to auto, read from the selected operation. Tools in unverified lack a value needed to confirm the fit. Use ID and Identity from installed for assignment.")]
     public async Task<string> FindToolsForSelectedOperation(string operationUnits = "auto", string? mode = null, double? widthMm = null,
         double? depthMm = null, int? processId = null, double? breakthroughMm = null, double? innerRadiusMm = null,

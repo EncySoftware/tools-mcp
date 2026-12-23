@@ -120,7 +120,9 @@ internal static class ProjectToolPlan
             // Each hole counts with what its own levels leave open, as in the audit. A job without holes has the supplied sizes alone.
             var job = holes?.DefaultIfEmpty(new(null, null, null, false, 0)).Select(h => new HoleReading(b.Diameter,
                 (input?.DepthMm ?? h.DepthMm) + (b.Breakthrough ?? 0), b.Bottom) { DepthSlackMm = h.DepthSlackMm }).ToArray();
-            foreach (var tool in audit.ProjectInventory)
+            // as the search lists them: a drill of the hole's own diameter before the ones its makers rounded to it
+            foreach (var tool in audit.ProjectInventory.OrderBy(t =>
+                t.DiameterMm is double own && b.Diameter is double hole && Math.Abs(own - hole) > Tolerance(hole)))
             {
                 if (string.IsNullOrWhiteSpace(tool.Identity) || tool.Source == "machineMagazine" &&
                     (string.IsNullOrWhiteSpace(magazine) || !string.Equals(magazine, tool.Magazine, StringComparison.OrdinalIgnoreCase))) continue;

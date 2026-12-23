@@ -9,6 +9,15 @@ internal static class InstalledDrillPoint
                name.Equals("DrillMill", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Whether a drill of this diameter is one for a hole of that one, both in mm. Makers write the sizes in inches as they
+    /// round them: for 21/64 in, 8.334375 mm in ENCY, the catalogues have 8.33, 8.3312 and 8.334 mm. Below 1 mm drills come
+    /// in steps of 0.005 mm, which stay sizes of their own. The site searches by the same rule, so a drill it lists for a
+    /// hole is one for that hole here too. Of drills only: a mill has to go into its slot.
+    /// </summary>
+    internal static bool IsHoleSize(double drillMm, double holeMm) =>
+        Math.Abs(drillMm - holeMm) <= (holeMm < 1 ? 0.003 : 0.005) + 1e-9;
+
     // The ENCY drill template stores Angle in degrees, 120° when a kit set none: the catalogue's SIG or Point angle
     // comes first. Read only keys advertised by this component.
     internal static double? ReadAngle(IReadOnlyList<string> keys, Func<string, double> read)

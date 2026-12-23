@@ -96,7 +96,7 @@ internal static partial class EncyIpc
                 else throw new InvalidOperationException("Tool selection supports drilling, slot and shoulder milling. The selected cycle is unsupported.");
             }
             if(args[0] is "machine-fit" or "mill-context")
-                return MachineCommand(args,project,assemblies,path);
+                return MachineCommand(args,project,assemblies,path,Console.Out);
             if (args[0] == "drill-context")
             {
                 var tech = project.Object("GetTechnologist");
