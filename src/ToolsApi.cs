@@ -68,7 +68,11 @@ public record LibrarySummary(string Id, string Name, int ItemCount, int MissingC
 public record DownloadedFile(string FileName, byte[] Bytes);
 public record ToolListExport(DownloadedFile File, int? Exported, int? LeftOut);
 /// <summary>What of the parts asked for is not in a kit: how many, and the first of them as "name: reason; name: reason".</summary>
-public record LeftOut(int Count, string? Why);
+public record LeftOut(int Count, string? Why)
+{
+    /// <summary>As many characters as the site sends at most. A text of that length breaks off somewhere in its last part.</summary>
+    internal const int LongestWhy = 500;
+}
 /// <summary>A kit. LeftOut is null from a site that does not say.</summary>
 public record KitExport(DownloadedFile File, LeftOut? LeftOut);
 /// <summary>A library as one kit. Missing: how many of its parts the catalogue no longer has, so the kit has not either.</summary>

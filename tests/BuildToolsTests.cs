@@ -40,6 +40,21 @@ public class BuildToolsTests : IDisposable
         Assert.Equal($"Saved: {Path.Combine(_folder, "Turning.mKit")} - 5 components and 1 custom tools asked for. {said} Import it into ENCY's tool library.", reply);
     }
 
+    /** The site sends 500 characters at most. A text as long as that breaks off in an entry, even where there seem to be as many as are missing. */
+    [Theory]
+    [InlineData('x')]
+    [InlineData('.')]
+    public async Task ReasonsThatWereCutShowIt(char last)
+    {
+        string why = "Special arbor 22: no connection published; Fräser 12: ".PadRight(499, 'x');
+        _api.KitLeftOut = new LeftOut(2, why + last);
+        string reply = await Tools().BuildKit("Turning", [G("c1"), G("c2"), G("c3")], folder: _folder);
+        Assert.EndsWith($"2 parts are not in the file: {why}{(last == '.' ? "" : last)}… Import it into ENCY's tool library.", reply);
+        _api.KitLeftOut = new LeftOut(2, why);
+        reply = await Tools().BuildKit("Turning", [G("c1"), G("c2"), G("c3")], folder: _folder);
+        Assert.EndsWith($"{why}. Import it into ENCY's tool library.", reply);
+    }
+
     [Fact]
     public async Task AKitWithAllItsPartsSaysNothingOfAny()
     {
