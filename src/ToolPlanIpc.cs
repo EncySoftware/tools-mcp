@@ -33,7 +33,7 @@ internal static partial class EncyIpc
         } else {
             foreach (var h in holes!) {
                 if (h.DiameterMm is double d && Math.Abs(d-c.WidthMm) > Tolerance(d) ||
-                    h.DepthMm > c.DepthMm + Tolerance(h.DepthMm) || h.Bottom is ("through" or "tip" or "cylinder") && h.Bottom != c.Mode ||
+                    h.DepthMm > c.DepthMm + Tolerance(h.DepthMm) + h.DepthSlackMm || h.Bottom is ("through" or "tip" or "cylinder") && h.Bottom != c.Mode ||
                     h.Bottom == "blind" && c.Mode == "through")
                     return "The requested drill geometry conflicts with one or more assigned holes.";
             }
@@ -47,7 +47,7 @@ internal static partial class EncyIpc
         double? required = mill || c.Mode == "tip" ? c.DepthMm :
             InstalledDrillPoint.RequiredDepth(dia,c.DepthMm,c.BreakthroughMm,target.PointAngle);
         if (required == null) return "Missing installed drill point angle.";
-        double slack = mill ? 0 : holes!.MaxBy(h => h.DepthMm)?.DepthSlackMm ?? 0;
+        double slack = mill ? 0 : holes!.MaxBy(h => (h.DepthMm, -h.DepthSlackMm))?.DepthSlackMm ?? 0;
         return reach + Tolerance(required) + slack < required ? "Insufficient working reach." : null;
     }
 

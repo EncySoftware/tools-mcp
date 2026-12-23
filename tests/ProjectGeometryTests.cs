@@ -53,13 +53,32 @@ public sealed class ProjectGeometryTests
         _ency.Operations[1].Job.Add(new FakeHole(_ency, "Deep in the part", 6, -19.96875 * 25.4, -20.484375 * 25.4) { Tip = THoleDrillTipCompensation.hdtNone });
         var review = Audited(FakeEncy.Holes).Review;
         Assert.Equal(fits ? [] : ["insufficientReach"], review.Reasons.Select(r => r.Code));
-        // what the audit says of a drill, a plan says of it too
-        var plan = new ToolPlanRequest(FakeEncy.ProjectPath, "imperial",
-            [new(FakeEncy.Holes, "43", "guid-43", "tip", 6, Assert.Single(review.HoleGroups!).DepthMm!.Value)]);
+        // what the audit says of a drill, a plan says of it too, with the depth from the audit and with the one from the drawing
+        foreach (double depth in new[] { Assert.Single(review.HoleGroups!).DepthMm!.Value, 0.515625 * 25.4 })
+            Assert.Equal(fits ? null : "Insufficient working reach.", ProblemOf(new(FakeEncy.Holes, "43", "guid-43", "tip", 6, depth)));
+    }
+
+    /** Two holes of one depth: the one near the top of the part tells it better, whichever of them comes first. */
+    [Theory]
+    [InlineData(0, -500)]
+    [InlineData(-500, 0)]
+    public void TheHoleWhoseDepthIsKnownBestCounts(double firstTop, double secondTop)
+    {
+        _ency.Tools[2] = new("43", "guid-43", "Drill 6", "TST.Drill", 6, 20.3995, 7);
+        foreach (double top in new[] { firstTop, secondTop })
+            _ency.Operations[1].Job.Add(new FakeHole(_ency, "Hole at " + top, 6, top, top - 20.4) { Tip = THoleDrillTipCompensation.hdtNone });
+        Assert.Equal(["insufficientReach"], Audited(FakeEncy.Holes).Review.Reasons.Select(r => r.Code));
+        Assert.Equal("Insufficient working reach.", ProblemOf(new(FakeEncy.Holes, "43", "guid-43", "tip", 6, 20.4)));
+    }
+
+    /** What the preview of a plan has against a change. */
+    private string? ProblemOf(ProjectToolChange change)
+    {
         using var preview = new StringWriter();
-        _ency.Run(["tool-plan", "7", "preview"], new WorkerDesk(new StringReader(JsonSerializer.Serialize(plan, AuditOutput.Json)), preview,
+        _ency.Run(["tool-plan", "7", "preview"], new WorkerDesk(
+            new StringReader(JsonSerializer.Serialize(new ToolPlanRequest(FakeEncy.ProjectPath, _ency.Units!, [change]), AuditOutput.Json)), preview,
             TextWriter.Null, new ApprovalWords(false), (_, _, _) => throw new InvalidOperationException("A preview asks nobody.")));
-        Assert.Equal(fits ? null : "Insufficient working reach.", (string?)JsonNode.Parse(preview.ToString())!["rows"]![0]!["problem"]);
+        return (string?)JsonNode.Parse(preview.ToString())!["rows"]![0]!["problem"];
     }
 
     [Theory]
