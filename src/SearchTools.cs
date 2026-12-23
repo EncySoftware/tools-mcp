@@ -134,7 +134,8 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
         [Description("Number of cutting flutes/teeth")] int? flutes = null,
         [Description("Minimum cutting edge / flute length, mm")] double? minCuttingLength = null,
         [Description("Corner radius, mm")] double? cornerRadius = null,
-        [Description("ISO material group: P, M, K, N, S or H")] string? isoMaterial = null) =>
+        [Description("ISO material group: P, M, K, N, S or H. Keeps only parts whose maker publishes data for this group; most "
+                     + "publish none, so leave it out to see all")] string? isoMaterial = null) =>
         Replies.WithToken(tokens, async token =>
         {
             if (!string.IsNullOrWhiteSpace(sort) && !Sorts.Contains(sort)) return "ERROR: sort is name, diameter or length";
