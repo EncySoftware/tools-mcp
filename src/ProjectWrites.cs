@@ -64,7 +64,7 @@ internal static partial class EncyIpc
         Func<string, string?> units) =>
         args[0] switch
         {
-            "import" => PackageWrite(args, app, project, path, words),
+            "import" => PackageWrite(args, app, project, path, words, input == LocalEncyTools.FromShelf),
             "cutting" => CuttingWrite(args, app, project, runtime, path, words, units, input.Length == 0 ? null : JsonSerializer.Deserialize<CuttingSource>(input, AuditOutput.Json)),
             "machine-assign" => InstalledToolWrite(args, app, project, runtime, path, words, units),
             _ => ToolFileWrite(args, app, project, path, words, units)
@@ -477,14 +477,15 @@ internal static partial class EncyIpc
         };
     }
 
-    private static ProjectWrite PackageWrite(string[] args, Handle app, Handle project, string path, ApprovalWords words)
+    /// <param name="shelf">The package is of a shelf of the account, whose parts the person knows by their names.</param>
+    private static ProjectWrite PackageWrite(string[] args, Handle app, Handle project, string path, ApprovalWords words, bool shelf)
     {
         string zip = args[3], magazine = args[4], reply = "";
         if (!string.Equals(path, args[2], StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException($"The active project has changed. Current project: {path}");
         if (!Path.IsPathFullyQualified(zip) || !File.Exists(zip) || !Path.GetExtension(zip).Equals(".zip", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Pass the absolute path to a local GTC .zip file.");
-        var products = ImportedFiles.Products(zip);
+        var products = ImportedFiles.Products(zip, shelf);
         var nodes = new Dictionary<int, Handle>();
         List<int> Added(string before) => nodes.Keys.Except(before.Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(id => int.Parse(id, CultureInfo.InvariantCulture))).Order().ToList();

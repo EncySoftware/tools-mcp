@@ -160,6 +160,29 @@ public sealed class FakeEncy
         return path;
     }
 
+    /** A package as the site writes it: its list, and beside it each product's data, which name it. */
+    public static byte[] NamedPackage(params (string Id, string Name)[] products)
+    {
+        // ISO 10303-21: an apostrophe doubled, and a character beyond ASCII by its four hex digits
+        static string Written(string text) => string.Concat(text.Select(c => c == '\'' ? "''" : c < 127 ? c.ToString() : $"\\X2\\{(int)c:X4}\\X0\\"));
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (id, name) in products)
+            {
+                using var data = new StreamWriter(zip.CreateEntry($"product_data_files/{id}.p21").Open());
+                data.Write("ISO-10303-21;\nDATA;\n#1 = LANGUAGE ($, 'eng');\n"
+                    + $"#2 = STRING_WITH_LANGUAGE ('{Written(name)}', #1);\n#3 = MULTI_LANGUAGE_STRING ((), #2);\n"
+                    + "#4 = STRING_WITH_LANGUAGE ('Family', #1);\n#5 = MULTI_LANGUAGE_STRING ((), #4);\n"
+                    + $"#6 = ITEM (#5, '{Written(id)}', #3);\nENDSEC;\nEND-ISO-10303-21;\n");
+            }
+            using var list = new StreamWriter(zip.CreateEntry("package_assortment.xml").Open());
+            list.Write("<package_assortment>" + string.Concat(products.Select(p =>
+                $"<item><product_id>{p.Id}</product_id><p21_file_name>{p.Id}.p21</p21_file_name></item>")) + "</package_assortment>");
+        }
+        return buffer.ToArray();
+    }
+
     /** An operation's export as ENCY packs it: a signature, the files one after the other, and at the end the list of what is inside. */
     private static byte[] Export(string operationId, string units)
     {

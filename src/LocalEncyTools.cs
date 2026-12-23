@@ -27,8 +27,15 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         "Installs a local GTC zip into the specified open ENCY project in advanced tools mode. Creates a component library, modifies the open project and reports installed tools and skipped reasons. Use list_project_tools to identify the target; never assume a shelf T number is its magazine position. Does not save the project." + Twice + LiveProjectChangeTools.Asks)]
     public Task<string> ImportProjectGtc(int processId, string projectPath, string packagePath, string? magazine = null,
         CancellationToken cancellationToken = default)
-        => WritesOff() is { } off ? Task.FromResult(off) :
-            Write("import", processId, [projectPath, packagePath, magazine ?? ""], new(null, "notApplied") { Package = Path.GetFileName(packagePath) }, cancellationToken);
+        => WritesOff() is { } off ? Task.FromResult(off) : ImportPackage(processId, projectPath, packagePath, magazine, cancellationToken);
+
+    /// <summary>Tells the worker that the package is of a shelf of the account.</summary>
+    internal const string FromShelf = "shelf";
+
+    private static Task<string> ImportPackage(int processId, string projectPath, string packagePath, string? magazine,
+        CancellationToken cancellationToken, string input = "") =>
+        Write("import", processId, [projectPath, packagePath, magazine ?? ""], new(null, "notApplied") { Package = Path.GetFileName(packagePath) },
+            cancellationToken, input);
 
     [McpServerTool(Name = "list_tool_operations", ReadOnly = true), Description(
         "Shows the names and ids of operations that use a tool position in a specific magazine of the open ENCY project. Use the magazine name or caption and T number from list_project_tools.")]
@@ -106,7 +113,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             var shelf = await LibraryTools.BuildShelfGtc(api, id, token, cancellationToken);
             using var package = shelf.Package;
             var file = await SavedFiles.Save(package, null);
-            var result = await ImportProjectGtc(processId, projectPath, file, magazine, cancellationToken);
+            var result = await ImportPackage(processId, projectPath, file, magazine, cancellationToken, FromShelf);
             return With(result, "package", $"{shelf.Summary} GTC: {file}");
         }));
 

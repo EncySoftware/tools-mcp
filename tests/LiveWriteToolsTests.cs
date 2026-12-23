@@ -75,6 +75,9 @@ public sealed class LiveWriteToolsTests : IDisposable
         internal byte[] Files { get; set; } = [];
         /** The tool file in inches, sent when it is asked for by a site that writes one. */
         internal byte[]? InchFiles { get; set; }
+        /** The package of the shelf, where a test has one of its own, and the number of its products. */
+        internal byte[]? Gtc { get; set; }
+        internal int GtcParts { get; set; } = 1;
         /** What the site says the units of its tool file are; null for a site from before it said so. */
         internal string? FileUnits { get; set; }
         /** The units each tool file was asked in. */
@@ -85,7 +88,8 @@ public sealed class LiveWriteToolsTests : IDisposable
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
             "ExportMill" or "ExportDrill" => Made(args!, () => ToolFile((string?)args![^1])),
-            "BuildGtcPackage" => Made(args!, () => new GtcPackage(new HttpResponseMessage { Content = new ByteArrayContent(Package()) }, Shelf + "-gtc.zip", 1, 0)),
+            "BuildGtcPackage" => Made(args!, () => new GtcPackage(new HttpResponseMessage { Content = new ByteArrayContent(Gtc ?? Package()) },
+                Shelf + "-gtc.zip", GtcParts, 0)),
             "ReviewCutting" => Task.FromResult(Review),
             _ => method.Invoke(Site, args)
         };
@@ -353,6 +357,29 @@ public sealed class LiveWriteToolsTests : IDisposable
         IsNamed(lines[^1]);
     }
 
+    /** The person knows the parts of a shelf by their names; a package of theirs from the disk stays as it is. */
+    [Fact]
+    public async Task ThePackageOfAShelfNamesItsPartsBesideTheirOrderNumbers()
+    {
+        Files.Gtc = FakeEncy.NamedPackage(("5745472", "R390-025A25-11M"), ("4511641", "R390-11 T3 08M-PM 1130"), ("MC326-12", "MC326-12"),
+            ("7", "Plura Ø10 'long'"));
+        Files.GtcParts = 4;
+        Environment.SetEnvironmentVariable(Answer, "no");
+
+        await Call("install_shelf_in_project");
+
+        string window = (string)Worked()["window"]!;
+        foreach (string line in new[] { "  R390-025A25-11M · 5745472", "  R390-11 T3 08M-PM 1130 · 4511641", "  MC326-12", "  Plura Ø10 'long' · 7" })
+            Assert.Contains(line + Environment.NewLine, window);
+
+        string file = Path.Combine(_folder, "own.zip");
+        File.WriteAllBytes(file, Files.Gtc);
+        await _tools.ImportProjectGtc(_pid, FakeEncy.ProjectPath, file);
+        window = (string)Worked()["window"]!;
+        Assert.Contains("  5745472" + Environment.NewLine, window);
+        Assert.DoesNotContain("R390-025A25-11M", window);
+    }
+
     /** The way an agent meets a project that was never saved: ENCY gives it no path to pass on. */
     [Theory]
     [InlineData("assign_operation_mill")]
@@ -607,7 +634,8 @@ public sealed class LiveWriteToolsTests : IDisposable
         string window = (string)Worked()["window"]!;
         Assert.Contains("New: 5000 rpm · 800 mm/min", window);
         Assert.Contains("From: Walter MC326-12 · condition 1 · P steel · Slot milling · ap 1xD · the maker's maximum", window);
-        Assert.Contains("Not checked for this operation: material, kind of machining, depth of cut, width of cut, coolant, limits of the machine and the holder", window);
+        Assert.Contains("Not checked for this operation: whether its tool is MC326-12 (it is not named so), material, kind of machining, depth of cut, width of cut, coolant, "
+            + "limits of the machine and the holder", window);
     }
 
     private Task<string> ApplyReviewed(bool acceptUnverified = false, bool previewOnly = false) =>
@@ -659,7 +687,7 @@ public sealed class LiveWriteToolsTests : IDisposable
         string window = (string)worked["window"]!;
         Assert.Contains("New: 4500 rpm · 700 mm/min", window);
         Assert.Contains("Compared with what the agent entered: P steel · Slot milling · depth of cut 5 mm · machine up to 4500 rpm · machine up to 9000 mm/min", window);
-        Assert.Contains("Not checked for this operation: depth of cut, width of cut, coolant", window);
+        Assert.Contains("Not checked for this operation: whether its tool is MC326-12 (it is not named so), depth of cut, width of cut, coolant", window);
         Assert.Empty(worked["writes"]!.AsArray());
     }
 }
