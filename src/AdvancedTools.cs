@@ -260,6 +260,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 
             if (unmatched.Count > 0)
                 reply.AppendLine("Unmatched: " + string.Join(", ", unmatched));
+            if (unmatched.Any(article => DecimalComma().IsMatch(article)))
+                reply.AppendLine("Here a comma between two digits was read as a decimal one: leave quantities out, and send each article as an entry of its own.");
             if (notSearched.Count > 0)
             {
                 var named = notSearched.Select(InAList).ToList();
@@ -443,6 +445,9 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                     yield return new ArticleText(piece, isList: piece.AsSpan().TrimStart() is not ['"', ..]);
         }
     }
+
+    [GeneratedRegex("[0-9],[0-9]")]
+    private static partial Regex DecimalComma();
 
     /** The most pieces that the commas of one article make: none in the catalogue has more than three commas. */
     private const int MaxPieces = 4;

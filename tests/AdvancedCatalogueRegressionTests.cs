@@ -220,6 +220,7 @@ public class AdvancedCatalogueRegressionTests
     private void Catalogue(params string[] articles) => _api.BulkLookupFor = asked => SiteLookup(asked, "not_searched", articles);
 
     private const string TakenApart = "The commas were read as separators: an article with a comma of its own goes in double quotes.";
+    private const string TakenForDecimal = "Here a comma between two digits was read as a decimal one: leave quantities out, and send each article as an entry of its own.";
 
     /**
      * "50-1160-10,5" is a reamer of 10.5 mm and "50-1160-10" one of 10 mm. Read as a list, the first named the second, with
@@ -526,6 +527,32 @@ public class AdvancedCatalogueRegressionTests
         string reply = await Tools().BulkLookupArticles(["50-1160-10,7 HOLEX"]);
 
         Assert.Contains("  - 50-1160-10 (2 candidates, only the part before a comma of \"50-1160-10,7 HOLEX\"): 50-1160-10-A", reply);
+    }
+
+    /** "111000 1,10 pcs" can be ten of 111000 1, and is not found as that. The reply gave no reason, and by the tool's words such an article is not there. */
+    [Theory]
+    [InlineData("111000 1,10 pcs")]
+    [InlineData("EX201,2 pcs")]
+    [InlineData("122306 4,65 5 pcs")]
+    [InlineData("02 66 820 R20,02 66 835 R99")]
+    [InlineData("50 16 754,50 16 754 S", "111000 1")]
+    public async Task TheReplySaysWhereACommaWasTakenForADecimalOne(params string[] articles)
+    {
+        Catalogue("111000 1", "EX201", "122306 4", "122306 4,65", "02 66 820 R20", "50 16 754", "50 16 754 S");
+
+        string reply = await Tools().BulkLookupArticles(articles);
+
+        Assert.Contains($"Unmatched: {articles[0]}{Environment.NewLine}{TakenForDecimal}", reply);
+    }
+
+    [Theory]
+    [InlineData("R390-020, 5 pcs")]
+    [InlineData("Shrink Chuck, SK50", "R390-020")]
+    [InlineData("50-1160-10,5")]
+    public async Task WhereNoCommaWasTakenForOneTheReplySaysNothingOfIt(params string[] articles)
+    {
+        Catalogue("R390-020", "50-1160-10,5");
+        Assert.DoesNotContain("decimal", await Tools().BulkLookupArticles(articles));
     }
 
     /** Only a single string is tried as a list. The description used to promise it for every one, and both articles then passed for missing. */
