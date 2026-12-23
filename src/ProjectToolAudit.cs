@@ -42,7 +42,7 @@ internal static class ProjectToolAudit
         var reasons = new List<AuditReason>();
         var groups = holes.GroupBy(h => new { h.DiameterMm, h.DepthMm, h.Bottom, h.Unresolved })
             .Select(g => new HoleGroup(g.Key.DiameterMm, g.Key.DepthMm, g.Key.Bottom, g.Key.Unresolved, g.Count()) { DepthSlackMm = g.Min(h => h.DepthSlackMm) }).ToArray();
-        bool correctType = cutter != null && InstalledDrillPoint.IsStandardDrill(cutter.Type);
+        bool correctType = cutter != null && InstalledToolType.IsStandardDrill(cutter.Type);
         if (cutter == null) missing.Add("assignedTool");
         else if (!correctType) reasons.Add(new("requiresStandardDrill"));
         double? maxRequired = null;
@@ -88,7 +88,7 @@ internal static class ProjectToolAudit
             if(b.BottomRadius==null)missing.Add("bottomRadius");
             missing.Add("installedCutterCornerRadius");
         }
-        else if (!cutter.Type.Split('.').Last().Equals("EndMill", StringComparison.OrdinalIgnoreCase)) {
+        else if (!InstalledToolType.IsSquareEndMill(cutter.Type)) {
             // Pocket and contour operations can legitimately use a ball or toroidal cutter.
             // A square-end-mill search cannot assess such an assignment.
             return new("unsupportedTool", missing.Order().ToList(), [new("requiresDifferentMillingToolModel")]);

@@ -427,7 +427,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     public void AToolOfAMachineKitLeavesTheSpeedsAlone(string command)
     {
         _ency.MachineKit = true;
-        _ency.Installed.Add(new(7, "End mill 12 of the kit") { Cutter = new("guid-7", "TST.EndMill", 12, 30) });
+        _ency.Installed.Add(new(7, "End mill 12 of the kit") { Cutter = new("guid-7", "End mill", 12, 30) });
         _change = _change with { ToolId = "7", Identity = "guid-7", Source = "machineMagazine" };
         _ency.Operations[0].Set(Rpm, "none");
         string reply = Run(command, () => true);

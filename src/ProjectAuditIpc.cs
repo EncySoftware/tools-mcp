@@ -157,7 +157,7 @@ internal static partial class EncyIpc
         AuditCutter Describe(Installed t) => new(t.ID,t.Caption,t.Type,PositiveMm(t.DiameterMm),
             t.ReachVerified ? PositiveMm(t.ReachMm) : null,InstalledDrillPoint.ValidAngle(t.Angle) ? t.Angle : null,
             t.Magazine,t.Position,t.Node ? "machineMagazine" : "projectToolList",t.Adapters,
-            !InstalledDrillPoint.IsStandardDrill(t.Type) ? null : InstalledDrillPoint.ValidAngle(t.Angle) ? "known" :
+            !InstalledToolType.IsStandardDrill(t.Type) ? null : InstalledDrillPoint.ValidAngle(t.Angle) ? "known" :
                 t.Node && !NeedsDrillAngle(t.DiameterMm) ? "notRead" : "unavailable", t.Identity, t.MagazineCaption);
         var rows = new List<ProjectAuditRow>();
         foreach (var s in operations) {

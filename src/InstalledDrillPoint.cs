@@ -2,13 +2,6 @@ namespace ToolsMcp;
 
 internal static class InstalledDrillPoint
 {
-    internal static bool IsStandardDrill(string type)
-    {
-        string name = type.Split('.').Last();
-        return name.Equals("Drill", StringComparison.OrdinalIgnoreCase) ||
-               name.Equals("DrillMill", StringComparison.OrdinalIgnoreCase);
-    }
-
     /// <summary>
     /// Whether a drill of this diameter is one for a hole of that one, both in mm. Makers write the sizes in inches as they
     /// round them: for 21/64 in, 8.334375 mm in ENCY, the catalogues have 8.33, 8.3312 and 8.334 mm. Below 1 mm drills come

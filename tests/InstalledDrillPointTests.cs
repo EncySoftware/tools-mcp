@@ -5,14 +5,6 @@ using Xunit;
 [SupportedOSPlatform("windows")]
 public class InstalledDrillPointTests
 {
-    [Theory]
-    [InlineData("TSTMillAxisTool.Drill", true)]
-    [InlineData("DrillMill", true)]
-    [InlineData("SpotDrillMill", false)]
-    [InlineData("CenterDrillMill", false)]
-    public void RecognizesOnlyStandardDrills(string type, bool expected) =>
-        Assert.Equal(expected, InstalledDrillPoint.IsStandardDrill(type));
-
     [Fact] public void ReadsOnlyAdvertisedDrillParameters()
     {
         Assert.Null(InstalledDrillPoint.ReadAngle(["HelixAngle", "PL"], _ => throw new Exception()));

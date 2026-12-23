@@ -98,7 +98,7 @@ internal static partial class EncyIpc
                     var toolType = component.Text("GetToolType");
                     double diameter = AsWritten(Convert.ToDouble(component.Call("GetDiameter",[]).Value));
                     double? angle = null;
-                    if (needsAngle(diameter) && InstalledDrillPoint.IsStandardDrill(toolType) && component.Type.GetMethod("GetParameters") != null &&
+                    if (needsAngle(diameter) && InstalledToolType.IsStandardDrill(toolType) && component.Type.GetMethod("GetParameters") != null &&
                         component.Type.GetMethod("GetParameter") != null) {
                         try {
                             angle = InstalledDrillPoint.ReadAngle(component.Strings("GetParameters"),
@@ -110,7 +110,7 @@ internal static partial class EncyIpc
                     double working = AsWritten(Convert.ToDouble(component.Call("GetWorkingLength",[]).Value));
                     // a kit that gave no usable length leaves ENCY's template value, half the overall length: not the drill's reach
                     bool reachVerified = true;
-                    if (InstalledDrillPoint.IsStandardDrill(toolType) && component.Type.GetMethod("GetParameters") != null &&
+                    if (InstalledToolType.IsStandardDrill(toolType) && component.Type.GetMethod("GetParameters") != null &&
                         component.Type.GetMethod("GetParameter") != null) {
                         try {
                             string? lengthKey = component.Strings("GetParameters").FirstOrDefault(k => k.Equals("Length", StringComparison.OrdinalIgnoreCase));
@@ -149,7 +149,7 @@ internal static partial class EncyIpc
         var limits = new[] { working, shoulder }.Where(n => n > 0 && double.IsFinite(n)).ToArray();
         double reach = limits.Length > 0 && double.IsFinite(length) && length > 0 ? SevenDigits.Metric(Math.Min(length, limits.Min()), scale) : 0;
         bool hasShoulder = shoulder > 0 && double.IsFinite(shoulder);
-        bool template = !hasShoulder && InstalledDrillPoint.IsStandardDrill(type) && InstalledDrillPoint.TemplateReach(working, length);
+        bool template = !hasShoulder && InstalledToolType.IsStandardDrill(type) && InstalledDrillPoint.TemplateReach(working, length);
         return (reach, !template);
     }
 
@@ -158,9 +158,9 @@ internal static partial class EncyIpc
         double tolerance = ProjectToolAudit.ToleranceMm(tool.DiameterMm);
         if (!(tool.DiameterMm > 0 && tool.ReachMm > 0) || !double.IsFinite(tool.ReachMm) ||
             !tool.ReachVerified || tool.ReachMm + ProjectToolAudit.ToleranceMm(tool.ReachMm) < required) return false;
-        if (mill) return tool.Type.Split('.').Last().Equals("EndMill", StringComparison.OrdinalIgnoreCase) &&
+        if (mill) return InstalledToolType.IsSquareEndMill(tool.Type) &&
             tool.DiameterMm <= width + tolerance && (radius == null || tool.DiameterMm <= 2 * radius + tolerance);
-        return InstalledDrillPoint.IsStandardDrill(tool.Type) && InstalledDrillPoint.IsHoleSize(tool.DiameterMm, width);
+        return InstalledToolType.IsStandardDrill(tool.Type) && InstalledDrillPoint.IsHoleSize(tool.DiameterMm, width);
     }
 
     /// <summary>What an installed tool has to fit: the exact dimensions of a search, which an assignment repeats.</summary>
@@ -220,11 +220,11 @@ internal static partial class EncyIpc
             matchesGeometry = results.Contains(current)
         };
         var unverified = inventory.Where(t => mode is ("through" or "cylinder") &&
-            InstalledDrillPoint.IsStandardDrill(t.Type) && InstalledDrillPoint.IsHoleSize(t.DiameterMm, width) && t.ReachMm + ProjectToolAudit.ToleranceMm(t.ReachMm) >= depth + extra &&
+            InstalledToolType.IsStandardDrill(t.Type) && InstalledDrillPoint.IsHoleSize(t.DiameterMm, width) && t.ReachMm + ProjectToolAudit.ToleranceMm(t.ReachMm) >= depth + extra &&
             t.ReachVerified && !InstalledDrillPoint.ValidAngle(t.Angle)).Select(t => new {
                 t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
                 reasonCode = "missingPointAngle", reason = "The installed drill's point angle is unknown."
-            }).Concat(inventory.Where(t => !mill && !t.ReachVerified && InstalledDrillPoint.IsStandardDrill(t.Type) &&
+            }).Concat(inventory.Where(t => !mill && !t.ReachVerified && InstalledToolType.IsStandardDrill(t.Type) &&
                 InstalledDrillPoint.IsHoleSize(t.DiameterMm, width)).Select(t => new {
                 t.ID, t.Identity, t.Caption, t.Position, t.Magazine, t.DiameterMm, t.ReachMm,
                 reasonCode = "templateWorkingLength",

@@ -39,10 +39,10 @@ internal static partial class EncyIpc
             }
         }
         if (target.DiameterMm is not double dia || target.ReachMm is not double reach) return "The tool geometry is unverified.";
-        if (mill && (!target.Type.Split('.').Last().Equals("EndMill",StringComparison.OrdinalIgnoreCase) ||
+        if (mill && (!InstalledToolType.IsSquareEndMill(target.Type) ||
             dia > c.WidthMm + Tolerance(dia) || dia > 2*c.InnerRadiusMm + Tolerance(dia)))
             return "The installed end mill does not meet the milling geometry.";
-        if (!mill && (!InstalledDrillPoint.IsStandardDrill(target.Type) || !InstalledDrillPoint.IsHoleSize(dia, c.WidthMm)))
+        if (!mill && (!InstalledToolType.IsStandardDrill(target.Type) || !InstalledDrillPoint.IsHoleSize(dia, c.WidthMm)))
             return "The installed drill has the wrong type or diameter.";
         double? required = mill || c.Mode == "tip" ? c.DepthMm :
             InstalledDrillPoint.RequiredDepth(dia,c.DepthMm,c.BreakthroughMm,target.PointAngle);

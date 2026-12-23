@@ -95,7 +95,7 @@ public sealed class DrillSizeTests
      */
     private void Kit(int id, double diameter, double? angle = 140, double reach = 45.3f, double? length = null)
     {
-        var drill = new FakeEncy.Component($"guid-{id}", "TST.Drill", diameter, reach);
+        var drill = new FakeEncy.Component($"guid-{id}", "Drill", diameter, reach);
         if (angle is { } degrees) drill.Parameters["Angle"] = degrees;
         if (length is { } overall) drill.Parameters["Length"] = overall;
         _ency.Installed.Add(new(id, $"Drill {id}") { Cutter = drill });
