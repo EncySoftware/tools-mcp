@@ -88,6 +88,21 @@ public class InstalledGeometryPrecisionTests
         Assert.True(double.IsNaN(SevenDigits.Metric(double.NaN, 25.4)));
     }
 
+    /** A depth is the difference of two levels. Between levels in tenths of a millimetre many come out a hair too large, and a drill of that very reach is too short then. */
+    [Theory]
+    [InlineData(1)]
+    [InlineData(25.4)]
+    public void ADepthEndsWhereItsLevelsDo(double unit)
+    {
+        double Level(int tenths) => SevenDigits.Metric(FakeEncy.Carried(tenths / 10d / unit), unit);
+        for (int top = -4000; top <= 4000; top += 37)
+            for (int depth = 1; depth <= 400; depth++)
+                Assert.Equal(depth / 10d, SevenDigits.Distance(Level(top), Level(top - depth)));
+        Assert.Equal(0, SevenDigits.Distance(0, 0));
+        Assert.Equal(1000000, SevenDigits.Distance(12000000, 11000000));
+        Assert.True(double.IsNaN(SevenDigits.Distance(double.NaN, 1)));
+    }
+
     /** 31/64 in are 12.303125 mm. ENCY's interface makes 12.30313 of a hole, while a part of a machine kit and a person keep every digit. */
     [Theory]
     [InlineData(true)]

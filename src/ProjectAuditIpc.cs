@@ -28,7 +28,7 @@ internal static partial class EncyIpc
             }
             var hole = new Handle(item.Value, holeType);
             double Mm(string key) => SevenDigits.Metric(Convert.ToDouble(hole.Call(key, []).Value), scale);
-            double d = Mm("get_Diameter"), depth = Mm("get_TopLevel") - Mm("get_BottomLevel");
+            double d = Mm("get_Diameter"), topLevel = Mm("get_TopLevel"), bottomLevel = Mm("get_BottomLevel");
             bool levelsKnown = hole.Call("get_TopLevelMode", []).Value?.ToString() != "htlmDefault" &&
                 hole.Call("get_BottomLevelMode", []).Value?.ToString() != "hblmDefault";
             var shape = FeatureGeometry(project, runtime, item.Text("get_Caption"), d, scale, false,recognized);
@@ -36,7 +36,9 @@ internal static partial class EncyIpc
             if (bottom == "blind") bottom = hole.Call("get_DrillTipCompensation", []).Value?.ToString() switch {
                 "hdtNone" => "tip", "hdtToolTip" => "cylinder", _ => "blind"
             };
-            holes.Add(new(PositiveMm(d), levelsKnown ? PositiveMm(depth) : null, bottom, Recognized:recognized.Count>0?recognized:null));
+            double? depth = levelsKnown ? PositiveMm(SevenDigits.Distance(topLevel, bottomLevel)) : null;
+            holes.Add(new(PositiveMm(d), depth, bottom, Recognized:recognized.Count>0?recognized:null) {
+                DepthSlackMm = depth == null ? 0 : SevenDigits.Slack(topLevel) + SevenDigits.Slack(bottomLevel) });
         }
         return holes;
     }

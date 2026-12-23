@@ -7,13 +7,21 @@ internal sealed record HoleReading(
     [property: JsonPropertyName("depthMm")] double? DepthMm,
     [property: JsonPropertyName("bottom")] string? Bottom,
     [property: JsonPropertyName("unresolved"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Unresolved = false,
-    [property: JsonPropertyName("recognized"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<RecognizedHole>? Recognized = null);
+    [property: JsonPropertyName("recognized"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<RecognizedHole>? Recognized = null)
+{
+    /// <summary>How far off the depth can be: it is the distance between two levels, and each of them came with seven digits.</summary>
+    [JsonIgnore] public double DepthSlackMm { get; init; }
+}
 
 internal sealed record AuditCutter(string Id, string Name, string Type, double? DiameterMm, double? ReachMm,
     double? PointAngleDegrees, string Magazine, int Position, string Source, IReadOnlyList<string>? Adapters = null, string? PointAngleState = null, string? Identity = null,
     string? MagazineCaption = null);
 
-internal sealed record HoleGroup(double? DiameterMm, double? DepthMm, string? Bottom, bool Unresolved, int Count);
+internal sealed record HoleGroup(double? DiameterMm, double? DepthMm, string? Bottom, bool Unresolved, int Count)
+{
+    /// <summary>That of the hole whose depth is known best.</summary>
+    [JsonIgnore] public double DepthSlackMm { get; init; }
+}
 internal sealed record AuditReason(string Code, double? ActualMm = null, double? RequiredMm = null);
 internal sealed record GeometryReview(string Status, List<string> Missing, List<AuditReason> Reasons, HoleGroup[]? HoleGroups = null, double? RequiredReachMm = null);
 internal sealed record ProjectAuditRow(string OperationId, string OperationName, string OperationType, string? Material,
@@ -33,7 +41,7 @@ internal static class ProjectToolAudit
         var missing = new HashSet<string>();
         var reasons = new List<AuditReason>();
         var groups = holes.GroupBy(h => new { h.DiameterMm, h.DepthMm, h.Bottom, h.Unresolved })
-            .Select(g => new HoleGroup(g.Key.DiameterMm, g.Key.DepthMm, g.Key.Bottom, g.Key.Unresolved, g.Count())).ToArray();
+            .Select(g => new HoleGroup(g.Key.DiameterMm, g.Key.DepthMm, g.Key.Bottom, g.Key.Unresolved, g.Count()) { DepthSlackMm = g.Min(h => h.DepthSlackMm) }).ToArray();
         bool correctType = cutter != null && InstalledDrillPoint.IsStandardDrill(cutter.Type);
         if (cutter == null) missing.Add("assignedTool");
         else if (!correctType) reasons.Add(new("requiresStandardDrill"));
@@ -62,7 +70,7 @@ internal static class ProjectToolAudit
                 else fullReachKnown = false;
             } else if (h.Bottom != "tip") fullReachKnown = false;
             maxRequired = Math.Max(maxRequired ?? required, required);
-            if (cutter.ReachMm + ToleranceMm(required) < required) reasons.Add(new("insufficientReach", cutter.ReachMm, required));
+            if (cutter.ReachMm + ToleranceMm(required) + h.DepthSlackMm < required) reasons.Add(new("insufficientReach", cutter.ReachMm, required));
         }
         return Result(missing, reasons, groups) with {RequiredReachMm = fullReachKnown ? maxRequired : null};
     }

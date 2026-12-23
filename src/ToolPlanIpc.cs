@@ -47,7 +47,8 @@ internal static partial class EncyIpc
         double? required = mill || c.Mode == "tip" ? c.DepthMm :
             InstalledDrillPoint.RequiredDepth(dia,c.DepthMm,c.BreakthroughMm,target.PointAngle);
         if (required == null) return "Missing installed drill point angle.";
-        return reach + Tolerance(required) < required ? "Insufficient working reach." : null;
+        double slack = mill ? 0 : holes!.MaxBy(h => h.DepthMm)?.DepthSlackMm ?? 0;
+        return reach + Tolerance(required) + slack < required ? "Insufficient working reach." : null;
     }
 
     private sealed record NativePlanReport(string Status,int ProcessId,string ProjectPath,string? PreviewId,
