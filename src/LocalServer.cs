@@ -1,0 +1,47 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace ToolsMcp;
+
+/// <summary>The server an editor starts: the tools over the MCP protocol, on stdin and stdout.</summary>
+internal static class LocalServer
+{
+    /**
+     * An empty builder on purpose. The full one reads appsettings.json in the working folder and watches that folder, with
+     * all under it, for a change of the file; a stdio server stands in the project the person has open, where a large
+     * rename kept it busy and held the files. Nothing here reads configuration.
+     */
+    public static HostApplicationBuilder Builder(string[] args)
+    {
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { Args = args });
+
+        // stdout is the MCP protocol; logs go to stderr only.
+        builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
+
+        builder.Services.AddSingleton<IToolsApi, ToolsApi>();
+        builder.Services.AddSingleton<TokenProvider>();
+        builder.Services.AddSingleton<IFileSink>(LocalFiles.Instance);
+
+        var mcp = builder.Services
+            .AddMcpServer()
+            .WithStdioServerTransport()
+            .WithTools<CatalogueTools>()
+            .WithTools<SearchTools>()
+            .WithTools<ComponentTools>()
+            .WithTools<BuildTools>()
+            .WithTools<LibraryTools>()
+            .WithTools<AdvancedTools>()
+            .WithTools<EngineeringTools>()
+            .WithTools<WorkflowTools>();
+
+        if (OperatingSystem.IsWindows())
+        {
+            mcp.WithTools<LocalEncyTools>();
+            if (LiveProjectChangeTools.Enabled)
+                mcp.WithTools<LiveProjectChangeTools>();
+        }
+
+        return builder;
+    }
+}

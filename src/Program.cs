@@ -1,6 +1,4 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 using ToolsMcp;
 
 // The commands a person runs in a terminal print ✓ and ✗: in the console's own code page (866 on a Russian Windows)
@@ -38,37 +36,9 @@ if (args.Length > 0 && args[0].Equals("doctor", StringComparison.OrdinalIgnoreCa
 if (args.Length > 0 && args[0].Equals("serve", StringComparison.OrdinalIgnoreCase))
     return await ServeCommand.Run(args[1..]);
 
-var builder = Host.CreateApplicationBuilder(args);
-
-// stdout is the MCP protocol; logs go to stderr only.
-builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
-
 // The newer-version hint goes to stderr without waiting for nuget.org: the server starts at once.
 _ = VersionCheck.Hint().ContinueWith(t => { if (t.Result is { } h) Console.Error.WriteLine(h); },
     TaskContinuationOptions.OnlyOnRanToCompletion);
 
-builder.Services.AddSingleton<IToolsApi, ToolsApi>();
-builder.Services.AddSingleton<TokenProvider>();
-builder.Services.AddSingleton<IFileSink>(LocalFiles.Instance);
-
-var mcp = builder.Services
-    .AddMcpServer()
-    .WithStdioServerTransport()
-    .WithTools<CatalogueTools>()
-    .WithTools<SearchTools>()
-    .WithTools<ComponentTools>()
-    .WithTools<BuildTools>()
-    .WithTools<LibraryTools>()
-    .WithTools<AdvancedTools>()
-    .WithTools<EngineeringTools>()
-    .WithTools<WorkflowTools>();
-
-if (OperatingSystem.IsWindows())
-{
-    mcp.WithTools<LocalEncyTools>();
-    if (LiveProjectChangeTools.Enabled)
-        mcp.WithTools<LiveProjectChangeTools>();
-}
-
-await builder.Build().RunAsync();
+await LocalServer.Builder(args).Build().RunAsync();
 return 0;
