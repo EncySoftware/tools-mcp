@@ -348,6 +348,16 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal(said, ApprovedWrites.LastKnown([new(FakeEncy.Slot, "notApplied"), new(FakeEncy.Side, "notApplied")], progress.ToString()).Select(o => o.Detail));
     }
 
+    /** Nothing was overwritten, so there is nothing to set again. */
+    [Fact]
+    public void APlanThatChangedNothingDoesNotTellHowToSetSpeeds()
+    {
+        _ency.OnWrite = _ => throw new InvalidOperationException("ENCY reported an error.");
+        var reply = JsonNode.Parse(Run("tool-plan", () => true))!;
+        Assert.Equal("failed", (string?)Assert.Single(reply["outcomes"]!.AsArray())!["status"]);
+        Assert.Null(reply["detail"]);
+    }
+
     [Theory]
     [InlineData("Walter MC326 12")]
     [InlineData("T1 slot")] // a saved assembly that was renamed since is the same tool to ENCY
