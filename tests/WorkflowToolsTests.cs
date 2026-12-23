@@ -47,7 +47,7 @@ public class WorkflowToolsTests
     // ------------------------------------------------------------------ 1. build_assembly_to_spindle
 
     [Fact]
-    public async Task BuildAssemblyToSpindleTrustsTheSitesChainAndAddsTheGaugeLengthAsTheToolListDoes()
+    public async Task BuildAssemblyToSpindleTrustsTheSitesChainAndAddsUpTheGaugeLength()
     {
         string cutterId = G("cut1");
         string colletId = G("col1");
@@ -62,7 +62,7 @@ public class WorkflowToolsTests
         var collet = Comp(colletId, "ER32 collet 10 mm", "REGO-FIX", "ADPCL", "Collet", dia: 33, len: 40);
         var chuck = Comp(chuckId, "HSK-A63 ER32 chuck 100", "Haimer", "ADPRS", "Collet chuck", dia: 50, len: 132);
         _api.Components[chuckId] = new ComponentDetail(chuck,
-            Params("""{"Functional length":"100 mm","Overall length":"132 mm","Body diameter":"50 mm","Clamping length":"40 mm"}"""));
+            Params("""{"Functional length":"100 mm","Overall length":"132 mm","Body diameter":"50 mm","Clamping length":"40 mm","Connection code workpiece side":"SZD02C0320"}"""));
 
         var asked = new List<string?>();
         _api.AssemblyFor = (id, spindle) =>
@@ -91,9 +91,36 @@ public class WorkflowToolsTests
         int cutterTableIdx = reply.IndexOf("| 3 | Cutter / Tool |", StringComparison.Ordinal);
         Assert.True(chuckIdx > 0 && colletIdx > chuckIdx && cutterTableIdx > colletIdx);
 
-        // the caller's stickout on a holder that publishes its functional length: a gauge length the tool list can take
-        Assert.Contains($"create_assembly(id=\"<libraryId>\", componentIds=[\"{chuckId}\", \"{colletId}\", \"{cutterId}\"], number=\"T1\", gaugeLengthMm=128)", reply);
+        // a chuck for ER collets: the figure is said, and not offered as a measured length
+        Assert.Contains("HSK-A63 ER32 chuck 100 is an ER collet chuck: the front of its nut can stand 6 to 21 mm beyond the length counted here", reply);
+        Assert.Contains($"create_assembly(id=\"<libraryId>\", componentIds=[\"{chuckId}\", \"{colletId}\", \"{cutterId}\"], number=\"T1\")", reply);
+        Assert.Contains("`gaugeLengthMm` is left out: the chain has an ER collet chuck, whose nut can stand further out than the length counted. "
+                        + "Measure the assembled tool on a presetter and pass it.", reply);
         Assert.Contains("add_to_library(", reply);
+    }
+
+    /** The maker's length of an ER chuck may end short of its nut, and the tool list counts to the nut. */
+    [Theory]
+    [InlineData("Connection code workpiece side", "SZK02C0160", false)]
+    [InlineData("CCWS", "SZD01C0320", false)] // Walter and Kennametal keep the bare code
+    [InlineData("CCWS", "ZYL01A0200", true)]
+    public async Task AGaugeLengthIsOfferedOnlyWhereNoHolderIsAChuckForErCollets(string key, string code, bool offered)
+    {
+        string millId = G("er-mill");
+        string chuckId = G("er-chuck");
+        _api.Components[millId] = new ComponentDetail(
+            Comp(millId, "Mill 10x72", "Seco Tools", "MILSQS", "Solid end mill", dia: 10, len: 72),
+            Params("""{"Cutting diameter":"10 mm","Overall length":"72 mm"}"""));
+        var chuck = Comp(chuckId, "BT40 chuck 70", "Sandvik Coromant", "ADPRS", "Chuck", dia: 42, len: 120);
+        _api.Components[chuckId] = new ComponentDetail(chuck,
+            Params($$"""{"Functional length":"70 mm","Body diameter":"42 mm","{{key}}":"{{code}}"}"""));
+        _api.Assemblies[millId] = new AssemblyChain([new AssemblyStep(chuck, 1)], true, "mounts in a BT40 spindle");
+
+        string reply = await Tools().BuildAssemblyToSpindle(millId, overhangMm: 30);
+
+        Assert.Contains("**100 mm** — holders 70 mm", reply);
+        Assert.Equal(offered, reply.Contains("gaugeLengthMm=100"));
+        Assert.Equal(offered, !reply.Contains("ER collet chuck"));
     }
 
     [Fact]

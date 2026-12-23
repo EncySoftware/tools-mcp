@@ -231,8 +231,8 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
         "Builds a spindle-to-cutter tool assembly for a component from the chain tools.encycam.com finds for the requested " +
         "machine spindle (e.g. HSK-A63, BT40, CAT40, Capto C6, SK40). Where no chain ends on that spindle it says so, " +
         "shows the site's chain for any spindle instead and names the spindle that one reaches; where the catalogue " +
-        "publishes no holder interface for the part it says that too. Estimates the assembled gauge length the way the " +
-        "site's ENCY tool list adds it up, rates stickout L/D (Standard <=3xD, Medium 3-5xD, Deep >5xD vibration warning), " +
+        "publishes no holder interface for the part it says that too. Estimates the assembled gauge length from the holders' " +
+        "published lengths and what sticks out, rates stickout L/D (Standard <=3xD, Medium 3-5xD, Deep >5xD vibration warning), " +
         "checks an optional hole/pocket depth against the maker's usable length, and lists the parts spindle end first " +
         "with create_assembly / add_to_library hints.")]
     public Task<string> BuildAssemblyToSpindle(
@@ -343,7 +343,7 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
             var reach = ShortestOf(cutterParams, ShapeOf(cutter) == "Drill" ? DrillReachKeys : UsableLengthKeys);
             var stickout = StickoutOf(overhangMm, cutterParams, cutter, stack, mountsDirectly);
 
-            // The gauge length as the tool list adds it up: the holders below the mounting point and what sticks out.
+            // The gauge length: the holders below the mounting point and what sticks out.
             double? gauge = null;
             bool gaugeExact = false;
             string gaugeNote;
@@ -366,12 +366,14 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
             else
             {
                 gauge = Math.Round(stack.LengthMm + stickout.Mm, 3);
-                gaugeExact = stack.Exact && stickout.Given;
+                gaugeExact = stack.Exact && stack.ErChucks.Count == 0 && stickout.Given;
                 gaugeNote = $"holders {Replies.Mm(stack.LengthMm)} mm ({string.Join("; ", stack.Notes)}) + stickout "
                             + $"{Replies.Mm(stickout.Mm)} mm ({stickout.Note})";
                 if (!stack.Exact)
                     gaugeNote += ". A holder without a published functional length is counted by its overall length, "
                                  + "shank in the spindle included: the real gauge length is shorter";
+                foreach (string chuck in stack.ErChucks)
+                    gaugeNote += $". {chuck} is an ER collet chuck: the front of its nut can stand 6 to 21 mm beyond the length counted here";
             }
 
             // whether the chain for any spindle stands on the spindle asked, by this tool's reading of the two names:
@@ -507,7 +509,8 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
 
             var idList = string.Join(", ", parts.Select(p => $"\"{p.Comp?.Id ?? p.FallbackId}\""));
             // a gauge length goes in only where it is the caller's stickout on holders that publish their functional
-            // length: the tool list takes it as measured, and subtracts the same holder lengths from it again
+            // length: the tool list takes it as measured and takes the holders' lengths off it to find the stickout. Never
+            // with an ER chuck: the list counts it to the front of its nut, which the maker's functional length may not reach
             string gaugeArg = fitsAsked && gaugeExact && gauge is { } g && g > 0 && g <= 1000
                 ? $", gaugeLengthMm={Replies.Mm(g)}"
                 : "";
@@ -523,9 +526,13 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
                         ? $"- These parts are the site's chain for any spindle ({shown!.StoppedBecause}); the site did not confirm it for `{requested}`: check it with `assemble_to_spindle` before saving them."
                         : $"- These parts are the site's chain for any spindle ({shown!.StoppedBecause}), not `{requested}`: find a `{requested}` holder or adaptor (`what_fits`, `find_adapter_chain`) before saving them.");
             sb.AppendLine($"- Save as built assembly: `create_assembly(id=\"<libraryId>\", componentIds=[{idList}], number=\"T1\"{gaugeArg})`");
+            bool erChuck = gauge != null && stack.ErChucks.Count > 0;
             if (fitsAsked && gaugeArg.Length == 0)
-                sb.AppendLine($"- `gaugeLengthMm` is left out: {(gauge == null ? gaugeNote : "the figure above is an estimate")}. Measure the assembled tool on a presetter and pass it"
-                              + (noInterface ? "." : ", or give `overhangMm` for holders that publish their functional length."));
+                sb.AppendLine($"- `gaugeLengthMm` is left out: "
+                              + (erChuck ? "the chain has an ER collet chuck, whose nut can stand further out than the length counted"
+                                  : gauge == null ? gaugeNote : "the figure above is an estimate")
+                              + ". Measure the assembled tool on a presetter and pass it"
+                              + (noInterface || erChuck ? "." : ", or give `overhangMm` for holders that publish their functional length."));
             sb.AppendLine($"- Or add loose parts to a shelf: `add_to_library(id=\"<libraryId>\", componentIds=[{idList}])`");
 
             return sb.ToString().TrimEnd();
@@ -1050,9 +1057,9 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
 
     /** The holders' share of the gauge length (see StackOf). */
     private sealed record HolderStack(double LengthMm, bool Exact, double? ClampingMm,
-        IReadOnlyList<string> Notes, IReadOnlyList<string> Missing);
+        IReadOnlyList<string> Notes, IReadOnlyList<string> Missing, IReadOnlyList<string> ErChucks);
 
-    /** What sticks out of the holder, in mm: the caller's (Given) or the tool list's estimate. */
+    /** What sticks out of the holder, in mm: the caller's (Given) or an estimate. */
     private sealed record Stickout(double Mm, bool Given, string Note);
 
     /// <summary>
@@ -1515,10 +1522,9 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
                                && !kind.Contains("chuck", StringComparison.OrdinalIgnoreCase));
 
     /**
-     * The holders' share of the gauge length, added up as the site's ENCY tool list does (ency/AssemblyTools): each
-     * holder by its functional length, else its overall length, else the catalogue's length; a collet adds none. It
-     * is exact only where every holder publishes its functional length and a diameter - what the tool list draws a
-     * holder step by, and takes off a gauge length it is given to find the stickout.
+     * The holders' share of the gauge length: each holder by its functional length, else its overall length, else the
+     * catalogue's length; a collet adds none. It is exact only where every holder publishes its functional length and a
+     * diameter. A chuck for ER collets is named apart: its connection code on the workpiece side starts with SZ.
      */
     private static HolderStack StackOf(IReadOnlyList<Component> holders, IReadOnlyList<ComponentDetail?> details)
     {
@@ -1528,6 +1534,7 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
         bool nearest = true;
         var notes = new List<string>();
         var missing = new List<string>();
+        var erChucks = new List<string>();
         for (int i = 0; i < holders.Count; i++)
         {
             var h = holders[i];
@@ -1537,6 +1544,9 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
                 notes.Add($"{h.Name}: inside its chuck, adds none");
                 continue;
             }
+            if ((p.GetValueOrDefault("Connection code workpiece side") ?? p.GetValueOrDefault("CCWS"))?.Trim()
+                .StartsWith("SZ", StringComparison.OrdinalIgnoreCase) == true)
+                erChucks.Add(h.Name);
             if (nearest)
             {
                 // what the holder nearest the cutter grips of its shank
@@ -1556,13 +1566,13 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
             sum += length;
             notes.Add($"{h.Name}: {(functional != null ? "functional length" : overall != null ? "overall length" : "catalogue length")} {Replies.Mm(length)} mm");
         }
-        return new HolderStack(sum, exact, clamping, notes, missing);
+        return new HolderStack(sum, exact, clamping, notes, missing, erChucks);
     }
 
     /**
-     * What sticks out of the holder: the caller's, or the site's tool list's estimate (ency/AssemblyTools) - the
-     * overall length less what the holder grips, no more than the shank and no more than the holder's clamping
-     * length, and never so little that the flutes go in. A part that mounts by itself counts its functional length.
+     * What sticks out of the holder: the caller's, or an estimate - the overall length less what the holder grips,
+     * no more than the shank and no more than the holder's clamping length, and never so little that the flutes go
+     * in. A part that mounts by itself counts its functional length.
      */
     private static Stickout? StickoutOf(double? given, Dictionary<string, string> p, Component? cutter, HolderStack stack,
         bool mountsDirectly)
@@ -1595,7 +1605,7 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
         return new Stickout(Math.Round(reach, 3), false, note);
     }
 
-    /** The cutting length the tool list will not clamp into (ency/AssemblyTools.catalogue), by the cutter's shape. */
+    /** The cutting length that stays out of the holder, by the cutter's shape. */
     private static double? CutLengthOf(Dictionary<string, string> p, Component? cutter)
     {
         string shape = ShapeOf(cutter);
@@ -1606,7 +1616,7 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
         return millReach ?? Mm(p, "Depth of cut maximum") ?? Mm(p, "Usable length");
     }
 
-    /** Drill, EndMill or neither, told as the site's tool list tells a cutter's shape (ency/AssemblyTools.shapeOf). */
+    /** Drill, EndMill or neither, told by the class code and the words of the kind and the name. */
     private static string ShapeOf(Component? c)
     {
         if (c == null) return "";
