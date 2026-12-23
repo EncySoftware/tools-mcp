@@ -229,7 +229,7 @@ public class AdvancedAndEngineeringToolsTests
         Assert.Contains($"CNMG 120408 -> CNMG 120408-PM 4325 [id {id1}]", reply);
         Assert.Contains("12212 (2 candidates)", reply);
         Assert.Contains($"[id {id2}]", reply);
-        Assert.Contains("Unmatched: GHOST-999, Drill 7,5mm", reply);
+        Assert.Contains("Unmatched: GHOST-999, \"Drill 7,5mm\"", reply);
         Assert.Contains($"Exact component IDs (ready for add_to_library): {id1}", reply);
 
         Assert.StartsWith("ERROR:", await Advanced().BulkLookupArticles([]));
@@ -261,7 +261,7 @@ public class AdvancedAndEngineeringToolsTests
         Assert.Contains($"12212 -> 12212 End Mill [id {id1}]", reply);
         Assert.Contains("12213 (2 candidates)", reply);
         Assert.Contains("12214 (1 candidates)", reply);
-        Assert.Contains("Unmatched: Ø10,5", reply);
+        Assert.Contains("Unmatched: \"Ø10,5\"", reply);
 
         // Numeric CSV without quotes splits cleanly into 3 articles
         Assert.Equal(["12212", "12213", "12214"], AdvancedTools.NormalizeArticles(["12212,12213,12214"]));

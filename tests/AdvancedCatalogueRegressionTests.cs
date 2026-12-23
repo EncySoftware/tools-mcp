@@ -321,7 +321,7 @@ public class AdvancedCatalogueRegressionTests
         string reply = await Tools().BulkLookupArticles([article]);
 
         Assert.Contains("1 queried — 0 exact, 0 ambiguous/partial, 1 unmatched.", reply);
-        Assert.Contains($"Unmatched: {article}", reply);
+        Assert.Contains($"Unmatched: \"{article}\"", reply);
         Assert.DoesNotContain("quotes", reply);
     }
 
@@ -367,7 +367,7 @@ public class AdvancedCatalogueRegressionTests
         string reply = await Tools().BulkLookupArticles([line]);
 
         Assert.Contains("1 queried — 0 exact, 0 ambiguous/partial, 1 unmatched.", reply);
-        Assert.Contains($"Unmatched: {line}", reply);
+        Assert.Contains($"Unmatched: \"{line}\"", reply);
         Assert.DoesNotContain("quotes", reply);
     }
 
@@ -384,7 +384,7 @@ public class AdvancedCatalogueRegressionTests
         string reply = await Tools().BulkLookupArticles(articles);
 
         Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
-        Assert.Contains($"Unmatched: {line}", reply);
+        Assert.Contains($"Unmatched: \"{line}\"", reply);
         Assert.EndsWith($"(ready for add_to_library): {G("122306 5")}", reply);
     }
 
@@ -399,7 +399,7 @@ public class AdvancedCatalogueRegressionTests
         string reply = await Tools().BulkLookupArticles([line + "\n122306 5"]);
 
         Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
-        Assert.Contains($"Unmatched: {line}", reply);
+        Assert.Contains($"Unmatched: \"{line}\"", reply);
         Assert.EndsWith($"(ready for add_to_library): {G("122306 5")}", reply);
         Assert.All(_api.BulkRequests.SelectMany(request => request), name => Assert.InRange(name.Length, 1, 120));
     }
@@ -435,7 +435,7 @@ public class AdvancedCatalogueRegressionTests
         string reply = await Tools().BulkLookupArticles([article + behind]);
 
         Assert.Contains("1 queried — 0 exact, 0 ambiguous/partial, 1 unmatched.", reply);
-        Assert.Contains($"Unmatched: {article}{behind}", reply);
+        Assert.Contains($"Unmatched: \"{article}{behind}\"", reply);
         Assert.Contains(article, _api.BulkRequests.Single());
     }
 
@@ -462,7 +462,7 @@ public class AdvancedCatalogueRegressionTests
 
         bool has = catalogue.Contains(article);
         Assert.Contains($"2 queried — {(has ? 2 : 1)} exact, 0 ambiguous/partial, {(has ? 0 : 1)} unmatched.", reply);
-        Assert.Contains(has ? $"  - {article} -> " : $"Unmatched: {article}", reply);
+        Assert.Contains(has ? $"  - {article} -> " : $"Unmatched: \"{article}\"", reply);
         Assert.DoesNotContain(G(catalogue[0]), reply);
         Assert.Equal([article], _api.BulkRequests.Skip(1).Single());
     }
@@ -477,6 +477,8 @@ public class AdvancedCatalogueRegressionTests
     [InlineData("122306 3,96875 HOLEX", "122306 3", "122306 3,96875 HOLEX")]
     [InlineData("50 16 754,50 16 999 S", "50 16 754", "50 16 754,50 16 999 S")]
     [InlineData("CNMG 120408, 50-1160-10,7 HOLEX, R390-020", "50-1160-10", "50-1160-10,7 HOLEX")]
+    [InlineData("122306 4,65.5 pcs", "122306 4", "122306 4,65.5 pcs")]
+    [InlineData("122306 4,65.00 EUR", "122306 4", "122306 4,65.00 EUR")]
     public async Task AMatchNamesTheTextThatItWasCutOff(string text, string article, string whole)
     {
         Catalogue(article, "CNMG 120408", "R390-020");
@@ -488,11 +490,15 @@ public class AdvancedCatalogueRegressionTests
         Assert.Contains(TakenApart, reply);
     }
 
-    /** No size has four digits before its comma, a point behind it or a second comma. So here it can only part two. */
+    /**
+     * No size has four digits before its comma or a second comma, and a code with points is none. Behind a dash the text
+     * shows no size at all. So here the comma can only part two.
+     */
     [Theory]
     [InlineData("R390-1020,5 pcs", "R390-1020")]
     [InlineData("50-1160-10,12.50 EUR", "50-1160-10")]
     [InlineData("50-1160-10,5,5 pcs", "50-1160-10,5")]
+    [InlineData("122306 4,50.440.16.6", "122306 4")]
     public async Task WhereTheCommaCannotBeADecimalOneTheMatchIsNotInDoubt(string text, string article)
     {
         Catalogue("50-1160-10", article);
@@ -534,6 +540,31 @@ public class AdvancedCatalogueRegressionTests
                         + "tell why.", reply);
     }
 
+    /** A tab counts before a size, so the price at the end of a long row is no cut: the call was refused for that row. */
+    [Fact]
+    public async Task ALongRowOfATableWithAPriceDoesNotRefuseTheCall()
+    {
+        Catalogue("122306 5");
+        string row = "123456\t" + new string('a', 110) + "\t12,50";
+
+        string reply = await Tools().BulkLookupArticles(["122306 5\n" + row]);
+
+        Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
+        Assert.Contains("  - 122306 5 -> ", reply);
+        Assert.Contains($"Unmatched: \"{row}\"" + Environment.NewLine + TakenForDecimal, reply);
+    }
+
+    /** Joined with commas, entries that have their own ran into one another. */
+    [Fact]
+    public async Task UnmatchedEntriesWithACommaStandInQuotes()
+    {
+        Catalogue();
+
+        string reply = await Tools().BulkLookupArticles(["122306 4,66", "DRILL 3/8\", 4,5", "GONE-1"]);
+
+        Assert.Contains("Unmatched: \"122306 4,66\", \"DRILL 3/8\"\", 4,5\", GONE-1" + Environment.NewLine, reply);
+    }
+
     [Fact]
     public async Task AMatchWithSeveralCandidatesNamesItToo()
     {
@@ -564,7 +595,7 @@ public class AdvancedCatalogueRegressionTests
 
         string reply = await Tools().BulkLookupArticles(articles);
 
-        Assert.Contains($"Unmatched: {articles[0]}{Environment.NewLine}{TakenForDecimal}", reply);
+        Assert.Contains($"Unmatched: \"{articles[0]}\"{Environment.NewLine}{TakenForDecimal}", reply);
     }
 
     [Theory]
@@ -586,7 +617,7 @@ public class AdvancedCatalogueRegressionTests
         string reply = await Tools().BulkLookupArticles(["50 16 754,50 16 754 S", "CNMG 120408"]);
 
         Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
-        Assert.Contains("Unmatched: 50 16 754,50 16 754 S", reply);
+        Assert.Contains("Unmatched: \"50 16 754,50 16 754 S\"", reply);
         string described = typeof(AdvancedTools).GetMethod(nameof(AdvancedTools.BulkLookupArticles))!.GetParameters()[0]
             .GetCustomAttribute<DescriptionAttribute>()!.Description;
         Assert.Contains("Send one article to an entry, and leave out quantities, prices and descriptions.", described);
@@ -695,7 +726,7 @@ public class AdvancedCatalogueRegressionTests
         string reply = await Tools().BulkLookupArticles([string.Join("\n", lines)]);
 
         Assert.Contains("60 queried — 0 exact, 0 ambiguous/partial, 60 unmatched.", reply);
-        Assert.Contains("Unmatched: " + string.Join(", ", lines), reply);
+        Assert.Contains("Unmatched: " + string.Join(", ", lines.Select(line => $"\"{line}\"")), reply);
     }
 
     /** The limit is for different articles. */

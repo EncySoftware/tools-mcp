@@ -161,8 +161,9 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             var pieces = TextsOf(articles).SelectMany(text => text.Pieces()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (normalized.Count > MaxBulkArticles || pieces.Count > MaxBulkArticles * MaxPieces)
                 return TooManyArticles;
-            // The catalogue truncates longer articles, which could resolve to a different part.
-            if (pieces.Any(piece => piece.Length > MaxArticleLength))
+            // The catalogue truncates longer articles, which could resolve to a different part. Judged with every comma parting
+            // two: a long row of a table with a price at its end comes back as unmatched, and the other articles are found.
+            if (TextsOf(articles).SelectMany(text => text.AtEveryComma).Any(part => part.Length > MaxArticleLength))
                 return $"ERROR: each article number must be at most {MaxArticleLength} characters long";
 
             if (Clock.GetUtcNow() >= until)
@@ -260,7 +261,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             }
 
             if (unmatched.Count > 0)
-                reply.AppendLine("Unmatched: " + string.Join(", ", unmatched));
+                reply.AppendLine("Unmatched: " + string.Join(", ", unmatched.Select(InAList)));
             if (unmatched.Any(article => DecimalComma().IsMatch(article)))
                 reply.AppendLine("Here a comma between two digits was read as a decimal one: leave quantities out, and send each article as an entry of its own.");
             if (notSearched.Count > 0)
@@ -469,10 +470,13 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         private readonly int[] _cuts;
         /** Where one ends as long as the site knows none: at the commas that do not look like decimal ones, and with the text. */
         private readonly HashSet<int> _ends = [];
+        /** The text parted at every comma, where commas part it at all. */
+        public IEnumerable<string> AtEveryComma { get; }
 
         public ArticleText(string text, bool isList)
         {
             _text = text;
+            AtEveryComma = (isList ? text.Split(',') : [text]).Select(part => StripBalancedQuotes(part.Trim()).Trim());
             _cuts = [-1, .. isList ? Enumerable.Range(0, text.Length).Where(i => text[i] == ',' && !(LooksDecimal(i) && OnlyANumberFollows(i))) : [], text.Length];
             for (int start = 0, end; start < Last; start = end)
             {
@@ -529,6 +533,10 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         [GeneratedRegex(@"\G(?<=[^0-9,][0-9]{1,3},)[0-9]+(?![0-9]|\.[0-9])")]
         private static partial Regex RestOfDecimal();
 
+        /** A number with a point of its own, 65.5 of "4,65.5 pcs"; 50.440.16.6 has more of them and is an article. */
+        [GeneratedRegex(@"\G[0-9]+\.[0-9]+(?![0-9]|\.[0-9])")]
+        private static partial Regex NumberWithAPoint();
+
         /** The cuts where an article from here on may end, the nearest first. The whole text may be one whatever its commas. */
         private IEnumerable<int> EndsFrom(int start) =>
             Enumerable.Range(start + 1, Math.Min(MaxPieces, Last - start)).Concat(start == 0 && Last > MaxPieces ? [Last] : []);
@@ -562,7 +570,9 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             for (int start = 0, end; start < Last; start = end)
             {
                 end = EndOf(start, known);
-                if (end == Last || !RestOfDecimal().IsMatch(_text, _cuts[end] + 1)) continue;
+                int behind = _cuts[end] + 1;
+                if (end == Last || !(RestOfDecimal().IsMatch(_text, behind)
+                                     || LooksDecimal(_cuts[end]) && NumberWithAPoint().IsMatch(_text, behind))) continue;
                 int next = EndOf(end, known);
                 if (!known(Between(end, next))) yield return (Between(start, end), Between(start, next));
             }
