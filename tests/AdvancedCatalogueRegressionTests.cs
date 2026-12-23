@@ -215,6 +215,48 @@ public class AdvancedCatalogueRegressionTests
         Assert.Equal(open, _api.LastBulkArticles);
     }
 
+    /** The site's answer to the list it was last asked for. */
+    private static HttpResponseMessage LookedUp(StubHandler stub)
+    {
+        var asked = JsonNode.Parse(stub.Requests[^1].Body!)!["articles"]!.AsArray().Select(a => (string)a!).ToList();
+        return new HttpResponseMessage { Content = new StringContent(SiteLookup(asked, "not_searched").ToJsonString()) };
+    }
+
+    /** One answer that was a page, half of an answer or none used to cost all that was found before it. */
+    [Theory]
+    [InlineData("<html><body>Back soon</body></html>")]
+    [InlineData("""{"results":[{"query":""")]
+    [InlineData("")]
+    [InlineData("null")]
+    public async Task BulkLookupKeepsWhatItFoundWhereAnAnswerCannotBeRead(string sent)
+    {
+        var stub = new StubHandler();
+        stub.OnReply("POST", "/api/components/bulk-lookup", () =>
+            stub.Requests.Count == 1 ? LookedUp(stub) : new HttpResponseMessage { Content = new StringContent(sent) });
+        string[] asked = [.. Enumerable.Range(1, 40).Select(i => i < 4 ? $"EXACT-{i}" : $"GONE-{i}")];
+
+        string reply = await new AdvancedTools(StubHandler.Api(stub), new FakeTokens()).BulkLookupArticles(asked);
+
+        Assert.Contains("40 queried — 3 exact, 0 ambiguous/partial, 15 unmatched, 22 not searched.", reply);
+        Assert.All(asked[..3], article => Assert.Contains($"  - {article} -> {article}-A [id {G(article)}]", reply));
+        Assert.Contains("Not searched: " + string.Join(", ", asked[18..])
+            + " - tools.encycam.com sent an answer that cannot be read. Call bulk_lookup_articles again with these only.", reply);
+        Assert.Equal(2, stub.Requests.Count);
+    }
+
+    /** While the site is released the web server answers in its place, with a page for a browser. */
+    [Fact]
+    public async Task BulkLookupSaysWhatTheSiteAnsweredAndNotItsPage()
+    {
+        int requests = 0;
+        _api.BulkLookupFor = articles => ++requests == 1 ? SiteLookup(articles, "not_searched")
+            : throw new ToolsHttpException(502, "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>nginx</body>\r\n</html>\r\n");
+
+        string reply = await Tools().BulkLookupArticles([.. Enumerable.Range(1, 16).Select(i => $"GONE-{i}")]);
+
+        Assert.EndsWith("Not searched: GONE-16 - tools.encycam.com answered 502. Call bulk_lookup_articles again with these only.", reply);
+    }
+
     /** The site runs two of these searches at a time. An agent that asks for the analogs of ten parts at once has only to ask again, and is told so. */
     [Fact]
     public async Task ACatalogueThatStaysBusyIsNamedInPlainWords()
@@ -308,11 +350,7 @@ public class AdvancedCatalogueRegressionTests
         var clock = new QuickClock();
         var stub = new StubHandler();
         stub.OnReply("POST", "/api/components/bulk-lookup", () =>
-        {
-            if (stub.Requests.Count == 2) return new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests);
-            var asked = JsonNode.Parse(stub.Requests[^1].Body!)!["articles"]!.AsArray().Select(a => (string)a!).ToList();
-            return new HttpResponseMessage { Content = new StringContent(SiteLookup(asked, "not_searched").ToJsonString()) };
-        });
+            stub.Requests.Count == 2 ? new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests) : LookedUp(stub));
         var api = new ToolsApi(new HttpClient(stub), "https://tools.test/api") { Clock = clock };
 
         string reply = await new AdvancedTools(api, new FakeTokens())

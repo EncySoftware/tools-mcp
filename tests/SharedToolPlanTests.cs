@@ -110,7 +110,13 @@ public class SharedToolPlanTests
         var api=new FakeToolsApi { OperationError=new ToolsHttpException(404,"{\"message\":\"Insert 0f1e is not in the catalogue.\"}") };
         var row=new PlanRow(new PlanStep("one",new OperationBrief(Operation:"turning",Side:"external",Hand:"right",Depth:2),"MX"));
         await SharedToolPlan.AddCatalogue([row],api,"token",1);
-        Assert.Contains("not in the catalogue",row.Error);
+        Assert.Equal("Insert 0f1e is not in the catalogue.",row.Error);
         Assert.Empty(row.Hits);
+
+        // the web server's page tells nothing
+        api.OperationError=new ToolsHttpException(404,"<html><head><title>404 Not Found</title></head></html>");
+        row=new PlanRow(row.Step);
+        await SharedToolPlan.AddCatalogue([row],api,"token",1);
+        Assert.Equal("tools.encycam.com answered 404",row.Error);
     }
 }

@@ -466,6 +466,24 @@ public class ToolsApiTests
         Assert.Equal(requests, stub.Requests.Count);
     }
 
+    /** The web server's page, half of an answer, nothing: none of it is an answer, and the parser's words for it tell a person nothing. */
+    [Theory]
+    [InlineData("<html><body>Back soon</body></html>")]
+    [InlineData("""{"id":"L1","name":""")]
+    [InlineData("")]
+    public async Task AnAnswerThatCannotBeReadIsNoAnswer(string sent)
+    {
+        var stub = new StubHandler().OnJson("GET", "/api/me", sent).OnJson("GET", "/api/me/libraries/L1", sent).OnJson("PUT", "/api/me/libraries/L1", sent);
+        var api = StubHandler.Api(stub);
+
+        foreach (var asked in new Func<Task>[] { () => api.GetMe("t"), () => api.GetLibrary("L1", "t"), () => api.RenameLibrary("L1", "Shop", "t") })
+        {
+            var e = await Assert.ThrowsAsync<UnreadableAnswerException>(asked);
+            Assert.Equal("tools.encycam.com sent an answer that cannot be read", e.Message);
+            Assert.IsAssignableFrom<HttpRequestException>(e); // which is what a side question may end in
+        }
+    }
+
     [Fact]
     public async Task APlainFileNameIsKept()
     {

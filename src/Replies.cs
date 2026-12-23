@@ -20,6 +20,7 @@ internal static class Replies
         if (token == null) return "ERROR: not signed in - " + tokens.SignInFix;
         try { return await body(token); }
         catch (ToolsHttpException e) { return Explain(e, tokens.SignInFix); }
+        catch (UnreadableAnswerException e) { return "ERROR: " + e.Message; }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
             return "ERROR: tools.encycam.com did not answer: " + e.Message;
@@ -62,9 +63,12 @@ internal static class Replies
     /// see. Its words for the two have differed by route and by release: the difference is not for a reply to pass on.
     /// </summary>
     public static bool IsNotFound(ToolsHttpException e) =>
-        e.Status == 404 && ServerMessage(e.Body) is "" or "404 NOT_FOUND" or "not found" or "component not found";
+        e.Status == 404 && !IsPage(e.Body) && ServerMessage(e.Body) is "" or "404 NOT_FOUND" or "not found" or "component not found";
 
-    /// <summary>The "message" of the backend's error JSON ({"status":400,"message":"…"}), else the body itself.</summary>
+    /// <summary>While the site is released the web server answers in its place, with a page: that is for a browser, and says nothing of the request.</summary>
+    private static bool IsPage(string body) => body.AsSpan().TrimStart().StartsWith("<");
+
+    /// <summary>The "message" of the backend's error JSON ({"status":400,"message":"…"}), else the body itself unless it is a page.</summary>
     public static string ServerMessage(string body)
     {
         try
@@ -75,6 +79,7 @@ internal static class Replies
                 return message;
         }
         catch (JsonException) { }
+        if (IsPage(body)) return "";
         string trimmed = body.Trim();
         return trimmed.Length > 300 ? trimmed[..300] : trimmed;
     }

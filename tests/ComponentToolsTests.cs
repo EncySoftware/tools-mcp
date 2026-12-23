@@ -403,6 +403,35 @@ public class ComponentToolsTests : IDisposable
         Assert.Equal("C6-DCLNL takes CNMG 120408" + Environment.NewLine + $"{NoAnswer}[id {G("cutter")}]. Ask check_fit again.", await With("cutter"));
     }
 
+    /** The same where an answer does come and cannot be read: a page of the web server, half of the answer or nothing. */
+    [Theory]
+    [InlineData("<html><body>Back soon</body></html>")]
+    [InlineData("""{"component":{"id":""")]
+    [InlineData("")]
+    public async Task CheckFitKeepsWhatItKnowsWhereAnAnswerCannotBeRead(string sent)
+    {
+        var stub = new StubHandler()
+            .OnJson("GET", "/api/components/accepts-among", $$"""{"{{G("holder")}}":["{{G("insert")}}"]}""")
+            .OnJson("GET", "/api/components/" + G("holder"), """{"component":{"name":"C6-DCLNL"}}""")
+            .OnJson("GET", "/api/components/" + G("insert"), sent)
+            .OnJson("GET", "/api/components/compat-counts", sent);
+
+        string reply = await new ComponentTools(StubHandler.Api(stub), new FakeTokens()).CheckFit([G("holder"), G("insert")]);
+
+        Assert.Equal($"C6-DCLNL takes {G("insert")}", reply);
+        Assert.Equal(4, stub.Requests.Count);
+    }
+
+    /** The reply gives the site's status, not the page the web server sends for it - and such a page is not the site's word that an id is wrong. */
+    [Theory]
+    [InlineData(502)]
+    [InlineData(404)]
+    public async Task TheWebServersPageIsNoReason(int status)
+    {
+        _api.Fail[nameof(IToolsApi.GetComponent)] = new ToolsHttpException(status, "\r\n<html>\r\n<head><title>Sorry</title></head>\r\n</html>\r\n");
+        Assert.Equal($"ERROR: tools.encycam.com answered {status}", await Tools().DescribeComponent(G("c1")));
+    }
+
     /** Which takes which is the answer itself. */
     [Fact]
     public async Task CheckFitHasNoAnswerWithoutTheConnections()

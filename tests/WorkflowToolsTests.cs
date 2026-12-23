@@ -434,6 +434,12 @@ public class WorkflowToolsTests
         string reset = await Tools().BuildAssemblyToSpindle(id, spindle: "CAT40");
         Assert.Contains("could not be fetched (the site did not answer)", reset);
 
+        // the web server's page in its place is not shown
+        _api.AssemblyFor = (_, spindle) => spindle != null
+            ? new AssemblyChain([], false, "no chain from here reaches a CAT40 spindle")
+            : throw new ToolsHttpException(502, "<html><head><title>502 Bad Gateway</title></head></html>");
+        Assert.Contains("could not be fetched (HTTP 502)", await Tools().BuildAssemblyToSpindle(id, spindle: "CAT40"));
+
         // the first answer is the one the reply rests on: without it, the failure is the reply
         _api.AssemblyFor = (_, _) => throw serverError;
         Assert.StartsWith("ERROR:", await Tools().BuildAssemblyToSpindle(id, spindle: "CAT40"));

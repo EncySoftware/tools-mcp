@@ -124,7 +124,7 @@ internal static class SharedToolPlan
                 {
                     try { answer = await api.FindOperationTools(b, token); }
                     // 404 is the site naming an insert it does not know: that row fails, the plan goes on
-                    catch (ToolsHttpException e) when (e.Status is 400 or 404) { row.Error = e.Message; break; }
+                    catch (ToolsHttpException e) when (e.Status is 400 or 404) { row.Error = Replies.Reason(e); break; }
                     cache[b] = answer;
                 }
                 if (answer["status"]?.GetValue<string>() == "needs_input")

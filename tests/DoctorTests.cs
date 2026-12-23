@@ -76,6 +76,17 @@ public class DoctorTests : IDisposable
     }
 
     [Fact]
+    public async Task ASiteThatIsBeingReleasedIsNamedByItsStatus()
+    {
+        var api = new FakeToolsApi();
+        api.Fail[nameof(IToolsApi.GetMe)] = new ToolsHttpException(502, "<html><head><title>502 Bad Gateway</title></head></html>");
+        Assert.Contains("✗ tools.encycam.com answered 502\n", (await Run(api)).Out);
+
+        api.Fail[nameof(IToolsApi.GetMe)] = new UnreadableAnswerException(null);
+        Assert.Contains("✗ tools.encycam.com sent an answer that cannot be read\n", (await Run(api)).Out);
+    }
+
+    [Fact]
     public async Task CodexWithTheServerIsATick()
     {
         var (code, output) = await Run(new FakeToolsApi(), codexConfig: "[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\n");

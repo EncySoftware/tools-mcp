@@ -15,6 +15,10 @@ public class ToolsHttpException(int status, string body) : Exception($"{status} 
     public string Body { get; } = body;
 }
 
+/// <summary>An answer that is none: the web server's page while the site is released, or half of what was asked for.</summary>
+public sealed class UnreadableAnswerException(Exception? cause)
+    : HttpRequestException("tools.encycam.com sent an answer that cannot be read", cause);
+
 /// <summary>Who /me says the token belongs to.</summary>
 public record Account(string Sub, string? Username, string? Email);
 public record SectionCount(string Section, long Count, string? Title, bool Icon, string? Hint);
@@ -423,14 +427,14 @@ public class ToolsApi : IToolsApi
     {
         using var response = await Send(method, path, token, body);
         await EnsureOk(response);
-        return (await response.Content.ReadFromJsonAsync<T>(Json))!;
+        return await Read<T>(response) ?? throw new UnreadableAnswerException(null);
     }
 
     private async Task<T> Get<T>(string path, string token)
     {
         using var response = await Send(HttpMethod.Get, path, token);
         await EnsureOk(response);
-        return (await response.Content.ReadFromJsonAsync<T>(Json))!;
+        return await Read<T>(response) ?? throw new UnreadableAnswerException(null);
     }
 
     private async Task<T?> GetOrNull<T>(string path, string token) where T : class
@@ -438,7 +442,13 @@ public class ToolsApi : IToolsApi
         using var response = await Send(HttpMethod.Get, path, token);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         await EnsureOk(response);
-        return await response.Content.ReadFromJsonAsync<T>(Json);
+        return await Read<T>(response);
+    }
+
+    private static async Task<T?> Read<T>(HttpResponseMessage response)
+    {
+        try { return await response.Content.ReadFromJsonAsync<T>(Json); }
+        catch (JsonException e) { throw new UnreadableAnswerException(e); }
     }
 
     private async Task EnsureOk(HttpResponseMessage response)

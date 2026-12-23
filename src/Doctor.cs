@@ -39,6 +39,8 @@ public static class Doctor
             {
                 Fail($"tools.encycam.com refused the token - run `{Brand.Cli} login` again");
             }
+            catch (ToolsHttpException e) { Fail(Replies.Reason(e)); }
+            catch (UnreadableAnswerException e) { Fail(e.Message); }
             catch (Exception e) { Fail("tools.encycam.com did not answer: " + e.Message); }
         }
 

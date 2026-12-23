@@ -314,6 +314,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             try { answer = await api.BulkLookupArticles(batch, token).WaitAsync(left, Clock); }
             catch (TimeoutException) { return TimeIsUp; }
             catch (ToolsHttpException e) { return Replies.Reason(e); }
+            catch (UnreadableAnswerException e) { return e.Message; }
             catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { return "tools.encycam.com did not answer"; }
             foreach (var row in ObjectsOf(Arr(answer, "results", "items")))
                 if (places.TryGetValue(ArticleOf(row), out int place)) rows[place] = row;
