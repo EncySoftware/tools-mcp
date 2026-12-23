@@ -21,8 +21,10 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
         "Reads installed tools from the current ENCY machine magazines. Returns the ENCY process id, project path, magazine, actual T position and component caption. If several ENCY processes are open, choose a processId.")]
     public Task<string> ListProjectTools(int? processId = null) => Run("list", processId, []);
 
+    private const string Twice = " After a cancelled call it may give that call's reply and import nothing: a second import puts the tools in twice.";
+
     [McpServerTool(Name = "import_project_gtc"), Description(
-        "Installs a local GTC zip into the specified open ENCY project in advanced tools mode. Creates a component library, modifies the open project and reports installed tools and skipped reasons. Use list_project_tools to identify the target; never assume a shelf T number is its magazine position. Does not save the project." + LiveProjectChangeTools.Asks)]
+        "Installs a local GTC zip into the specified open ENCY project in advanced tools mode. Creates a component library, modifies the open project and reports installed tools and skipped reasons. Use list_project_tools to identify the target; never assume a shelf T number is its magazine position. Does not save the project." + Twice + LiveProjectChangeTools.Asks)]
     public Task<string> ImportProjectGtc(int processId, string projectPath, string packagePath, string? magazine = null,
         CancellationToken cancellationToken = default)
         => WritesOff() is { } off ? Task.FromResult(off) :
@@ -95,7 +97,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
     }
 
     [McpServerTool(Name = "install_shelf_in_project"), Description(
-        "Imports a saved catalogue shelf into an open ENCY project in one call. Use a libraryId from list_libraries and the PID and exact project path from list_project_tools. Creates a component library, installs compatible tools, reports actual holders and positions. Does not save the project." + LiveProjectChangeTools.Asks)]
+        "Imports a saved catalogue shelf into an open ENCY project in one call. Use a libraryId from list_libraries and the PID and exact project path from list_project_tools. Creates a component library, installs compatible tools, reports actual holders and positions. Does not save the project." + Twice + LiveProjectChangeTools.Asks)]
     public Task<string> InstallShelfInProject(string libraryId, int processId, string projectPath, string? magazine = null,
         CancellationToken cancellationToken = default) =>
         WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, token => UnlessGivenUp(new(null, "notApplied"), cancellationToken, async () =>

@@ -9,7 +9,8 @@ namespace ToolsMcp;
 
 /**
  * No reply to a cancelled call leaves the server, yet a command that changes the open project may have written by then, and
- * the speeds that ENCY overwrote stand only in its reply. So the next call of any tool gives it, once.
+ * the speeds that ENCY overwrote stand only in its reply. So the next call of any tool gives it, once. A write asked for
+ * before that is not made: it is most often the same one again, and a package imported twice puts its tools in twice.
  */
 internal sealed class UnheardReplies
 {
@@ -17,34 +18,65 @@ internal sealed class UnheardReplies
     internal static readonly HashSet<string> Commands =
     [
         "import_project_gtc", "install_shelf_in_project", "apply_operation_cutting", "assign_installed_operation_tool",
-        "assign_operation_mill", "assign_operation_drill", "apply_project_tool_changes", "simulate_project_tool_assemblies",
+        "assign_operation_mill", "assign_operation_drill", "apply_project_tool_changes", Simulation,
     ];
 
+    private const string Simulation = "simulate_project_tool_assemblies";
+
     private readonly ConcurrentQueue<string> _notes = new();
+    private int _ending; // cancelled writes whose reply is still being made
 
     public McpRequestHandler<CallToolRequestParams, CallToolResult> Filter(McpRequestHandler<CallToolRequestParams, CallToolResult> next) =>
         async (request, cancel) =>
         {
+            // a simulation changes nothing in the project, and runs on for minutes after its cancel
+            bool writes = request.Params?.Name is { } asked && asked != Simulation && Commands.Contains(asked);
+            if (writes && (Volatile.Read(ref _ending) > 0 || !_notes.IsEmpty)) return NotMade();
             var watch = Stopwatch.StartNew();
             TimeSpan? cancelled = null;
-            using var registration = cancel.Register(() => cancelled = watch.Elapsed);
-            var result = await next(request, cancel);
-            if (!cancel.IsCancellationRequested)
+            var registration = cancel.Register(() =>
             {
-                var notes = new List<ContentBlock>();
-                while (_notes.TryDequeue(out var note)) notes.Add(new TextContentBlock { Text = note });
-                // ahead of the reply: a long one may be cut at its end
-                if (notes.Count > 0) result.Content = [.. notes, .. result.Content];
-            }
-            else if (request.Params?.Name is { } tool && Commands.Contains(tool))
+                cancelled = watch.Elapsed;
+                if (writes) Interlocked.Increment(ref _ending);
+            });
+            try
             {
-                var note = Note(tool, cancelled ?? watch.Elapsed, string.Join('\n', result.Content.OfType<TextContentBlock>().Select(t => t.Text)));
-                _notes.Enqueue(note);
-                // where the server ends before another call, the log is where it can be read
-                request.Services?.GetService<ILogger<UnheardReplies>>()?.LogWarning("{Note}", note);
+                var result = await next(request, cancel);
+                if (!cancel.IsCancellationRequested)
+                {
+                    // ahead of the reply: a long one may be cut at its end
+                    if (Taken() is { Count: > 0 } notes) result.Content = [.. notes, .. result.Content];
+                }
+                else if (request.Params?.Name is { } tool && Commands.Contains(tool))
+                {
+                    var note = Note(tool, cancelled ?? watch.Elapsed, string.Join('\n', result.Content.OfType<TextContentBlock>().Select(t => t.Text)));
+                    _notes.Enqueue(note);
+                    // where the server ends before another call, the log is where it can be read
+                    request.Services?.GetService<ILogger<UnheardReplies>>()?.LogWarning("{Note}", note);
+                }
+                return result;
             }
-            return result;
+            finally
+            {
+                registration.Dispose(); // waits for the callback where it is running
+                if (writes && cancelled != null) Interlocked.Decrement(ref _ending);
+            }
         };
+
+    private List<ContentBlock> Taken()
+    {
+        var notes = new List<ContentBlock>();
+        while (_notes.TryDequeue(out var note)) notes.Add(new TextContentBlock { Text = note });
+        return notes;
+    }
+
+    private CallToolResult NotMade()
+    {
+        var notes = Taken();
+        return new() { IsError = true, Content = [.. notes, new TextContentBlock { Text = "ERROR: this call was not made. " + (notes.Count > 0
+            ? "Read the above first, and call again only if it is still needed."
+            : "An earlier write was cancelled and is still finishing. Call again in a minute: the reply then says what became of it.") }] };
+    }
 
     internal static string Note(string tool, TimeSpan ran, string reply) =>
         $"NOTE: an earlier call of {tool} was cancelled after "

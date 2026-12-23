@@ -329,8 +329,13 @@ public sealed class LiveWriteToolsTests : IDisposable
         Environment.SetEnvironmentVariable(Answer, "yes, but ENCY is slow");
         var log = new KeptNotes();
         TaskCompletionSource? writing = null;
+        int windows = 0;
         // set before the server starts, whose handlers take it over from there
-        LiveBatchWorker.Heard.Value = line => { if (line.Contains("\"starting\"")) writing?.TrySetResult(); };
+        LiveBatchWorker.Heard.Value = line =>
+        {
+            if (line == LiveBatchWorker.Waiting) Interlocked.Increment(ref windows);
+            if (line.Contains("\"starting\"")) writing?.TrySetResult();
+        };
         var toServer = new Pipe();
         var fromServer = new Pipe();
         var builder = LocalServer.Builder([], mcp =>
@@ -369,32 +374,55 @@ public sealed class LiveWriteToolsTests : IDisposable
             await Call(id, "assign_installed_operation_tool", assign);
             await writing.Task.WaitAsync(TimeSpan.FromSeconds(30));
             await Send(new { jsonrpc = "2.0", method = "notifications/cancelled", @params = new { requestId = id } });
-            await log.Next();
         }
 
         await Ask(1, "initialize", new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "test", version = "1" } });
         await Reply(1);
         await Send(new { jsonrpc = "2.0", method = "notifications/initialized" });
         await CancelWhileItWrites(2);
-        await CancelWhileItWrites(3);
+        await log.Next();
         // a call that fails before its method runs: what was kept goes with its error, or waits for the call after
         await Call(4, "describe_component", new { });
         string failed = await Reply(4);
-        await Call(5, "list_libraries", new { });
+        // the same write again, as an agent does after a time-out: it gets the first one's reply, and nobody is asked twice
+        await Call(5, "assign_installed_operation_tool", assign);
         string next = await Reply(5);
-        await Call(6, "list_libraries", new { });
-        string after = await Reply(6);
+        // asked for once more, with that reply read, it is made: nothing is refused for good
+        await Call(6, "assign_installed_operation_tool", assign);
+        string again = await Reply(6);
+        Assert.Equal(2, windows);
+        await Call(7, "list_libraries", new { });
+        string after = await Reply(7);
 
         Assert.DoesNotContain(2, answered);
-        Assert.DoesNotContain(3, answered);
         string told = failed + next;
-        Assert.Equal(2, Regex.Matches(told, "NOTE: an earlier call of assign_installed_operation_tool was cancelled").Count);
+        Assert.Single(Regex.Matches(told, "NOTE: an earlier call of assign_installed_operation_tool was cancelled"));
         // ahead of the reply they ride on
         Assert.StartsWith("NOTE: ", failed.Contains("NOTE: ") ? failed : next);
         Assert.Contains("T#5 End mill 12 new. The operation's speed, feed and coolant were 3000 rpm", told);
-        Assert.DoesNotContain("NOTE:", after);
+        Assert.EndsWith("ERROR: this call was not made. Read the above first, and call again only if it is still needed.", next);
+        Assert.StartsWith("Slot roughing", again);
+        Assert.DoesNotContain("NOTE:", again + after);
         // the log has it too, for a server that ends before another call
-        Assert.Equal(2, log.Lines.Count(line => line.Contains("3000 rpm")));
+        Assert.Single(log.Lines, line => line.Contains("3000 rpm"));
+
+        // and asked for again while the first is still finishing
+        await CancelWhileItWrites(8);
+        await Task.Delay(200); // the server takes in the cancel
+        await Call(9, "assign_installed_operation_tool", assign);
+        Assert.Contains("ERROR: this call was not made.", await Reply(9));
+        Assert.Equal(3, windows);
+        await log.Next();
+        // the call after next at the latest is made, whether or not the one above could already give that reply
+        string last = "not made";
+        for (int id = 10; id <= 11 && last.Contains("not made"); id++)
+        {
+            await Call(id, "assign_installed_operation_tool", assign);
+            last = await Reply(id);
+        }
+        Assert.Contains("T#5 End mill 12 new", last);
+        Assert.DoesNotContain("not made", last);
+        Assert.Equal(4, windows);
         await host.StopAsync();
     }
 

@@ -134,7 +134,7 @@ Each of them first opens a window on that computer that shows the project and ex
 person has pressed Apply. Cancel, closing the window or no answer within 30 minutes is a no: nothing is written and the reply
 says `declined`. If ENCY is late, the reply says for each operation or package whether it was applied, not applied or unknown.
 A cancelled call gets no reply at all, so a later call of any tool, as a rule the next one, gives it, once: what was written, or
-that nothing was. The same goes for a cancelled simulation.
+that nothing was. The same goes for a cancelled simulation. A write asked for before that reply was given is not made.
 
 The window waits 30 minutes, but a client may give a call less time than that. When it cancels the call, the window closes and
 nothing is written; after Apply, the write in hand is finished and no other is begun.
