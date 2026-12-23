@@ -229,13 +229,8 @@ public class ToolsApi : IToolsApi
             ("diameterToleranceMm", diameterToleranceMm), ("differentMaker", differentMaker),
             ("page", page), ("size", size)), token);
 
-    /** The site looks up two lists at a time for everybody: a third is told that it is busy, and has only to wait. */
-    public async Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token)
-    {
-        using var response = await WaitOutBusy(() => Send(HttpMethod.Post, "/components/bulk-lookup", token, new { articles }));
-        await EnsureOk(response);
-        return (await response.Content.ReadFromJsonAsync<JsonObject>(Json))!;
-    }
+    public Task<JsonObject> BulkLookupArticles(IReadOnlyList<string> articles, string token) =>
+        Send<JsonObject>(HttpMethod.Post, "/components/bulk-lookup", token, new { articles });
 
     public Task<JsonObject?> GetCuttingStats(string id, string token) =>
         GetOrNull<JsonObject>($"/components/{Esc(id)}/cutting-stats", token);
@@ -274,7 +269,7 @@ public class ToolsApi : IToolsApi
     /** The count comes as X-Left-Out, read before FileOf lets the answer go. */
     public async Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token)
     {
-        var response = await WaitOutBusy(() => SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids }));
+        var response = await SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids });
         int leftOut = response.Headers.TryGetValues("X-Left-Out", out var values)
                       && int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
             ? n
@@ -382,25 +377,17 @@ public class ToolsApi : IToolsApi
     private Task<HttpResponseMessage> SendForFile(HttpMethod method, string path, string token, object? body = null) =>
         Send(method, path, token, body, HttpCompletionOption.ResponseHeadersRead);
 
+    /**
+     * The answer to a request. For everybody together the site runs two analog searches, two list lookups and two builds of
+     * a file at a time: one it turns away (429) it has not begun, so that is sent again when it says, or in five seconds.
+     * After three more tries, or where it asks for over 30 s, that refusal is the answer.
+     */
     private async Task<HttpResponseMessage> Send(HttpMethod method, string path, string token, object? body,
                                                  HttpCompletionOption completion)
     {
-        using var request = new HttpRequestMessage(method, _api + path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        if (body != null) request.Content = JsonContent.Create(body, body.GetType(), options: Json);
-        using var timeout = new CancellationTokenSource(path == "/pull/gtc" ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(1));
-        return await _http.SendAsync(request, completion, timeout.Token);
-    }
-
-    /**
-     * The answer to a request the site serves only a few of at a time. Where it is busy (429) the request is sent again
-     * when it says, or in five seconds. After three more tries, or where it asks for over 30 s, that refusal is the answer.
-     */
-    private async Task<HttpResponseMessage> WaitOutBusy(Func<Task<HttpResponseMessage>> send)
-    {
         for (int attempt = 0; ; attempt++)
         {
-            var response = await send();
+            var response = await SendOnce(method, path, token, body, completion);
             if (response.StatusCode != HttpStatusCode.TooManyRequests || attempt >= 3) return response;
             var retry = response.Headers.RetryAfter;
             var delay = retry?.Delta ?? (retry?.Date - Clock.GetUtcNow()) ?? TimeSpan.FromSeconds(5);
@@ -408,6 +395,16 @@ public class ToolsApi : IToolsApi
             response.Dispose();
             await Task.Delay(delay > TimeSpan.Zero ? delay : TimeSpan.Zero, Clock);
         }
+    }
+
+    private async Task<HttpResponseMessage> SendOnce(HttpMethod method, string path, string token, object? body,
+                                                     HttpCompletionOption completion)
+    {
+        using var request = new HttpRequestMessage(method, _api + path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (body != null) request.Content = JsonContent.Create(body, body.GetType(), options: Json);
+        using var timeout = new CancellationTokenSource(path == "/pull/gtc" ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(1));
+        return await _http.SendAsync(request, completion, timeout.Token);
     }
 
     private async Task<T> Send<T>(HttpMethod method, string path, string token, object body)

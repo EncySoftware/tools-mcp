@@ -40,14 +40,22 @@ internal static class Replies
         : $"the ENCY sign-in service did not answer: {(e is JsonException ? "its answer holds no token" : e.Message.TrimEnd('.'))}. "
           + "The stored sign-in is kept - try again in a few minutes";
 
-    /// <summary>A refusal in words: 401 is a sign-in to renew (signInFix says how); anything else is the server's own reason.</summary>
+    /// <summary>
+    /// A refusal in words: 401 is a sign-in to renew (signInFix says how), 429 a site that has only to be asked again;
+    /// anything else is the server's own reason.
+    /// </summary>
     public static string Explain(ToolsHttpException e, string signInFix)
     {
         if (e.Status == 401) return "ERROR: the sign-in has expired or was refused - " + signInFix;
         if (IsNotFound(e)) return "ERROR: not found - an id is wrong, or it names something this account cannot see";
-        string reason = ServerMessage(e.Body);
-        return "ERROR: " + (reason.Length > 0 ? reason : "tools.encycam.com answered " + e.Status);
+        return "ERROR: " + Reason(e) + (e.Status == Busy ? " - ask again in a minute" : "");
     }
+
+    private const int Busy = 429;
+
+    /// <summary>Why the site refused. Its own words for a busy site ("too many concurrent analog searches") tell a person nothing.</summary>
+    public static string Reason(ToolsHttpException e) => e.Status == Busy ? "the catalogue is busy with other requests right now"
+        : ServerMessage(e.Body) is { Length: > 0 } reason ? reason : "tools.encycam.com answered " + e.Status;
 
     /// <summary>
     /// The site's 404 for an id, which it gives for one that names nothing and for one that names what the account may not

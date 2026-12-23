@@ -165,7 +165,23 @@ public class AdvancedCatalogueRegressionTests
 
         Assert.Contains("40 queried — 0 exact, 1 ambiguous/partial, 29 unmatched, 10 not searched.", reply);
         Assert.Contains("Unmatched: " + string.Join(", ", asked[1..30]), reply);
-        Assert.Contains("Not searched: " + string.Join(", ", asked[30..]) + " - too many concurrent bulk lookups. Ask for these again.", reply);
+        Assert.Contains("Not searched: " + string.Join(", ", asked[30..]) + " - the catalogue is busy with other requests right now. Ask for these again.", reply);
+    }
+
+    /** The site runs two of these searches at a time. An agent that asks for the analogs of ten parts at once has only to ask again, and is told so. */
+    [Fact]
+    public async Task ACatalogueThatStaysBusyIsNamedInPlainWords()
+    {
+        string id = G("busy-analogs");
+        var clock = new QuickClock();
+        var stub = new StubHandler().On("GET", $"/api/components/{id}/analogs", System.Net.HttpStatusCode.TooManyRequests,
+            """{"timestamp":"2026-12-23T09:00:00Z","status":429,"error":"Too Many Requests","message":"too many concurrent analog searches"}""");
+        var api = new ToolsApi(new HttpClient(stub), "https://tools.test/api") { Clock = clock };
+
+        Assert.Equal("ERROR: the catalogue is busy with other requests right now - ask again in a minute",
+            await new AdvancedTools(api, new FakeTokens()).FindComponentAnalogs(id));
+        Assert.Equal(4, stub.Requests.Count);
+        Assert.Equal(TimeSpan.FromSeconds(15), clock.Waits.Aggregate(TimeSpan.Zero, (sum, wait) => sum + wait));
     }
 
     /** Fourteen requests one after another can outlast the client that asked. Then it had nothing, not even what was found. */

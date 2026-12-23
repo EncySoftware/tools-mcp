@@ -393,6 +393,42 @@ public class ToolsApiTests
         Assert.All(stub.Requests, r => Assert.Equal("""{"articles":["R390"]}""", r.Body));
     }
 
+    /** It also runs two analog searches at a time and makes two files, for everybody together. */
+    [Theory]
+    [InlineData("GET", "/api/components/c1/analogs")]
+    [InlineData("POST", "/api/pull")]
+    [InlineData("POST", "/api/custom-tool")]
+    [InlineData("POST", "/api/me/libraries/L1/pull")]
+    [InlineData("GET", "/api/me/libraries/L1/tools.tom")]
+    [InlineData("GET", "/api/me/libraries/L1/assemblies/A1/tool.sc12tool")]
+    [InlineData("GET", "/api/mills/c1/tool.sc12tool")]
+    [InlineData("GET", "/api/drills/c1/tool.sc12tool")]
+    public async Task WhatABusySiteTurnsAwayIsAskedForAgain(string method, string path)
+    {
+        int calls = 0;
+        var clock = new QuickClock();
+        var stub = new StubHandler().OnReply(method, path, () => ++calls < 3 ? Busy() : new HttpResponseMessage { Content = new StringContent("{\"total\":7}") });
+        var api = Api(stub, clock);
+
+        var file = path["/api/".Length..] switch
+        {
+            "pull" => await api.BuildKit("Mills", ["c1"], [], "t"),
+            "custom-tool" => await api.BuildCustomTool(new CustomTool("Drill", 8, 70), "t"),
+            "me/libraries/L1/pull" => (await api.ExportLibrary("L1", "t")).File,
+            "me/libraries/L1/tools.tom" => (await api.ExportToolList("L1", "t")).File,
+            "me/libraries/L1/assemblies/A1/tool.sc12tool" => await api.ExportAssembly("L1", "A1", "t"),
+            "mills/c1/tool.sc12tool" => await api.ExportMill("c1", null, null, "t"),
+            "drills/c1/tool.sc12tool" => await api.ExportDrill("c1", null, null, "t"),
+            _ => null
+        };
+        if (file == null) Assert.Equal(7, (int)(await api.GetComponentAnalogs("c1", 0.2, true, 0, 20, "t"))!["total"]!);
+        else Assert.Equal("{\"total\":7}"u8.ToArray(), file.Bytes);
+
+        Assert.Equal([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5)], clock.Waits);
+        Assert.Equal(3, stub.Requests.Count);
+        Assert.Single(stub.Requests.Select(r => r.Body).Distinct());
+    }
+
     /** After three more tries, or where it asks for over half a minute, its refusal is the answer. */
     [Theory]
     [InlineData(null, 4)]
