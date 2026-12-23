@@ -9,7 +9,8 @@ using Xunit;
 /*
  * ENCY starts every hole with a diameter of its own, 10 in its template and 0.4 where it works in inches, and a hole taken
  * from a face or a point keeps it, for drilling takes its size from the tool. A change of the project's units scales it.
- * Unless the model shows a hole of that diameter in every place that has it, the size of such a hole is not known.
+ * Unless the model shows a hole of that diameter, with no step of another, in every place that has it, the size of such a
+ * hole is not known.
  */
 [Collection("environment")]
 [SupportedOSPlatform("windows")]
@@ -127,6 +128,34 @@ public sealed class DefaultHoleDiameterTests : IDisposable
         Assert.Equal(2, unknown.Sum(g => g.Count));
         Assert.All(unknown, g => Assert.Equal(Note, g.DiameterNote));
         Assert.Equal(8, Assert.Single(groups.Where(g => g.DiameterMm != null)).DiameterMm);
+    }
+
+    /**
+     * The hole for an M5 cap screw is 5.5 mm under a counterbore of 10, and ENCY does not tell on which step the operation
+     * works: the step of 10 proves nothing. Nor does it tell which floor is the hole's. A real 10 mm under a wider step is
+     * asked about once.
+     */
+    [Theory]
+    [InlineData(10, 5.5)]
+    [InlineData(5.5, 10)]
+    [InlineData(20, 10)]
+    [InlineData(10, double.NaN)]
+    public void AStepOfTheDefaultsSizeIsNoProof(double upper, double lower)
+    {
+        _ency.Operations[1].Job.Add(new FakeHole(_ency, "Hole", 10, 0, -20) { Steps = [upper, lower] });
+        var group = Assert.Single(Row(Audit()).Review.HoleGroups!);
+        Assert.Equal((null, Note, null), (group.DiameterMm, group.DiameterNote, group.Bottom));
+    }
+
+    [Theory]
+    [InlineData(10, 10)]
+    [InlineData(8, 14)]
+    public void StepsOfOneSizeAndSizesOfTheirOwnStand(double mm, double other)
+    {
+        _ency.Operations[1].Job.Add(new FakeHole(_ency, "Hole", mm, 0, -20) { Steps = [mm, other] });
+        var group = Assert.Single(Row(Audit()).Review.HoleGroups!);
+        Assert.Equal((mm, (string?)null), (group.DiameterMm!.Value, group.DiameterNote));
+        Assert.Equal("cylinder", group.Bottom);
     }
 
     [Fact]

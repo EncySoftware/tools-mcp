@@ -19,8 +19,8 @@ public abstract class FakeShape(FakeEncy ency, string name, double top, double b
     public double get_ZMin() => In(bottom);
     public double get_ZMax() => In(top);
     public double get_Height() => In(top - bottom);
-    public int get_SubFeatureCount() => 0;
-    public ICamIpcFeature get_SubFeature(int index) => throw new ArgumentOutOfRangeException(nameof(index));
+    public virtual int get_SubFeatureCount() => 0;
+    public virtual ICamIpcFeature get_SubFeature(int index) => throw new ArgumentOutOfRangeException(nameof(index));
 #pragma warning restore IDE1006
 }
 
@@ -30,6 +30,8 @@ public sealed class FakeHole(FakeEncy ency, string name, double diameter, double
     : FakeShape(ency, name, top, bottom), ICamIpcHoleModelItem, ICamIpcHoleFeature
 {
     private readonly double _top = top, _bottom = bottom;
+    private readonly FakeEncy _project = ency;
+    private readonly string _node = name;
 
     public THoleDrillTipCompensation Tip { get; init; } = THoleDrillTipCompensation.hdtToolTip;
     public double Chamfer { get; init; }
@@ -37,9 +39,14 @@ public sealed class FakeHole(FakeEncy ency, string name, double diameter, double
     public double ThreadDepth { get; init; }
     /** False where ENCY recognises no hole in the model at this item: it was taken from a point, or from a face it knows no hole by. */
     public bool Shown { get; init; } = true;
+    /** The diameters of the steps of the compound hole the model has here; none for a plain hole. NaN is a step ENCY cannot read. */
+    public double[] Steps { get; init; } = [];
+    /** What ENCY recognises in the model at this item. */
+    public FakeShape Recognized => Steps.Length == 0 ? this : new FakeCompoundHole(_project, _node, _top, _bottom,
+        Steps.Select(step => new FakeHole(_project, _node, step, _top, _bottom)).ToArray());
 #pragma warning disable IDE1006
     public override TCamApiFeatureType get_FeatureType() => TCamApiFeatureType.caftHole;
-    public double get_Diameter() => In(diameter);
+    public double get_Diameter() => double.IsNaN(diameter) ? throw new InvalidOperationException("No answer.") : In(diameter);
     public double get_TopLevel() => In(_top);
     public THoleTopLevelMode get_TopLevelMode() => THoleTopLevelMode.htlmManual;
     public double get_BottomLevel() => In(_bottom);
@@ -54,6 +61,17 @@ public sealed class FakeHole(FakeEncy ency, string name, double diameter, double
     public double get_ThreadZMax() => In(_top);
     public double get_ChamferSize() => In(Chamfer);
     public double get_ChamferAngle() => 90;
+#pragma warning restore IDE1006
+}
+
+/** A hole of several diameters, which ENCY gives as one feature with a feature for each step. */
+[SupportedOSPlatform("windows")]
+public sealed class FakeCompoundHole(FakeEncy ency, string name, double top, double bottom, FakeHole[] steps) : FakeShape(ency, name, top, bottom)
+{
+#pragma warning disable IDE1006
+    public override TCamApiFeatureType get_FeatureType() => TCamApiFeatureType.caftComplexHole;
+    public override int get_SubFeatureCount() => steps.Length;
+    public override ICamIpcFeature get_SubFeature(int index) => steps[index];
 #pragma warning restore IDE1006
 }
 

@@ -22,7 +22,7 @@ internal static partial class EncyIpc
         var holeType = runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.ModelFormerTypes"))
             .GetType("CAMIPC.ModelFormerTypes.ICamIpcHoleModelItem", true)!;
         var holes = new List<HoleReading>();
-        // the holes whose diameter may be only ENCY's own, and whether the model shows a hole of that size there
+        // the holes whose diameter may be only ENCY's own, and whether the model shows a hole of that size alone there
         var started = new List<(int Hole, double Raw, double Mm, bool Shown)>();
         for (int i = 0, count = job.Count("get_Count"); i < count; i++)
         {
@@ -40,20 +40,26 @@ internal static partial class EncyIpc
             double d = Mm("get_Diameter"), topLevel = Mm("get_TopLevel"), bottomLevel = Mm("get_BottomLevel");
             bool levelsKnown = hole.Call("get_TopLevelMode", []).Value?.ToString() != "htlmDefault" &&
                 hole.Call("get_BottomLevelMode", []).Value?.ToString() != "hblmDefault";
-            var cylinders = new HashSet<Shape>();
-            var shape = FeatureGeometry(project, runtime, item.Text("get_Caption"), d, scale, false,recognized,cylinders);
+            var sizes = new List<double>();
+            var shape = FeatureGeometry(project, runtime, item.Text("get_Caption"), d, scale, false,recognized,sizes);
+            double raw = Convert.ToDouble(hole.Call("get_Diameter", []).Value);
+            if (IsEncyDefault(raw, d)) {
+                // ENCY does not tell on which step of a hole the operation works: a step of another diameter leaves this one
+                // unproven, and the floor read with it
+                bool alone = sizes.All(size => Math.Abs(size - d) < 1e-5);
+                if (!alone) shape = null;
+                started.Add((holes.Count, raw, d, alone && sizes.Count > 0));
+            }
             string? bottom = shape?.Kind;
             if (bottom == "blind") bottom = hole.Call("get_DrillTipCompensation", []).Value?.ToString() switch {
                 "hdtNone" => "tip", "hdtToolTip" => "cylinder", _ => "blind"
             };
             double? depth = levelsKnown ? PositiveMm(SevenDigits.Distance(topLevel, bottomLevel)) : null;
-            double raw = Convert.ToDouble(hole.Call("get_Diameter", []).Value);
-            if (IsEncyDefault(raw, d)) started.Add((holes.Count, raw, d, cylinders.Count > 0));
             holes.Add(new(PositiveMm(d), depth, bottom, Recognized:recognized.Count>0?recognized:null) {
                 DepthSlackMm = depth == null ? 0 : SevenDigits.Slack(topLevel) + SevenDigits.Slack(bottomLevel) });
         }
         // drilling takes its size from the tool, so a hole taken from a face or a point keeps the diameter ENCY started it with:
-        // such a size counts only where the model shows a hole of it in every place that has it
+        // such a size counts only where the model shows a hole of it, with no step of another, in every place that has it
         foreach (var (index, raw, mm, _) in started)
             if (started.Any(other => !other.Shown && Math.Abs(other.Mm - mm) < 1e-5))
                 holes[index] = holes[index] with { DiameterMm = null, DiameterNote =

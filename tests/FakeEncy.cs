@@ -347,7 +347,8 @@ public sealed class FakeEncy
     public sealed class FeatureFinder(FakeEncy ency)
     {
         public Features GetFeaturesForNode(string name, bool useRefMatrix, Matrix refMatrix) =>
-            new(ency.Operations.SelectMany(o => o.Job).Where(s => s.get_Caption() == name && s is not FakeHole { Shown: false }).ToList());
+            new(ency.Operations.SelectMany(o => o.Job).Where(s => s.get_Caption() == name && s is not FakeHole { Shown: false })
+                .Select(s => s is FakeHole hole ? hole.Recognized : s).ToList());
     }
 
     public sealed class Features(List<FakeShape> found)

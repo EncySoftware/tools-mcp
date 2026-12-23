@@ -14,7 +14,7 @@ internal static partial class EncyIpc
         : xml.Count("get_PropExists","DrillingType")!=0 && xml.Count("GetInteger","DrillingType") is >=0 and <=3;
 
     private static Shape? FeatureGeometry(Handle project, AssemblyLoadContext runtime, string path, double diameter, double scale, bool mill,
-        List<RecognizedHole>? recognized = null, HashSet<Shape>? cylinders = null)
+        List<RecognizedHole>? recognized = null, List<double>? sizes = null)
     {
         if(!path.Contains('\\'))return null;
         try {
@@ -28,8 +28,7 @@ internal static partial class EncyIpc
             }
             var type=runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.FeatureFinder"))
                 .GetType("CAMIPC.FeatureFinder."+(mill?"ICamIpcPocketFeature":"ICamIpcHoleFeature"),true)!;
-            // for a hole, the caller reads in it whether the model has a cylinder of this diameter at all
-            var found=cylinders ?? [];
+            var found=new HashSet<Shape>();
             void Visit(Handle feature,int level) {
                 if(level>6 || feature.Count("get_IsValid")==0)return;
                 if(type.IsInstanceOfType(feature.Value)){
@@ -51,14 +50,18 @@ internal static partial class EncyIpc
                             } catch(Exception e) when(ReadError(e)){ /* optional on older ENCY versions */ }
                         }
                         found.Add(new Shape(kind,height,radius>0?radius:null,floor));
-                    } else if(!mill && height>0 && Math.Abs(Mm("Diameter")-diameter)<1e-5)
-                        found.Add(new Shape(shape.Count("get_IsBlind")!=0?"blind":"through",height));
+                    } else if(!mill && height>0) {
+                        // the caller reads in them whether the model has this diameter here, and no other
+                        double size=Mm("Diameter");
+                        sizes?.Add(size);
+                        if(Math.Abs(size-diameter)<1e-5) found.Add(new Shape(shape.Count("get_IsBlind")!=0?"blind":"through",height));
+                    }
                 }
                 for(int i=0;i<feature.Count("get_SubFeatureCount");i++)Visit(feature.Object("get_SubFeature",i),level+1);
             }
             for(int i=0;i<list.Count("get_Count");i++)Visit(list.Object("get_Feature",i),0);
             return found.Count==1?found.Single():null;
-        } catch(Exception){return null;}
+        } catch(Exception){sizes?.Clear();return null;} // half a hole proves nothing
     }
 
     internal sealed record Installed(string ID,string Identity,string Caption,string Type,double DiameterMm,double ReachMm,

@@ -126,7 +126,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
          "Units default to the selected operation export; supply metric or imperial for older ENCY. Dimensions returned are mm. " +
         "Face-linked recognition returns simple or compound hole stages, entrance chamfers and thread dimensions when reported by ENCY. Step order follows the model. Unresolved dimensions or depth references require user input. " +
         "diameterMm is null, with diameterNote, where ENCY has a diameter it starts a hole with (10 in the units of the project, or 10 mm or 0.4 in) " +
-        "and the model does not show a hole of that size in every place that has it.")]
+        "and the model does not show a hole of that size, with no step of another diameter, in every place that has it.")]
     public Task<string> GetDrillingOperation(string operationUnits = "auto", int? processId = null) =>
         operationUnits is "auto" or "metric" or "imperial" ? Run("drill-context", processId, [operationUnits])
             : Task.FromResult("ERROR: specify metric or imperial.");
