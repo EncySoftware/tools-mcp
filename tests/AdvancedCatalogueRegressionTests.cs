@@ -198,6 +198,23 @@ public class AdvancedCatalogueRegressionTests
         Assert.Contains("Not searched: " + string.Join(", ", asked[30..]) + " - the catalogue is busy with other requests right now. Call bulk_lookup_articles again with these only.", reply);
     }
 
+    /** Commas part the names in that list, and one name given back alone is read as a list too: a comma of its own needs quotes. */
+    [Theory]
+    [InlineData(new[] { "300.45.119,0" }, "\"300.45.119,0\"", ", and keep the quotes")]
+    [InlineData(new[] { "122306 4,65", "R390-020", "DRILL 3/8\", 4,5" }, "\"122306 4,65\", R390-020, \"DRILL 3/8\"\", 4,5\"", ", and keep the quotes")]
+    [InlineData(new[] { "R390-020", "R390-021" }, "R390-020, R390-021", "")]
+    public async Task WhatWasNotSearchedCanBeAskedForAgainAsTheReplyNamesIt(string[] open, string named, string keep)
+    {
+        int requests = 0;
+        _api.BulkLookupFor = articles => ++requests == 2 ? throw new ToolsHttpException(429, "") : SiteLookup(articles, "not_searched");
+
+        string reply = await Tools().BulkLookupArticles([.. Enumerable.Range(1, 15).Select(i => $"GONE-{i}"), .. open]);
+
+        Assert.EndsWith($"Not searched: {named} - the catalogue is busy with other requests right now. Call bulk_lookup_articles again with these only{keep}.", reply);
+        await Tools().BulkLookupArticles([named]);
+        Assert.Equal(open, _api.LastBulkArticles);
+    }
+
     /** The site runs two of these searches at a time. An agent that asks for the analogs of ten parts at once has only to ask again, and is told so. */
     [Fact]
     public async Task ACatalogueThatStaysBusyIsNamedInPlainWords()

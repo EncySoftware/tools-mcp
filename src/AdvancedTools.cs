@@ -141,7 +141,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         "was looked for and not found. A call looks for 45 seconds at most: the articles it did not get to are named " +
         "apart, for another call with these only.")]
     public Task<string> BulkLookupArticles(
-        [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list.")]
+        [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list. " +
+            "An article with a comma of its own goes in double quotes.")]
         string[] articles) => BulkLookup(articles, Clock.GetUtcNow() + LookupLimit);
 
     /** Until when the reply has to be there. The sign-in may have to be renewed first, and the client waits for that too. */
@@ -270,8 +271,11 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (unmatched.Count > 0)
                 reply.AppendLine("Unmatched: " + string.Join(", ", unmatched));
             if (notSearched.Count > 0)
-                reply.AppendLine("Not searched: " + string.Join(", ", notSearched)
-                                 + (whyNotSearched != null ? " - " + whyNotSearched : "") + ". Call bulk_lookup_articles again with these only.");
+            {
+                var named = notSearched.Select(InAList).ToList();
+                reply.AppendLine("Not searched: " + string.Join(", ", named) + (whyNotSearched != null ? " - " + whyNotSearched : "")
+                                 + ". Call bulk_lookup_articles again with these only" + (named.SequenceEqual(notSearched) ? "." : ", and keep the quotes."));
+            }
 
             var exactIds = exact
                 .Where(e => CanAddToLibrary(e.Comp))
@@ -489,7 +493,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         if (prev is 'R' or 'r' or 'M' or 'm' or 'D' or 'd' or 'L' or 'l'
             && (intStart == 1 || !char.IsLetterOrDigit(s[intStart - 2])))
             return true;
-        if (prev == ' ' && intStart >= 2 && (char.IsLetter(s[intStart - 2]) || s[intStart - 2] is 'Ø' or 'ø' or '⌀'))
+        // "Drill 7,5" and "122306 4,65": what stands before the size is a word or the code it belongs to
+        if (prev == ' ' && intStart >= 2 && (char.IsLetterOrDigit(s[intStart - 2]) || s[intStart - 2] is 'Ø' or 'ø' or '⌀'))
             return true;
         return false;
     }
@@ -513,6 +518,10 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
     private static bool StartsWithUnit(ReadOnlySpan<char> span, string unit) =>
         span.StartsWith(unit, StringComparison.OrdinalIgnoreCase)
         && (span.Length == unit.Length || !char.IsLetterOrDigit(span[unit.Length]));
+
+    /** An article as this tool reads it back whole, in a list and alone: one with a comma of its own stands in quotes. */
+    private static string InAList(string article) =>
+        article.IndexOfAny([',', ';']) < 0 ? article : "\"" + article.Replace("\"", "\"\"") + "\"";
 
     private static string StripBalancedQuotes(string s)
     {

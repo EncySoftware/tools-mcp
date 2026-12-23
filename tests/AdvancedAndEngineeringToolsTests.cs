@@ -366,6 +366,35 @@ public class AdvancedAndEngineeringToolsTests
         Assert.EndsWith($"Exact component IDs (ready for add_to_library): {id}", reply);
     }
 
+    /**
+     * "122306 4,65" is one article, a drill of 4.65 mm: taken for a list of codes it was looked for as "122306 4" and "65".
+     * In quotes an article stays whole whatever it is made of, also where it is the only one, which is else read as a list.
+     */
+    [Theory]
+    [InlineData("122306 4,65")]
+    [InlineData("201308 1,8")]
+    [InlineData("300.45.119,0")]
+    public async Task AnArticleWithADecimalCommaIsLookedUpWhole(string article)
+    {
+        await Advanced().BulkLookupArticles([article, "R390-020"]);
+        Assert.Equal([article, "R390-020"], _api.LastBulkArticles);
+
+        await Advanced().BulkLookupArticles([$"\"{article}\""]);
+        Assert.Equal([article], _api.LastBulkArticles);
+    }
+
+    [Fact]
+    public void ACodeAndItsSizeAreOneArticleAndCodesAloneAreAList()
+    {
+        Assert.Equal(["122306 4,65"], AdvancedTools.NormalizeArticles(["122306 4,65"]));
+        Assert.Equal(["201308 1,8"], AdvancedTools.NormalizeArticles(["201308 1,8"]));
+        Assert.Equal(["122306 4,65", "201308 1,8"], AdvancedTools.NormalizeArticles(["122306 4,65,201308 1,8"]));
+
+        Assert.Equal(["122306", "122307"], AdvancedTools.NormalizeArticles(["122306,122307"]));
+        Assert.Equal(["122306", "122307", "R390-020"], AdvancedTools.NormalizeArticles(["122306,122307", "R390-020"]));
+        Assert.Equal(["122306", "122307", "122308"], AdvancedTools.NormalizeArticles(["122306, 122307 ,122308", "122306"]));
+    }
+
     [Fact]
     public async Task BulkLookupRejectsTruncationAndAppliesTheLimitAfterDeduplication()
     {
