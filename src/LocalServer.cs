@@ -30,7 +30,8 @@ internal static class LocalServer
         var mcp = builder.Services
             .AddMcpServer()
             // no reply leaves for a cancelled call, and a write may have been made: the next call gives what it replied
-            .WithRequestFilters(f => f.AddCallToolFilter(new UnheardReplies().Filter))
+            // before it, as a call refused for its arguments takes no note away from the next one
+            .WithRequestFilters(f => f.AddCallToolFilter(CallArguments.Filter).AddCallToolFilter(new UnheardReplies().Filter))
             .WithTools<CatalogueTools>()
             .WithTools<SearchTools>()
             .WithTools<ComponentTools>()

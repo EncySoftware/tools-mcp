@@ -180,7 +180,7 @@ public static class ServeCommand
                     return new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = "ERROR: no such tool" }] };
                 calls?.LogInformation("Call {Tool} by {Who} {Args}", tool, Who(Caller.Current), Where(request.Params.Arguments));
                 return await next(request, ct);
-            }));
+            }).AddCallToolFilter(CallArguments.Filter));
 
         var app = builder.Build();
         // a file comes back as a link and a folder is refused (LinkFiles): not offered, it is not asked for

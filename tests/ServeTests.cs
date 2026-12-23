@@ -102,6 +102,13 @@ public class ServeTests : IAsyncLifetime
 
     private static string Challenge(HttpResponseMessage resp) => string.Join(", ", resp.Headers.WwwAuthenticate.Select(h => h.ToString()));
 
+    [Fact]
+    public async Task AMissingArgumentIsNamed()
+    {
+        var http = await Start(new FakeToolsApi());
+        Assert.Equal("ERROR: give id.", await Reply(await http.SendAsync(Call("show_library", new { }, _realm.Token()))));
+    }
+
     // ------------------------------------------------------------------ the door
 
     [Fact]
