@@ -186,6 +186,9 @@ public class SetupCommandTests : IDisposable
      */
     [Theory]
     [InlineData("[mcp_servers]\nency-tools = { command = \"tools-mcp\" }\n", "utf-8")]
+    // the time of another server, whose name ends in ours or whose path holds it
+    [InlineData("[mcp_servers]\nmy-ency-tools = { command = \"x\", tool_timeout_sec = 5 }\nency-tools = { command = \"tools-mcp\" }\n", "utf-8")]
+    [InlineData("[mcp_servers]\nother = { command = \"C:/ency-tools/x\", tool_timeout_sec = 5 }\nency-tools = { command = \"tools-mcp\" }\n", "utf-8")]
     [InlineData("mcp_servers.ency-tools.command = \"tools-mcp\"\n", "utf-8")]
     [InlineData("note = \"\"\"\n[mcp_servers.ency-tools]\n\"\"\"\n", "utf-8")]
     [InlineData("[mcp_servers.ency-tools]\nargs = [\n", "utf-8")]

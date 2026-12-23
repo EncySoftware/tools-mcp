@@ -80,8 +80,9 @@ public static class CodexConfig
         if (lines == null) return Change.TimeoutToAdd;
         var header = new Regex($@"\G[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(""{n}""|'{n}'|{n})[ \t]*\]");
         int at = lines.FindIndex(line => header.IsMatch(toml, line));
-        if (at < 0) // an inline table or dotted keys
-            return Regex.IsMatch(toml, $@"(?m)^[^#\r\n]*{n}[^#\r\n]*tool_timeout_sec") ? Change.None : Change.TimeoutToAdd;
+        if (at < 0) // an inline table or dotted keys: our name is the key that begins the line, not a part of another's
+            return Regex.IsMatch(toml, $@"(?m)^[ \t]*(mcp_servers[ \t]*\.[ \t]*)?(""{n}""|'{n}'|{n})[ \t]*[.=][^#\r\n]*tool_timeout_sec")
+                ? Change.None : Change.TimeoutToAdd;
         var key = new Regex(@"\G[ \t]*(""tool_timeout_sec""|'tool_timeout_sec'|tool_timeout_sec)[ \t]*[.=]");
         var table = new Regex(@"\G[ \t]*\[");
         for (int i = at + 1; i < lines.Count && !table.IsMatch(toml, lines[i]); i++)

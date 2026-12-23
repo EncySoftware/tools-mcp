@@ -5,11 +5,11 @@ namespace ToolsMcp;
 
 internal static class DrillFileCache
 {
-    // The path does not decide which tool this is to ENCY: the site's file names its own origin, and a file that comes from the same
-    // cutter or assembly replaces the tool that is in the project, changed or not. The hash keeps identical exports to one file.
     /** A test keeps its files in a folder of its own, never beside the person's. */
     internal static readonly AsyncLocal<string?> InsteadOfAppData = new();
 
+    // The path does not decide which tool this is to ENCY: the site's file names its own origin, and a file that comes from the same
+    // cutter or assembly replaces the tool that is in the project, changed or not. The hash keeps identical exports to one file.
     internal static string Store(byte[] bytes)
     {
         var folder = InsteadOfAppData.Value ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

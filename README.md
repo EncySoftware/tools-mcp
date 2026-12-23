@@ -140,10 +140,11 @@ The window waits 30 minutes, but a client may give a call less time than that. W
 nothing is written; after Apply, the write in hand is finished and no other is begun.
 
 - **Codex** gives a call 60 seconds unless its table says otherwise: `setup` writes `tool_timeout_sec = 1860` there.
-- **Claude Code** waits for hours by default (`MCP_TOOL_TIMEOUT`, in milliseconds, sets it): nothing to do.
-- **Cursor** waits about an hour in the editor.
-- **Claude Desktop**, by several reports, ends a call after about a minute and has no setting for it: the window has to be
-  answered within that time there.
+- **Claude Code** in the terminal waits as long as the window does: nothing to do.
+- **Cursor** waits about an hour in the editor. Its command-line agent is reported to give a call about a minute, with no
+  setting for it.
+- **The Claude desktop app**, Claude Code in it included, is reported to end a call after about a minute and has no setting for
+  it: the window has to be answered within that time there.
 
 Save the project once first: a project that has never been saved is refused. So is a request in other units than the project's.
 None of them saves the project: save it in ENCY to keep the changes.
