@@ -83,7 +83,11 @@ internal static partial class EncyIpc
             if (args[0] == "tool-plan") return ToolPlanCommand(app, project, assemblies, pid, path, args[2], desk);
             if (args[0] == "assembly-simulation") return AssemblySimulation(helper, app, project, assemblies, path, bin, desk, SimulationLimits.Usual(clock));
             if (args[0] is "audit" or "planning-audit")
-                return AuditProject(project, assemblies, path, pid, args[2], args[0] == "planning-audit");
+            {
+                var report = Audit(project, assemblies, path, pid, args[2], args[0] == "planning-audit");
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(report, AuditOutput.Json));
+                return 0;
+            }
             if (args[0] == "selected-hole-features") return SelectedHoleFeatures(project, assemblies,pid,path,args[2]);
             if (args[0] == "operation-context") {
                 var selected = project.Object("GetTechnologist").Object("get_CurrentOperation").Object("get_XMLProp");

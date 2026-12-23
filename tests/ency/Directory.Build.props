@@ -1,0 +1,10 @@
+<Project>
+  <!-- ENCY's assemblies come with ENCY and are not redistributed. The server loads them by name and finds their interfaces by name, so
+       these stand in for them in the tests: the same names, and of each interface only what the server uses. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);IDE1006</NoWarn>
+  </PropertyGroup>
+</Project>

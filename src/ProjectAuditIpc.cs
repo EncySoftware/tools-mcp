@@ -121,7 +121,7 @@ internal static partial class EncyIpc
         }
     }
 
-    private static int AuditProject(Handle project, AssemblyLoadContext runtime, string path, int pid, string units, bool forPlanning = false)
+    internal static AuditReport Audit(Handle project, AssemblyLoadContext runtime, string path, int pid, string units, bool forPlanning = false)
     {
         if (units is not ("auto" or "metric" or "imperial")) throw new ArgumentException("Specify auto, metric or imperial.");
         string? verified = units=="auto" ? null : units;
@@ -182,9 +182,7 @@ internal static partial class EncyIpc
         bool? modified=null;
         try { modified=project.Count("GetIsModified")!=0; }
         catch(Exception e) when (ReadError(e)) { }
-        var report = new AuditReport(pid,path,verified,0,rows,inventory.Select(Describe).ToList(),
+        return new AuditReport(pid,path,verified,0,rows,inventory.Select(Describe).ToList(),
             ProjectToolAudit.Questions(rows),catalogueQuestions.ToArray(),modified,units=="auto"?"verifiedOperationExports":"caller",Optional(()=>tech.Object("get_CurrentOperation").Text("GetId")));
-        Console.WriteLine(JsonSerializer.Serialize(report, AuditOutput.Json));
-        return 0;
     }
 }

@@ -15,4 +15,9 @@
   <ItemGroup>
     <ProjectReference Include="..\src\ToolsMcp.csproj" />
   </ItemGroup>
+  <!-- Stand-ins for ENCY's own assemblies, each a project of its own. -->
+  <ItemGroup>
+    <Compile Remove="ency\**" />
+    <ProjectReference Include="ency\*\*.csproj" />
+  </ItemGroup>
 </Project>

@@ -5,6 +5,9 @@ using System.Runtime.Loader;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Xml.Linq;
+using CAMIPC.FeatureFinder;
+using CAMIPC.ModelFormerTypes;
+using CAMIPC.ToolAssemblies;
 using ToolsMcp;
 using Xunit;
 
@@ -94,7 +97,7 @@ public sealed class FakeEncy
     };
 
     internal EncyIpc.Handle App => new(new Application(this), CannotTellWhetherItIsBusy ? typeof(OlderApplication) : typeof(Application));
-    /** Only a project with a machine kit has magazines; asking for one loads ENCY's own assemblies, which no test has. */
+    /** Only a project with a machine kit has magazines. */
     internal EncyIpc.Handle Project(string command) => command == "import" || MachineKit
         ? new(new AdvancedProject(this) { Path = ActivePath }, typeof(AdvancedProject)) : new(new OpenProject(this) { Path = ActivePath }, typeof(OpenProject));
 
@@ -230,6 +233,7 @@ public sealed class FakeEncy
         public bool GetIsModified() => false;
         public Technologist GetTechnologist() => new(ency);
         public ToolsList get_ToolsList() => new(ency.Tools);
+        public FeatureFinder get_FeatureFinder() => new(ency);
         public void SetOperationTool(string operationId, string toolId) =>
             ency.Wrote("SetOperationTool", () => ency.Give(operationId, toolId));
     }
@@ -267,7 +271,10 @@ public sealed class FakeEncy
     }
 
     public sealed class Operation(FakeEncy ency, string id, string name, string type, string? toolId, Dictionary<string, object> values)
+        : ICamIpcTechOperationWithToolAssembly
     {
+        /** The holes or pockets it works on. */
+        public List<FakeShape> Job { get; } = [];
         /** The properties, as ENCY's window shows them. */
         public Dictionary<string, object> Values { get; } = values;
         /** What the operation works with. It takes the properties over when it is told to, and writes its own back over them when it is saved or exported. */
@@ -278,9 +285,14 @@ public sealed class FakeEncy
         public string Name { get; set; } = name;
         public string GetId() => id;
         public string GetName() => Name;
-        public Assignments get_ModelFormerJobAssignment() => new();
+        public Assignments get_ModelFormerJobAssignment() => new(Job);
         public Properties get_XMLProp() => new(ency, this, type);
         public void LoadFromXmlProp(Properties xml) => ency.Wrote("LoadFromXmlProp", () => Used = new(xml.Values));
+
+        /** The tool it has from a machine kit, by its place there. Its speeds stay as they are. */
+        public int NodeId { get; set; } = -1;
+        public int get_ToolNodeID() => NodeId;
+        public void SetTool(int toolNodeId) => ency.Wrote("SetTool", () => NodeId = toolNodeId);
 
         public Operation Copy() => new(ency, id, Name, type, ToolId, new(Values));
         public bool Calculated { get; set; }
@@ -299,7 +311,25 @@ public sealed class FakeEncy
         public bool GetIsTurnDirectionError() => false;
     }
 
-    public sealed class Assignments { public int get_Count() => 0; }
+    public sealed class Assignments(List<FakeShape> job)
+    {
+        public int get_Count() => job.Count;
+        public ICamIpcModelItem get_Item(int index) => job[index];
+    }
+
+    public readonly struct Matrix;
+
+    public sealed class FeatureFinder(FakeEncy ency)
+    {
+        public Features GetFeaturesForNode(string name, bool useRefMatrix, Matrix refMatrix) =>
+            new(ency.Operations.SelectMany(o => o.Job).Where(s => s.get_Caption() == name).ToList());
+    }
+
+    public sealed class Features(List<FakeShape> found)
+    {
+        public int get_Count() => found.Count;
+        public ICamIpcFeature get_Feature(int index) => found[index];
+    }
 
     /** The operation's own properties, not a copy: what is set here stands there at once. */
     public sealed class Properties(FakeEncy ency, Operation operation, string type)
@@ -395,6 +425,17 @@ public sealed class FakeEncy
         public string GetMagazineName() => "Turret";
         public int GetPosition() => id;
         public Strings GetAdapters() => new([]);
+        public Component? Cutter { get; init; }
+        public Component? GetComponent() => Cutter;
+    }
+
+    /** A part of a machine kit. It gives its sizes in millimetres, whatever the units of the project. */
+    public sealed class Component(string id, string type, double diameter, double reach)
+    {
+        public string get_ID() => id;
+        public string GetToolType() => type;
+        public double GetDiameter() => diameter;
+        public double GetWorkingLength() => reach;
     }
 
     public sealed class Import(List<Node> added)

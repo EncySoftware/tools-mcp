@@ -22,6 +22,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     private ApprovalText? _window;
     private string _toolName = "Walter MC326 12", _units = "metric", _rpm = "5000", _feed = "800";
     private string[] _planned = [FakeEncy.Slot];
+    private ProjectToolChange _change = new(FakeEncy.Slot, "42", "guid-42", "slot", 12, 20, NoInsideCorner: true);
 
     public LiveWriteApprovalTests()
     {
@@ -50,7 +51,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
             "cutting" => (["cutting", "7", path, FakeEncy.Slot, _units, "rpm", _rpm, "mm/min", _feed],
                 JsonSerializer.Serialize(new CuttingSource("Walter", "MC326-12", 3, "P steel", "Slot milling", null, "maximum", null, null,
                     ["material", "limits"]), AuditOutput.Json)),
-            "machine-assign" => (["machine-assign", "7", _units, "slot", "12", "20", "0", "", path, FakeEncy.Slot, "42", "guid-42"], ""),
+            "machine-assign" => (["machine-assign", "7", _units, "slot", "12", "20", "0", "", path, FakeEncy.Slot, _change.ToolId, _change.Identity], ""),
             "mill-assign" => (["mill-assign", "7", path, FakeEncy.Slot, FakeEncy.ToolFile(_folder, _toolName, origin: "cutter-1")], ""),
             "drill-assign" => (["drill-assign", "7", path, FakeEncy.Holes, FakeEncy.ToolFile(_folder, "Walter DC150 6", 6)], ""),
             "tool-plan" => (["tool-plan", "7", "apply"], JsonSerializer.Serialize(Confirmed(_planned), AuditOutput.Json)),
@@ -61,8 +62,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     /** A plan as the agent sends it once it has seen the preview. */
     private ToolPlanRequest Confirmed(params string[] operations)
     {
-        var request = new ToolPlanRequest(FakeEncy.ProjectPath, "metric", operations
-            .Select(id => new ProjectToolChange(id, "42", "guid-42", "slot", 12, 20, NoInsideCorner: true)).ToArray());
+        var request = new ToolPlanRequest(FakeEncy.ProjectPath, "metric", operations.Select(id => _change with { OperationId = id }).ToArray());
         using var output = new StringWriter();
         _ency.Run(["tool-plan", "7", "preview"], Desk(new StringReader(JsonSerializer.Serialize(request, AuditOutput.Json)), output));
         var preview = JsonNode.Parse(output.ToString())!;
@@ -395,6 +395,26 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal(status, (string?)reply["status"]);
         if (command == "tool-plan") Assert.StartsWith("Could not read the speed, feed and coolant", (string?)reply["rows"]![0]!["problem"]);
         Assert.Empty(_ency.Writes);
+    }
+
+    /** A tool of a machine kit leaves them alone. So nobody reads them, and the reply does not speak of them. */
+    [Theory]
+    [InlineData("machine-assign")]
+    [InlineData("tool-plan")]
+    public void AToolOfAMachineKitLeavesTheSpeedsAlone(string command)
+    {
+        _ency.MachineKit = true;
+        _ency.Installed.Add(new(7, "End mill 12 of the kit") { Cutter = new("guid-7", "TST.EndMill", 12, 30) });
+        _change = _change with { ToolId = "7", Identity = "guid-7", Source = "machineMagazine" };
+        _ency.Operations[0].Set(Rpm, "none");
+        string reply = Run(command, () => true);
+        Assert.Contains("correctors", _window!.Body);
+        Assert.DoesNotContain("speed", _window.Body);
+        Assert.Equal(["SetTool"], _ency.Writes);
+        Assert.Equal((7, "none"), (_ency.Operations[0].NodeId, _ency.Operations[0].Used[Rpm]));
+        Assert.DoesNotContain("speed", reply);
+        if (command == "machine-assign") Assert.Equal($"Slot roughing [{FakeEncy.Slot}] → Turret T#7 End mill 12 of the kit", reply);
+        else Assert.Equal("applied", (string?)Assert.Single(JsonNode.Parse(reply)!["outcomes"]!.AsArray())!["status"]);
     }
 
     /** Nothing was overwritten, so there is nothing to set again. */
