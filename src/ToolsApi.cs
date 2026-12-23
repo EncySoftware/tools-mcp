@@ -123,8 +123,11 @@ public interface IToolsApi
     Task<AssemblyChain?> GetAssembly(string id, string? spindle, string token);
     Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> GetAcceptsAmong(IReadOnlyList<string> ids, string token);
     Task<DownloadedFile?> GetComponentFile(string id, ComponentFileKind kind, string token);
-    Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom, string token, CancellationToken cancel = default);
-    Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default);
+    /** assemblies: ids that are put together, such as a mill and its insert; by the ids alone the site pairs them by their order. */
+    Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom, string token, CancellationToken cancel = default,
+        IReadOnlyList<IReadOnlyList<string>>? assemblies = null);
+    Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default,
+        IReadOnlyList<IReadOnlyList<string>>? assemblies = null);
     Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token, CancellationToken cancel = default);
     Task<IReadOnlyList<LibrarySummary>> ListLibraries(string token);
     Task<JsonObject> ShelfReplacements(string library, string component, double tolerance, int page, string token);
@@ -275,17 +278,18 @@ public class ToolsApi : IToolsApi
     }
 
     public async Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom,
-                                         string token, CancellationToken cancel = default)
+                                         string token, CancellationToken cancel = default, IReadOnlyList<IReadOnlyList<string>>? assemblies = null)
     {
-        var response = await SendForFile(HttpMethod.Post, "/pull", token, new { name, ids, custom }, cancel);
+        var response = await SendForFile(HttpMethod.Post, "/pull", token, new { name, ids, custom, assemblies = assemblies ?? [] }, cancel);
         var leftOut = LeftOutOf(response);
         return new KitExport(await FileOf(response, name + ".mKit"), leftOut);
     }
 
     /** The package keeps the answer: its file is read later, the headers about what is not in it here. */
-    public async Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default)
+    public async Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default,
+        IReadOnlyList<IReadOnlyList<string>>? assemblies = null)
     {
-        var response = await SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids }, cancel);
+        var response = await SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids, assemblies = assemblies ?? [] }, cancel);
         var leftOut = LeftOutOf(response);
         try
         {

@@ -360,7 +360,23 @@ public class ToolsApiTests
         Assert.Equal(3L, package.Length);
         Assert.Equal(2, package.LeftOut);
         Assert.Contains("without a supplier STEP model: 1", package.ModelNotice);
-        Assert.Equal("""{"name":"Spindle","ids":["c1","c2","c3"]}""", stub.Requests[0].Body);
+        Assert.Equal("""{"name":"Spindle","ids":["c1","c2","c3"],"assemblies":[]}""", stub.Requests[0].Body);
+    }
+
+    /** Which insert belongs to which mill goes with the pick: a bare list of ids leaves the site to guess by the order. */
+    [Fact]
+    public async Task APickSaysWhichPartsArePutTogether()
+    {
+        var stub = new StubHandler()
+            .On("POST", "/api/pull", HttpStatusCode.OK, "kit", "attachment; filename=\"K.mKit\"", "application/octet-stream")
+            .On("POST", "/api/pull/gtc", HttpStatusCode.OK, "zip", "attachment; filename=\"K-gtc.zip\"", "application/zip");
+        var api = StubHandler.Api(stub);
+
+        await api.BuildKit("K", ["m1", "i1"], [], "t", assemblies: [["m1", "i1"]]);
+        using var package = await api.BuildGtcPackage("K", ["m1", "i1"], "t", assemblies: [["m1", "i1"]]);
+
+        Assert.Equal("""{"name":"K","ids":["m1","i1"],"custom":[],"assemblies":[["m1","i1"]]}""", stub.Requests[0].Body);
+        Assert.Equal("""{"name":"K","ids":["m1","i1"],"assemblies":[["m1","i1"]]}""", stub.Requests[1].Body);
     }
 
     /** The site may name a time, and by this computer's clock that can be over already. */

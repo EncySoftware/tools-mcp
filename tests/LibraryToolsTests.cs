@@ -173,6 +173,36 @@ public class LibraryToolsTests : IDisposable
         Assert.Contains(said, reply);
     }
 
+    /** Each assembly goes to the site as its parts: by the ids alone a second mill got the insert of another. */
+    [Fact]
+    public async Task ShelfGtcSaysWhichPartsEachAssemblyPutsTogether()
+    {
+        _api.Libraries[G("shelf")] = Lib(G("shelf"), "Shelf",
+            Built("a", Item(G("chuck"), "Chuck", true), Item(G("mill16"), "Mill 16", true), Item(G("insert-a"), "Insert A", true),
+                Item(G("gone"), "Gone", false)),
+            Built("b", Item(G("chuck"), "Chuck", true), Item(G("mill25"), "Mill 25", true), Item(G("insert-b"), "Insert B", true)),
+            // the same parts again under another T number say nothing new
+            Built("c", Item(G("insert-a"), "Insert A", true), Item(G("chuck"), "Chuck", true), Item(G("mill16"), "Mill 16", true)));
+
+        await Tools().ExportShelfGtc(G("shelf"), _folder);
+
+        Assert.Equal([G("chuck"), G("mill16"), G("insert-a"), G("mill25"), G("insert-b")], _api.LastGtc!.Value.Ids);
+        Assert.Equal(new[] { new[] { G("chuck"), G("mill16"), G("insert-a") }, new[] { G("chuck"), G("mill25"), G("insert-b") } },
+            _api.LastGtc.Value.Assemblies!);
+    }
+
+    /** No pairing is dropped to fit a limit: an assembly left unsaid gets its insert by the order again. The site says if it is too many. */
+    [Fact]
+    public async Task ShelfGtcLeavesNoAssemblyOutOfWhatItPutsTogether()
+    {
+        _api.Libraries[G("shelf")] = Lib(G("shelf"), "Shelf", Enumerable.Range(0, 510)
+            .Select(i => Built($"a{i}", Item(G($"mill{i % 30}"), "Mill", true), Item(G($"insert{i / 30}"), "Insert", true))).ToArray());
+
+        await Tools().ExportShelfGtc(G("shelf"), _folder);
+
+        Assert.Equal(510, _api.LastGtc!.Value.Assemblies!.Count);
+    }
+
     [Fact]
     public async Task ShelfGtcCountsAPartAsLooseOnlyWhereNoAssemblyHasIt()
     {

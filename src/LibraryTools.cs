@@ -279,13 +279,17 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     internal static async Task<(GtcPackage Package, string Summary)> BuildShelfGtc(IToolsApi api, string id, string token, CancellationToken cancel = default)
     {
         var library = await api.GetLibrary(id, token) ?? throw new ArgumentException($"No library {id}.");
-        var parts = library.Items.Where(i => i.Assembly != null).SelectMany(i => i.Assembly!.Parts).ToList();
-        var ids = parts.Where(p => p.Present && p.Component != null).Select(p => p.Component!)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var assemblies = library.Items.Where(i => i.Assembly != null).Select(i => i.Assembly!.Parts
+            .Where(p => p.Present && p.Component != null).Select(p => p.Component!).Distinct(StringComparer.OrdinalIgnoreCase).ToList()).ToList();
+        var ids = assemblies.SelectMany(a => a).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (ids.Count == 0)
             throw new ArgumentException("The saved assemblies have no available catalogue components." + NotPackaged(library, ids, 0));
         if (ids.Count > 500) throw new ArgumentException("A GTC package holds at most 500 distinct components.");
-        var gtc = await api.BuildGtcPackage(library.Name, ids, token, cancel);
+        // each assembly's parts, so that each mill gets its own insert; the same parts once
+        var together = assemblies.Where(a => a.Count > 0)
+            .DistinctBy(a => string.Join(',', a.Order(StringComparer.OrdinalIgnoreCase)), StringComparer.OrdinalIgnoreCase)
+            .ToList<IReadOnlyList<string>>();
+        var gtc = await api.BuildGtcPackage(library.Name, ids, token, cancel, together);
         // where the site names the parts it found no place for, with its reasons, they stand in place of our guess at why
         var named = gtc.LeftOutWhy is { Length: > 0 } why ? new LeftOut(gtc.LeftOut, why) : null;
         return (gtc, $"Packaged {ids.Count - gtc.LeftOut}/{ids.Count} catalogue components of its assemblies."

@@ -202,17 +202,17 @@ internal sealed class FakeToolsApi : IToolsApi
     }
 
     // ------------------------------------------------------------------ builds
-    public (string Name, IReadOnlyList<string> Ids, IReadOnlyList<CustomTool> Custom)? LastBuild { get; private set; }
+    public (string Name, IReadOnlyList<string> Ids, IReadOnlyList<CustomTool> Custom, IReadOnlyList<IReadOnlyList<string>>? Assemblies)? LastBuild { get; private set; }
     public CustomTool? LastCustomTool { get; private set; }
 
     /** What the next kit leaves out, as the server says it; null from an older one. */
     public LeftOut? KitLeftOut { get; set; }
 
     public Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom,
-                                    string token, CancellationToken cancel = default)
+                                    string token, CancellationToken cancel = default, IReadOnlyList<IReadOnlyList<string>>? assemblies = null)
     {
         Saw(nameof(BuildKit), token);
-        LastBuild = (name, ids, custom);
+        LastBuild = (name, ids, custom, assemblies);
         return Task.FromResult(new KitExport(new DownloadedFile(name + ".mKit", [1, 2, 3]), KitLeftOut));
     }
 
@@ -225,12 +225,13 @@ internal sealed class FakeToolsApi : IToolsApi
 
     /** How many of the picks the next package leaves out, as the server counts them. */
     public int GtcLeftOut { get; set; }
-    public (string Name, IReadOnlyList<string> Ids)? LastGtc { get; private set; }
+    public (string Name, IReadOnlyList<string> Ids, IReadOnlyList<IReadOnlyList<string>>? Assemblies)? LastGtc { get; private set; }
 
-    public Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default)
+    public Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default,
+        IReadOnlyList<IReadOnlyList<string>>? assemblies = null)
     {
         Saw(nameof(BuildGtcPackage), token);
-        LastGtc = (name, ids);
+        LastGtc = (name, ids, assemblies);
         return Task.FromResult(new GtcPackage(new HttpResponseMessage { Content = GtcContent(ids.Count - GtcLeftOut) },
             name + "-gtc.zip", ids.Count, GtcLeftOut));
     }
@@ -355,7 +356,7 @@ internal sealed class FakeToolsApi : IToolsApi
     public Task<LibraryExport> ExportLibrary(string id, string token, CancellationToken cancel = default)
     {
         Saw(nameof(ExportLibrary), token);
-        LastBuild = (Libraries[id].Name, [], []);
+        LastBuild = (Libraries[id].Name, [], [], null);
         int missing = Libraries[id].Items.Concat(Libraries[id].Items.SelectMany(i => i.Assembly?.Parts ?? []))
             .Where(i => i.Component != null && !i.Present).Select(i => i.Component).Distinct().Count();
         return Task.FromResult(new LibraryExport(new DownloadedFile(Libraries[id].Name + ".mKit", [9]), missing, KitLeftOut));

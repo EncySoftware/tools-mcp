@@ -50,6 +50,9 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
 {
     internal const string ImportHint = "Import it into ENCY's tool library.";
 
+    private const string PutTogether = " Name a mill and its insert together in assemblies, otherwise put each insert right after its mill in componentIds.";
+    private const string AssembliesAre = "The parts that are put together, as lists of their ids: one for each mill or holder and its insert";
+
     /** Where a saved file goes: the person's disk at home, a link on the hosted server. */
     private readonly IFileSink _files = files ?? LocalFiles.Instance;
 
@@ -61,21 +64,24 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
         "builds those from GTC itself and clamps a tool by its maker's clamping length, while a .mKit's tool with a 3D " +
         "model sits in the collet by its very end. build_kit is for turning holders (ENCY's GTC import leaves their " +
         "insert out), custom tools, our own kits' components and an ENCY that cannot load GTC. Only components that can " +
-        "go into a kit (find_components buildableOnly=true); 500 at most. To keep tools in the person's account " +
-        "instead, use add_to_library.")]
+        "go into a kit (find_components buildableOnly=true); 500 at most." + PutTogether + " To keep tools in the person's " +
+        "account instead, use add_to_library.")]
     public Task<string> BuildKit(
         [Description("The kit's name")] string name,
         [Description("The components' ids, from find_components")] string[] componentIds,
         [Description("Custom drills and end mills to add")] CustomToolInput[]? customTools = null,
         [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        [Description(AssembliesAre)] string[][]? assemblies = null,
         CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             _files.Check(folder);
             var (ids, bad) = Ids.All(componentIds);
             if (bad != null) return Ids.NotAComponent(bad);
+            var (together, stray) = Together(assemblies);
+            if (stray != null) return Ids.NotAComponent(stray);
             var custom = (customTools ?? []).Select(t => t.ToCustomTool()).ToList();
-            var kit = await api.BuildKit(name, ids, custom, token, cancellationToken);
+            var kit = await api.BuildKit(name, ids, custom, token, cancellationToken, together);
             string leftOut = NotInTheFile(kit.LeftOut);
             return $"{_files.Deliver(kit.File, folder)} - {ids.Count} components and {custom.Count} custom tools"
                    + (leftOut.Length > 0 ? " asked for. " : ". ") + leftOut + ImportHint;
@@ -95,6 +101,19 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
         return $"{said}: {why}" + (left.Why!.Length >= LeftOut.LongestWhy ? "… " : named < count ? "; … " : ". ");
     }
 
+    /** The lists of parts that are put together, the ids spelled as the site spells them; or the first thing that is no id. */
+    private static (List<IReadOnlyList<string>> Lists, string? Bad) Together(string[][]? assemblies)
+    {
+        var lists = new List<IReadOnlyList<string>>();
+        foreach (var one in assemblies ?? [])
+        {
+            var (ids, bad) = Ids.All(one);
+            if (bad != null) return (lists, bad);
+            if (ids.Count > 0) lists.Add(ids);
+        }
+        return (lists, null);
+    }
+
     internal const string GtcHint = "Import in ENCY advanced tools mode with Equipment → Load GTC, or use local import_project_gtc.";
 
     [McpServerTool(Name = "build_gtc_package"), Description(
@@ -103,18 +122,21 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
         "The way to give ENCY 3 a supplier's drills, end mills, chucks and collets: ENCY builds its own components from " +
         "it. Turning holders still go as build_kit, since ENCY's GTC import leaves their insert out. Only supplier " +
         "catalogues' components with a GTC class go in; our own components are left out and counted. Parts of several " +
-        "makers go in one package, each under its maker. 500 at most.")]
+        "makers go in one package, each under its maker. 500 at most." + PutTogether)]
     public Task<string> BuildGtcPackage(
         [Description("The package's name")] string name,
         [Description("The components' ids, from find_components")] string[] componentIds,
         [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        [Description(AssembliesAre)] string[][]? assemblies = null,
         CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             _files.Check(folder);
             var (ids, bad) = Ids.All(componentIds);
             if (bad != null) return Ids.NotAComponent(bad);
-            using var package = await api.BuildGtcPackage(name, ids, token, cancellationToken);
+            var (together, stray) = Together(assemblies);
+            if (stray != null) return Ids.NotAComponent(stray);
+            using var package = await api.BuildGtcPackage(name, ids, token, cancellationToken, together);
             int picked = ids.Distinct().Count();
             // the site's own reasons where it gives them, else what a part with no place in GTC usually is
             string what = package.LeftOut == 0 ? $"a GTC package of {picked} parts."

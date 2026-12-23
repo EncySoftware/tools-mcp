@@ -575,7 +575,22 @@ public class ServeTests : IAsyncLifetime
         Assert.Empty(tools.Where(t => t.TryGetProperty("inputSchema", out var s) && s.TryGetProperty("properties", out _)
                                       && Offered(t).Contains("folder")).Select(Named));
         Assert.Empty(tools.Where(t => Regex.IsMatch(t.GetRawText(), @"\b(disk|folder)\b", RegexOptions.IgnoreCase)).Select(Named));
-        Assert.Equal(["name", "componentIds", "customTools"], Offered(tools.Single(t => Named(t) == "build_kit")));
+        Assert.Equal(["name", "componentIds", "customTools", "assemblies"], Offered(tools.Single(t => Named(t) == "build_kit")));
+    }
+
+    /** The nested list arrives as it was sent: which insert goes with which mill, through the protocol and not only in a method call. */
+    [Theory]
+    [InlineData("build_kit")]
+    [InlineData("build_gtc_package")]
+    public async Task APickOfAnAgentKeepsWhichPartsArePutTogether(string tool)
+    {
+        var api = new FakeToolsApi();
+        var ids = new[] { TestIds.G("m1"), TestIds.G("i1") };
+        var http = await Start(api);
+
+        await Reply(await http.SendAsync(Call(tool, new { name = "Mills", componentIds = ids, assemblies = new[] { ids } }, _realm.Token())));
+
+        Assert.Equal(new[] { ids }, tool == "build_kit" ? api.LastBuild!.Value.Assemblies! : api.LastGtc!.Value.Assemblies!);
     }
 
     /** Every tool that hands out a file, with and without a folder: a link, or the refusal - never a write to a disk. */

@@ -95,6 +95,8 @@ public class BuildToolsTests : IDisposable
         Assert.Contains("turning holders", kit);
         Assert.Contains("drills, end mills, chucks and collets", gtc);
         Assert.Contains("build_kit", gtc);
+        Assert.Contains("put each insert right after its mill", kit);
+        Assert.Contains("put each insert right after its mill", gtc);
     }
 
     private static string DescriptionOf(string method) =>
@@ -156,6 +158,23 @@ public class BuildToolsTests : IDisposable
 
         Assert.Equal($"Saved: {Path.Combine(_folder, "Spindle-gtc.zip")} - a GTC package of 2 parts. " + BuildTools.GtcHint,
             reply);
+    }
+
+    /** The agent says which insert goes with which mill; the ids are spelled as the site spells them. */
+    [Fact]
+    public async Task APickOfTheAgentsSaysWhichPartsArePutTogether()
+    {
+        string[] ids = [G("m1"), G("m2"), G("i1"), G("i2")];
+        string[][] together = [[G("m1").ToUpperInvariant(), G("i1")], [G("m2"), G("i2")], []];
+
+        await Tools().BuildKit("Mills", ids, assemblies: together, folder: _folder);
+        await Tools().BuildGtcPackage("Mills", ids, _folder, together);
+
+        string[][] said = [[G("m1"), G("i1")], [G("m2"), G("i2")]];
+        Assert.Equal(said, _api.LastBuild!.Value.Assemblies!);
+        Assert.Equal(said, _api.LastGtc!.Value.Assemblies!);
+        string refused = await Tools().BuildGtcPackage("Mills", ids, _folder, [["ER16 collet"]]);
+        Assert.StartsWith("ERROR: 'ER16 collet' is not a component id", refused);
     }
 
     [Fact]
