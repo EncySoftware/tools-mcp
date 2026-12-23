@@ -81,11 +81,14 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
                    + (leftOut.Length > 0 ? " asked for. " : ". ") + leftOut + ImportHint;
         });
 
-    /** The parts that are missing from a kit, the first of them by name and reason; nothing where all are in it, or the site does not say. */
-    internal static string NotInTheFile(LeftOut? left, bool more = false)
+    /**
+     * The parts that are missing from a file, the first of them by name and reason; nothing where all are in it, or the
+     * site does not say. A tool list is one of assemblies, so the words for what is counted can be given.
+     */
+    internal static string NotInTheFile(LeftOut? left, bool more = false, string one = "part", string many = "parts")
     {
         if (left is not { Count: > 0 and var count }) return "";
-        string said = $"{count} {(more ? "more " : "")}{(count == 1 ? "part is" : "parts are")} not in the file";
+        string said = $"{count} {(more ? "more " : "")}{(count == 1 ? one + " is" : many + " are")} not in the file";
         string why = left.Why?.Trim().TrimEnd('.') ?? "";
         if (why.Length == 0) return said + ". ";
         int named = why.Split("; ").Count(part => part.Contains(": ")); // each is "name: reason", and a name can have a "; " of its own
@@ -113,12 +116,13 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
             if (bad != null) return Ids.NotAComponent(bad);
             using var package = await api.BuildGtcPackage(name, ids, token, cancellationToken);
             int picked = ids.Distinct().Count();
-            string what = package.LeftOut > 0
-                ? $"a GTC package of {picked - package.LeftOut} of the {picked} parts; {package.LeftOut} "
-                  + $"{(package.LeftOut == 1 ? "has" : "have")} no place in GTC (our own components and catalogue rows "
-                  + "with no GTC class are left out)"
-                : $"a GTC package of {picked} parts";
-            return $"{await _files.Deliver(package, folder)} - {what}.{package.ModelNotice} " + GtcHint;
+            // the site's own reasons where it gives them, else what a part with no place in GTC usually is
+            string what = package.LeftOut == 0 ? $"a GTC package of {picked} parts."
+                : $"a GTC package of {picked - package.LeftOut} of the {picked} parts" + (package.LeftOutWhy is { Length: > 0 } why
+                    ? ". " + NotInTheFile(new LeftOut(package.LeftOut, why)).TrimEnd()
+                    : $"; {package.LeftOut} {(package.LeftOut == 1 ? "has" : "have")} no place in GTC (our own components "
+                      + "and catalogue rows with no GTC class are left out).");
+            return $"{await _files.Deliver(package, folder)} - {what}{package.ModelNotice} " + GtcHint;
         });
 
     [McpServerTool(Name = "build_custom_tool"), Description(

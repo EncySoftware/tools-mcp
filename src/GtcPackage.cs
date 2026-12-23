@@ -8,6 +8,8 @@ public sealed class GtcPackage(HttpResponseMessage response, string name, int re
     public string FileName => name;
     public long? Length => response.Content.Headers.ContentLength;
     public int LeftOut => leftOut;
+    /** The first of those left out by name and reason, as the site says it; null where it does not. */
+    public string? LeftOutWhy { get; init; }
     /** How long the body may stand still before the package is given up. */
     internal TimeSpan Patience { get; init; } = FileBody.Patience;
     public string ModelNotice => response.Headers.TryGetValues("X-Without-Model", out var values)

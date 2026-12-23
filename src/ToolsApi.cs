@@ -66,8 +66,8 @@ public record CatalogueReference(string Article, double? OverallMm, double? Usab
 public record Library(string Id, string Name, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, IReadOnlyList<LibraryItem> Items, bool Shared=false, string? Role=null);
 public record LibrarySummary(string Id, string Name, int ItemCount, int MissingCount, DateTimeOffset UpdatedAt, bool Shared=false, string? Role=null);
 public record DownloadedFile(string FileName, byte[] Bytes);
-public record ToolListExport(DownloadedFile File, int? Exported, int? LeftOut);
-/// <summary>What of the parts asked for is not in a kit: how many, and the first of them as "name: reason; name: reason".</summary>
+public record ToolListExport(DownloadedFile File, int? Exported, LeftOut? LeftOut);
+/// <summary>What of the parts asked for is not in a file: how many, and the first of them as "name: reason; name: reason".</summary>
 public record LeftOut(int Count, string? Why)
 {
     /// <summary>As many characters as the site sends at most. A text of that length breaks off somewhere in its last part.</summary>
@@ -278,25 +278,22 @@ public class ToolsApi : IToolsApi
                                          string token, CancellationToken cancel = default)
     {
         var response = await SendForFile(HttpMethod.Post, "/pull", token, new { name, ids, custom }, cancel);
-        var leftOut = NotInTheKit(response);
+        var leftOut = LeftOutOf(response);
         return new KitExport(await FileOf(response, name + ".mKit"), leftOut);
     }
 
-    /** The count comes as X-Left-Out, read before FileOf lets the answer go. */
+    /** The package keeps the answer: its file is read later, the headers about what is not in it here. */
     public async Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token, CancellationToken cancel = default)
     {
         var response = await SendForFile(HttpMethod.Post, "/pull/gtc", token, new { name, ids }, cancel);
-        int leftOut = response.Headers.TryGetValues("X-Left-Out", out var values)
-                      && int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
-            ? n
-            : 0;
+        var leftOut = LeftOutOf(response);
         try
         {
             await EnsureOk(response);
             var disposition = response.Content.Headers.ContentDisposition;
             var filename = disposition?.FileNameStar ?? disposition?.FileName?.Trim('"');
             return new GtcPackage(response, string.IsNullOrWhiteSpace(filename) ? name + "-gtc.zip" : filename,
-                ids.Distinct(StringComparer.OrdinalIgnoreCase).Count(), leftOut) { Patience = Patience };
+                ids.Distinct(StringComparer.OrdinalIgnoreCase).Count(), leftOut?.Count ?? 0) { Patience = Patience, LeftOutWhy = leftOut?.Why };
         }
         catch
         {
@@ -339,14 +336,15 @@ public class ToolsApi : IToolsApi
     {
         var response = await SendForFile(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/pull", token, new { }, cancel);
         int? missing = Count(response, "X-Missing");
-        var leftOut = NotInTheKit(response);
+        var leftOut = LeftOutOf(response);
         return new LibraryExport(await FileOf(response, "Library.mKit"), missing, leftOut);
     }
 
     public async Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default)
     {
         var response = await SendForFile(HttpMethod.Get, "/me/libraries/" + Esc(id) + "/tools.tom", token, cancel: cancel);
-        int? exported = Count(response, "X-Exported"), leftOut = Count(response, "X-Left-Out");
+        int? exported = Count(response, "X-Exported");
+        var leftOut = LeftOutOf(response);
         return new ToolListExport(await FileOf(response, "Tools.tom"), exported, leftOut);
     }
 
@@ -355,7 +353,7 @@ public class ToolsApi : IToolsApi
         response.Headers.TryGetValues(header, out var values)
         && int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
 
-    private static LeftOut? NotInTheKit(HttpResponseMessage response) => Count(response, "X-Left-Out") is not { } count ? null
+    private static LeftOut? LeftOutOf(HttpResponseMessage response) => Count(response, "X-Left-Out") is not { } count ? null
         : new LeftOut(count, response.Headers.TryGetValues("X-Left-Out-Why", out var why) ? Uri.UnescapeDataString(string.Concat(why)) : null);
 
     public Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token) =>

@@ -134,8 +134,10 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             var export = await api.ExportToolList(lid, token, cancellationToken);
             string counts = (export.Exported, export.LeftOut) switch
             {
-                (int saved, int omitted) => $"Exported {saved} of {saved + omitted} assemblies; {omitted} omitted.",
-                (_, int omitted) => $"{omitted} assemblies omitted.",
+                (var saved, { Why.Length: > 0 } left) => (saved is int n ? $"Exported {n} of {n + left.Count} assemblies. " : "")
+                    + BuildTools.NotInTheFile(left, one: "assembly", many: "assemblies").TrimEnd(),
+                (int saved, { Count: var omitted }) => $"Exported {saved} of {saved + omitted} assemblies; {omitted} omitted.",
+                (_, { Count: var omitted }) => $"{omitted} assemblies omitted.",
                 _ => "The server did not report how many assemblies were exported."
             };
             return $"{_files.Deliver(export.File, folder)}. {counts} In ENCY: Tools, Load existing tool list.";
@@ -284,13 +286,16 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             throw new ArgumentException("The saved assemblies have no available catalogue components." + NotPackaged(library, ids, 0));
         if (ids.Count > 500) throw new ArgumentException("A GTC package holds at most 500 distinct components.");
         var gtc = await api.BuildGtcPackage(library.Name, ids, token, cancel);
+        // where the site names the parts it found no place for, with its reasons, they stand in place of our guess at why
+        var named = gtc.LeftOutWhy is { Length: > 0 } why ? new LeftOut(gtc.LeftOut, why) : null;
         return (gtc, $"Packaged {ids.Count - gtc.LeftOut}/{ids.Count} catalogue components of its assemblies."
-                     + NotPackaged(library, ids, gtc.LeftOut) + gtc.ModelNotice);
+                     + (named == null ? "" : " " + BuildTools.NotInTheFile(named).TrimEnd())
+                     + NotPackaged(library, ids, named == null ? gtc.LeftOut : 0) + gtc.ModelNotice);
     }
 
     /**
      * What of a library is not in its GTC package, and why; nothing where all of it is. Of the parts sent to be packed
-     * the site leaves out those with no place in GTC.
+     * the site leaves out those with no place in GTC: noPlace counts those it has not named.
      */
     private static string NotPackaged(Library library, IReadOnlyCollection<string> packed, int noPlace)
     {

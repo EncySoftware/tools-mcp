@@ -110,7 +110,7 @@ public class ToolsApiTests
         Assert.EndsWith(".sc12tool", (await api.ExportAssembly("L1", "A1", "t")).FileName);
         var export = await api.ExportToolList("L1", "t");
         Assert.Equal(8, export.Exported);
-        Assert.Equal(2, export.LeftOut);
+        Assert.Equal(new LeftOut(2, null), export.LeftOut);
         Assert.All(stub.Requests, r => Assert.Equal("Bearer t", r.Authorization));
     }
 

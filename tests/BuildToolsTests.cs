@@ -134,6 +134,21 @@ public class BuildToolsTests : IDisposable
         Assert.Equal([G("c1"), G("c2")], _api.LastGtc!.Value.Ids);
     }
 
+    /** With the site's reasons the guess at them gives way; a site that sends none keeps it. */
+    [Theory]
+    [InlineData("Tap M8: the maker publishes no pitch", "a GTC package of 1 of the 2 parts. 1 part is not in the file: Tap M8: the maker publishes no pitch. ")]
+    [InlineData(null, "a GTC package of 1 of the 2 parts; 1 has no place in GTC (our own components and catalogue rows with no GTC class are left out). ")]
+    public async Task AGtcPackageSaysWhyAPartIsNotInIt(string? why, string said)
+    {
+        var headers = new Dictionary<string, string> { ["X-Left-Out"] = "1" };
+        if (why != null) headers["X-Left-Out-Why"] = Uri.EscapeDataString(why);
+        var stub = new StubHandler().OnReply("POST", "/api/pull/gtc", () => FakeToolsApi.GtcAnswer(1, headers));
+
+        string reply = await new BuildTools(StubHandler.Api(stub), new FakeTokens()).BuildGtcPackage("Spindle", [G("c1"), G("c2")], _folder);
+
+        Assert.EndsWith($"Spindle-gtc.zip - {said}{BuildTools.GtcHint}", reply);
+    }
+
     [Fact]
     public async Task AGtcPackageOfEveryPartSaysSo()
     {

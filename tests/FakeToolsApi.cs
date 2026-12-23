@@ -235,6 +235,14 @@ internal sealed class FakeToolsApi : IToolsApi
             name + "-gtc.zip", ids.Count, GtcLeftOut));
     }
 
+    /** The site's answer with a package of so many products, and the headers it says the rest with. */
+    internal static HttpResponseMessage GtcAnswer(int products, IReadOnlyDictionary<string, string> headers)
+    {
+        var response = new HttpResponseMessage { Content = GtcContent(products) };
+        foreach (var (name, value) in headers) response.Headers.TryAddWithoutValidation(name, value);
+        return response;
+    }
+
     internal static ByteArrayContent GtcContent(int products)
     {
         using var buffer = new MemoryStream();
@@ -321,7 +329,7 @@ internal sealed class FakeToolsApi : IToolsApi
     public Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default)
     {
         Saw(nameof(ExportToolList), token);
-        return Task.FromResult(new ToolListExport(new DownloadedFile(Libraries[id].Name + ".tom", [7]), 8, 2));
+        return Task.FromResult(new ToolListExport(new DownloadedFile(Libraries[id].Name + ".tom", [7]), 8, new LeftOut(2, null)));
     }
 
     public Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token)

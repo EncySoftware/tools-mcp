@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using ToolsMcp;
 using Xunit;
@@ -134,6 +135,42 @@ public class LibraryToolsTests : IDisposable
                         + "1 gone from the catalogue; "
                         + "2 custom tools, which GTC does not carry; "
                         + "12 loose components, which are in no assembly (build_gtc_package packs components by id).", reply);
+    }
+
+    /** The site names the parts it found no place for: they are what to add by other means, so they are passed on. */
+    [Fact]
+    public async Task ShelfGtcNamesThePartsWithNoPlaceInIt()
+    {
+        var shelf = Lib(G("shelf"), "Shelf", Item(G("loose"), "Drill", true),
+            Built("a", Item(G("chuck"), "Chuck", true), Item(G("mill"), "Mill", true)));
+        var headers = new Dictionary<string, string>
+        {
+            ["X-Left-Out"] = "1", ["X-Left-Out-Why"] = Uri.EscapeDataString("Mill: its maker gives it no GTC class"),
+        };
+        var stub = new StubHandler()
+            .OnJson("GET", $"/api/me/libraries/{shelf.Id}", JsonSerializer.Serialize(shelf))
+            .OnReply("POST", "/api/pull/gtc", () => FakeToolsApi.GtcAnswer(1, headers));
+
+        string reply = await new LibraryTools(StubHandler.Api(stub), new FakeTokens()).ExportShelfGtc(shelf.Id, _folder);
+
+        Assert.Contains("Packaged 1/2 catalogue components of its assemblies. 1 part is not in the file: "
+                        + "Mill: its maker gives it no GTC class. Left out: 1 loose component, which is in no assembly", reply);
+    }
+
+    /** "2 omitted" alone left the person to find at the machine which assemblies had not come, and why. */
+    [Theory]
+    [InlineData("Фреза Ø50: no shape; T15: no cutter", "Exported 8 of 10 assemblies. 2 assemblies are not in the file: Фреза Ø50: no shape; T15: no cutter. In ENCY")]
+    [InlineData(null, "Exported 8 of 10 assemblies; 2 omitted. In ENCY")]
+    public async Task TheToolListSaysWhichAssembliesAreNotInItAndWhy(string? why, string said)
+    {
+        var headers = new Dictionary<string, string> { ["X-Exported"] = "8", ["X-Left-Out"] = "2" };
+        if (why != null) headers["X-Left-Out-Why"] = Uri.EscapeDataString(why);
+        var stub = new StubHandler().On("GET", $"/api/me/libraries/{G("shelf")}/tools.tom", HttpStatusCode.OK, "list",
+            "attachment; filename=\"Shelf.tom\"", "application/octet-stream", headers);
+
+        string reply = await new LibraryTools(StubHandler.Api(stub), new FakeTokens()).ExportToolList(G("shelf"), _folder);
+
+        Assert.Contains(said, reply);
     }
 
     [Fact]
