@@ -152,7 +152,7 @@ None of them saves the project: save it in ENCY to keep the changes.
 |---|---|
 | `install_shelf_in_project` | Install a saved shelf directly, returning magazine positions and the actual adapters from cutter to machine. Needs the sign-in. |
 | `import_project_gtc` | Import a GTC zip (absolute path) into the indicated open project. Pass the PID and project path from `list_project_tools`. Reports the created library, actual slots and skipped tools. |
-| `assign_installed_operation_tool` | Assign an existing project tool or magazine node, without importing it again. Rechecks the project, operation, geometry and tool identity. |
+| `assign_installed_operation_tool` | Assign an existing project tool or magazine node, without importing it again. Rechecks the project, operation, tool identity and that the tool still has the size asked for. |
 | `assign_operation_drill` | Import the chosen drill or saved assembly and assign it to the selected drilling operation. Pass its IDs from the search and operation readout. ENCY also overwrites the operation's speed, feed and coolant, and replaces the tool in every operation where the project already has it: the window and the reply say so. Not for a project with a machine kit. Needs the sign-in. |
 | `assign_operation_mill` | The same for an end mill or saved assembly and the selected milling operation. Needs the sign-in. |
 | `apply_operation_cutting` | Apply a speed and feed from a numbered article condition to a specific operation in the open project. Select the endpoint, units and project measurement system. The preview (`previewOnly=true`) always runs. Needs the sign-in. |
