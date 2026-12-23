@@ -132,7 +132,8 @@ internal static class ApprovedWrites
 
     /// <summary>A write that had begun, as the reply gives it: with a status of its own, and without what only the workers need.</summary>
     private static ChangeOutcome Reported(ChangeOutcome begun, string status, params string?[] said) => begun with { Status = status, Before = null, Speeds = null,
-        Detail = string.Join(' ', said.Where(s => !string.IsNullOrEmpty(s))) is { Length: > 0 } text ? text : null };
+        // ENCY ends its own words without a full stop
+        Detail = said.Where(s => !string.IsNullOrEmpty(s)).DefaultIfEmpty().Aggregate((text, next) => text + (text![^1] is '.' or '…' ? " " : ". ") + next) };
 
     private static string Key(ChangeOutcome outcome) => outcome.OperationId ?? outcome.Package ?? "";
 

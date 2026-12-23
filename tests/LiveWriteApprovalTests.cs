@@ -599,7 +599,8 @@ public sealed class LiveWriteApprovalTests : IDisposable
         _ency.OnWrite = _ => _ency.Occupied = true;
         var outcome = Outcome(command);
         Assert.Equal("stateUnknown", (string?)outcome["status"]);
-        Assert.Contains("Error reading answer : Timeout", (string?)outcome["detail"]);
+        // ENCY ends its own words without a full stop
+        Assert.Contains(command == "cutting" ? "(Error reading answer : Timeout). The" : "Error reading answer : Timeout. ", (string?)outcome["detail"]);
         Assert.EndsWith(Waits, (string?)outcome["detail"]);
     }
 
