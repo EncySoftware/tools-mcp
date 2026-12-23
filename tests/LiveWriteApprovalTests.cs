@@ -488,7 +488,19 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains("Now: 3000 rpm · 400 mm/min", body);
         Assert.Contains("New: 5000 rpm · 800 mm/min", body);
         Assert.Contains("From: Walter MC326-12 · condition 3 · P steel · Slot milling · the maker's maximum", body);
-        Assert.Contains("Not checked for this operation: material, limits of the machine and the holder", body);
+        Assert.Contains("Not checked for this operation: whether its tool is MC326-12 (it is not named so), material, limits of the machine and the holder",
+            body);
+    }
+
+    /** The data of one article can be written for an operation that has another tool: nobody checked that, and the person reads it. */
+    [Theory]
+    [InlineData("Walter MC326-12 WK40TF", "material, limits of the machine and the holder")]
+    [InlineData("mc326-12", "material, limits of the machine and the holder")]
+    [InlineData("MC326-120", "whether its tool is MC326-12 (it is not named so), material, limits of the machine and the holder")]
+    public void TheWindowSaysWhereTheToolIsNotTheArticleOfTheData(string tool, string unchecked_)
+    {
+        _ency.Tools[0] = new("41", "guid-41", tool, "TST.EndMill", 8, 25, 3) { Speeds = FakeEncy.Speeds(3000, 400, "Tool") };
+        Assert.Contains("Not checked for this operation: " + unchecked_, Window("cutting"));
     }
 
     // ------------------------------------------------------------------ the units of the project
@@ -608,7 +620,8 @@ public sealed class LiveWriteApprovalTests : IDisposable
         string body = Window("cutting", russian: true);
         Assert.Contains("Проект: " + FakeEncy.ProjectPath, body);
         Assert.Contains("Станет: 5000 об/мин · 800 мм/мин", body);
-        Assert.Contains("Не проверено для этой операции: материал, пределы станка и оснастки", body);
+        Assert.Contains("Не проверено для этой операции: стоит ли в ней MC326-12 (инструмент называется иначе), материал, пределы станка и оснастки",
+            body);
         Assert.Equal(("Применить", "Отмена"), (_window!.Apply, _window.Cancel));
         ImportBefore();
         body = Window("mill-assign", russian: true);
@@ -616,6 +629,18 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains("Это значения ENCY по умолчанию: в файле инструмента режимов нет.", body);
         Assert.Contains("В проекте уже есть инструмент с таким именем: Walter MC326 12 · T#8 · ID 103", body);
         Assert.Contains("ENCY может заменить его в этих операциях новым, вместе с вылетом и держателем", body);
+    }
+
+    [Fact]
+    public void TheRussianWindowNamesTheInchUnitsInRussian()
+    {
+        _units = "imperial";
+        _ency.Units = "imperial";
+        string body = Window("cutting", russian: true);
+        Assert.Contains("400 дюйм/мин", body);
+        Assert.Contains("31,4961 дюйм/мин", body);
+        _ency.Units = null;
+        Assert.Contains("200 мм/мин или 5 дюйм/мин", Window("mill-assign", russian: true));
     }
 
     /** A name is data from a file or a site: it must not look like a line of the window. */

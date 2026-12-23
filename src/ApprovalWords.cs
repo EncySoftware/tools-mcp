@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace ToolsMcp;
 
@@ -175,7 +176,7 @@ internal sealed class ApprovalWords(bool russian)
 
     /// <summary>What ENCY gives a new tool. An imported one is no exception: it brings no cutting data along.</summary>
     private string Defaults(string? units) => units == null
-        ? Say("200 rpm · 200 mm/min or 5 in/min", "200 об/мин · 200 мм/мин или 5 in/min") + " · " + Coolant([1])
+        ? Say("200 rpm · 200 mm/min or 5 in/min", "200 об/мин · 200 мм/мин или 5 дюйм/мин") + " · " + Coolant([1])
         : Speeds(new(new("rpm", 200), new("mm/min", units == "imperial" ? 5 : 200), [1], units));
 
     // ENCY numbers the tubes. What the machine calls them is its own affair, only the first three have a name in every project.
@@ -196,10 +197,24 @@ internal sealed class ApprovalWords(bool russian)
                 Say($"condition {source.Condition}", $"условие {source.Condition}"), Name(source.Material), Name(source.Operation), Name(source.Table), end));
             if (source.Entered is { } pass && Entered(pass) is { Length: > 0 } entered)
                 lines.Add(Say("Compared with what the agent entered: ", "Сверено с тем, что ввёл агент: ") + entered);
-            if (source.Unchecked.Length > 0)
-                lines.Add(Say("Not checked for this operation: ", "Не проверено для этой операции: ") + string.Join(", ", source.Unchecked.Select(Check)));
+            var open = source.Unchecked.Select(Check).ToList();
+            if (source.Article is { Length: > 0 } data && !NamedAs(tool, data))
+                open.Insert(0, Say($"whether its tool is {Name(data)} (it is not named so)", $"стоит ли в ней {Name(data)} (инструмент называется иначе)"));
+            if (open.Count > 0) lines.Add(Say("Not checked for this operation: ", "Не проверено для этой операции: ") + string.Join(", ", open));
         }
         return string.Join('\n', lines);
+    }
+
+    /// <summary>
+    /// Whether the operation's tool is named as the article is, as ENCY names one from a file or a kit. Nothing else it
+    /// keeps tells what a tool is, so of another name only this can be said.
+    /// </summary>
+    private static bool NamedAs(ToolBinding? tool, string article)
+    {
+        // a tool file of the site writes square brackets as round ones
+        static string Plain(string name) => Regex.Replace(name.Replace('[', '(').Replace(']', ')'), @"\s+", " ").Trim();
+        return tool != null && Regex.IsMatch(Plain(tool.Caption), $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(Plain(article))}(?![\p{{L}}\p{{N}}])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     private string Value(CuttingSetting setting, bool inches)
@@ -212,7 +227,9 @@ internal sealed class ApprovalWords(bool russian)
     }
 
     // the way ENCY shows it in an inch project
-    private string Inches(string unit) => unit == "m/min" ? Say("ft/min", "фут/мин") : unit.Replace("mm/", "in/");
+    private string Inches(string unit) => unit switch {
+        "m/min" => Say("ft/min", "фут/мин"), "mm/min" => Say("in/min", "дюйм/мин"), "mm/rev" => Say("in/rev", "дюйм/об"),
+        "mm/tooth" => Say("in/tooth", "дюйм/зуб"), _ => unit };
 
     private string Entered(CuttingPass pass)
     {
