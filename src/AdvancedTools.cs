@@ -19,6 +19,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
     /** The most candidates the site lists for one article; it does not say how many there are. */
     private const int MaxCandidates = 5;
     private const string NotSearched = "not_searched";
+    /** A line of the list that is longer than any article number: nothing of it was sent. */
+    private const string TooLong = "too_long";
     private const int MaxArticleLength = 120;
     private static readonly string TooManyArticles = $"ERROR: bulk_lookup_articles takes at most {MaxBulkArticles} articles per call (got more than {MaxBulkArticles}); split into batches of {MaxBulkArticles}";
     internal const int MaxPage = 100;
@@ -200,15 +202,19 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 return TooManyArticles;
             // An article that only the answer put together is still to be asked for. None is longer than what the site takes.
             rows.AddRange(normalized.Except(asked.Take(answered), StringComparer.OrdinalIgnoreCase)
-                .Select(article => Row(article, article.Length <= MaxArticleLength ? NotSearched : "not_found", [])));
+                .Select(article => Row(article, article.Length <= MaxArticleLength ? NotSearched : TooLong, [])));
             // What was asked for only to read the commas is no article of the list.
             rows = [.. normalized.Select(article => rows.Find(r => ArticleOf(r).Equals(article, StringComparison.OrdinalIgnoreCase))).OfType<JsonObject>()];
             string? whyNotSearched = await LookForTheRest(rows, until, token, cancellationToken) ?? brokenOff;
+            // What that found is known from here on, and what it asked about is unasked no longer.
+            unasked.RemoveAll(rows.Where(r => StatusOf(r) != NotSearched).Select(ArticleOf).ToHashSet(StringComparer.OrdinalIgnoreCase).Contains);
+            known.UnionWith(rows.Where(r => StatusOf(r) is "exact" or "matched" or "ambiguous").Select(ArticleOf));
 
             var exact = new List<(string Article, JsonObject Comp)>();
             var ambiguous = new List<(string Article, List<JsonObject> Matches)>();
             var unmatched = new List<string>();
             var notSearched = new List<string>();
+            var tooLong = new List<string>();
 
             foreach (var row in rows)
             {
@@ -218,6 +224,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 var cands = ObjectsOf(Arr(row, "matches", "candidates", "components", "items"));
 
                 if (status == NotSearched) notSearched.Add(article);
+                else if (status == TooLong) tooLong.Add(article);
                 else if (status is "exact" or "matched" || (status == "" && comp != null && cands.Count <= 1))
                 {
                     if (cands.Count > 1) ambiguous.Add((article, cands));
@@ -241,19 +248,22 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 .ToLookup(cut => cut.Article, cut => InAList(cut.Whole), StringComparer.OrdinalIgnoreCase);
             // A name that no request reached can hold a match's article between its commas: then the match may be a part of it.
             static string AtCommas(string text) => "," + string.Join(",", text.Split(',').Select(part => part.Trim())) + ",";
-            string? PartOf(string article) =>
-                cutOff.Contains(article) ? "only the part before a comma of " + string.Join(" and ", cutOff[article].Distinct())
-                : unasked.Any(name => AtCommas(name).Contains(AtCommas(article), StringComparison.OrdinalIgnoreCase))
-                    ? "may be only part of a longer text, which was not looked for" : null;
+            string? PartOf(string article)
+            {
+                if (cutOff.Contains(article)) return "only the part before a comma of " + string.Join(" and ", cutOff[article].Distinct());
+                string? longer = unasked.Where(name => !name.Equals(article, StringComparison.OrdinalIgnoreCase)
+                    && AtCommas(name).Contains(AtCommas(article), StringComparison.OrdinalIgnoreCase)).MaxBy(name => name.Length);
+                return longer == null ? null : $"may be only part of {InAList(longer)}, which was not looked for";
+            }
 
             var reply = new StringBuilder();
             reply.AppendLine($"Bulk lookup: {normalized.Count} queried — {exact.Count} exact, {ambiguous.Count} ambiguous/partial, {unmatched.Count} unmatched"
-                             + (notSearched.Count > 0 ? $", {notSearched.Count} not searched." : "."));
+                             + (notSearched.Count + tooLong.Count > 0 ? $", {notSearched.Count + tooLong.Count} not searched." : "."));
             if (takenApart)
                 reply.AppendLine("The commas were read as separators: an article with a comma of its own goes in double quotes.");
-            // where nothing stands as not searched, the reply has no other place to say that the search broke off
-            if (brokenOff != null && notSearched.Count == 0)
-                reply.AppendLine($"Not every way to read the commas was looked for - {brokenOff}.");
+            if (unasked.Count > 0)
+                reply.AppendLine($"Not every way to read the commas was looked for - {brokenOff}. "
+                                 + "Call bulk_lookup_articles again with your list in smaller parts, as you wrote it.");
 
             if (exact.Count > 0)
             {
@@ -283,9 +293,15 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (notSearched.Count > 0)
             {
                 var named = notSearched.Select(InAList).ToList();
+                // Where names stayed unasked, "these only" would send the pieces of a name and never the name.
+                string again = unasked.Count > 0 ? ""
+                    : " Call bulk_lookup_articles again with these only" + (named.SequenceEqual(notSearched) ? "." : ", and keep the quotes.");
                 reply.AppendLine("Not searched: " + string.Join(", ", named) + (whyNotSearched != null ? " - " + whyNotSearched : "")
-                                 + ". Call bulk_lookup_articles again with these only" + (named.SequenceEqual(notSearched) ? "." : ", and keep the quotes."));
+                                 + "." + again);
             }
+            if (tooLong.Count > 0)
+                reply.AppendLine($"Not searched, longer than an article number can be ({MaxArticleLength} characters): "
+                                 + string.Join(", ", tooLong.Select(InAList)) + ". Send the article number of each on its own.");
 
             // A match that was cut off a longer text is not ready: the last line may be read without its own.
             var addable = exact

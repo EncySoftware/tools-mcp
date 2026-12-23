@@ -398,8 +398,8 @@ public class AdvancedCatalogueRegressionTests
 
         string reply = await Tools().BulkLookupArticles([line + "\n122306 5"]);
 
-        Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
-        Assert.Contains($"Unmatched: \"{line}\"", reply);
+        Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 0 unmatched, 1 not searched.", reply);
+        Assert.Contains($"{TooLong}\"{line}\". Send the article number of each on its own.", reply);
         Assert.EndsWith($"(ready for add_to_library): {G("122306 5")}", reply);
         Assert.All(_api.BulkRequests.SelectMany(request => request), name => Assert.InRange(name.Length, 1, 120));
     }
@@ -549,10 +549,13 @@ public class AdvancedCatalogueRegressionTests
 
         string reply = await Tools().BulkLookupArticles(["122306 5\n" + row]);
 
-        Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
+        Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 0 unmatched, 1 not searched.", reply);
         Assert.Contains("  - 122306 5 -> ", reply);
-        Assert.Contains($"Unmatched: \"{row}\"" + Environment.NewLine + TakenForDecimal, reply);
+        Assert.Contains($"{TooLong}\"{row}\". Send the article number of each on its own." + Environment.NewLine, reply);
+        Assert.DoesNotContain("Unmatched", reply);
     }
+
+    private const string TooLong = "Not searched, longer than an article number can be (120 characters): ";
 
     /** Joined with commas, entries that have their own ran into one another. */
     [Fact]
@@ -845,8 +848,8 @@ public class AdvancedCatalogueRegressionTests
 
         Assert.Contains("200 queried — 2 exact, 0 ambiguous/partial, 198 unmatched.", reply);
         Assert.Contains($"  - DIN ISO 7388-1 -> DIN ISO 7388-1-A [id {G("DIN ISO 7388-1")}] "
-                        + "(may be only part of a longer text, which was not looked for)" + Environment.NewLine, reply);
-        Assert.Contains($"Not every way to read the commas was looked for - {why}.", reply);
+                        + $"(may be only part of \"{Chuck}\", which was not looked for)" + Environment.NewLine, reply);
+        Assert.Contains($"Not every way to read the commas was looked for - {why}. {AskInParts}" + Environment.NewLine, reply);
         Assert.EndsWith($"(ready for add_to_library): {G("GONE-1")}. 1 exact match is left out of what is ready for "
                         + "add_to_library: its line tells why.", reply);
     }
@@ -868,7 +871,48 @@ public class AdvancedCatalogueRegressionTests
         Assert.Single(_api.BulkRequests);
         Assert.Contains("200 queried — 1 exact, 0 ambiguous/partial, 15 unmatched, 184 not searched.", reply);
         Assert.Contains("Not searched: GONE-17, GONE-18, ", reply);
-        Assert.Contains("SK50 · 50.440.16.6 - one call looks for 45 seconds at most. Call bulk_lookup_articles again with these only.", reply);
+        // "these only" would send the pieces of the chuck's line, and never the line
+        Assert.Contains("SK50 · 50.440.16.6 - one call looks for 45 seconds at most." + Environment.NewLine, reply);
+        Assert.Contains($"Not every way to read the commas was looked for - one call looks for 45 seconds at most. {AskInParts}", reply);
+        Assert.DoesNotContain("with these only", reply);
+    }
+
+    private const string AskInParts = "Call bulk_lookup_articles again with your list in smaller parts, as you wrote it.";
+
+    /** A name that the request for the rest has since asked about is not unasked: with both halves found, neither is in doubt. */
+    [Fact]
+    public async Task WhatIsAskedForAgainAndFoundIsNotInDoubt()
+    {
+        string[] lines = [.. Enumerable.Range(1, 197).Select(i => $"A-{i}"), "50 16 754,50 16 754 S"];
+        int requests = 0;
+        _api.BulkLookupFor = asked => ++requests == 2 ? throw new HttpRequestException("reset")
+            : SiteLookup(asked, "not_searched", [.. lines[..^1], "50 16 754", "50 16 754 S"]);
+
+        string reply = await Tools().BulkLookupArticles([string.Join("\n", lines)]);
+
+        Assert.Equal([200, 1, 1], _api.BulkRequests.Select(request => request.Count));
+        Assert.Contains("199 queried — 199 exact, 0 ambiguous/partial, 0 unmatched.", reply);
+        Assert.DoesNotContain("part of", reply);
+        Assert.DoesNotContain("the part before", reply);
+        Assert.DoesNotContain("Not every way", reply);
+        Assert.EndsWith($"{G("50 16 754")}, {G("50 16 754 S")}", reply);
+    }
+
+    /** The line of two came out unmatched and the rest not searched, with no word of the ways to read it that were never asked. */
+    [Fact]
+    public async Task WhereNamesStayUnaskedTheReplySaysSoBesideWhatIsNotSearched()
+    {
+        string[] lines = ["50 16 754,50 16 754 S", .. Enumerable.Range(1, 199).Select(i => $"GONE-{i}")];
+        int requests = 0;
+        _api.BulkLookupFor = asked => ++requests == 1 ? SiteLookup(asked, "not_searched", "50 16 754", "50 16 754 S")
+            : throw new ToolsHttpException(429, "");
+
+        string reply = await Tools().BulkLookupArticles([string.Join("\n", lines)]);
+
+        Assert.Contains("200 queried — 0 exact, 0 ambiguous/partial, 15 unmatched, 185 not searched.", reply);
+        Assert.Contains("Unmatched: \"50 16 754,50 16 754 S\", GONE-1, ", reply);
+        Assert.Contains($"Not every way to read the commas was looked for - the catalogue is busy with other requests right now. {AskInParts}", reply);
+        Assert.DoesNotContain("with these only", reply);
     }
 
     /** Some clients give up after 60 seconds, and fourteen requests one after another outlast that. Then they had nothing, not even what was found. */
