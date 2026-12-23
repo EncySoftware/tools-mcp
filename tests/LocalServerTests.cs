@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using ToolsMcp;
 using Xunit;
 
+[Collection("environment")] // one test sets variables of the process
 public class LocalServerTests
 {
     /**
@@ -32,5 +33,26 @@ public class LocalServerTests
         Assert.Contains(host.Services.GetServices<ILoggerProvider>(), p => p is ConsoleLoggerProvider);
         Assert.Equal(LogLevel.Trace, host.Services.GetRequiredService<IOptions<ConsoleLoggerOptions>>().Value.LogToStandardErrorThreshold);
         Assert.IsType<ConsoleLifetime>(host.Services.GetRequiredService<IHostLifetime>());
+    }
+
+    /** An editor's environment sets how much is logged, as it did under the full builder; where the log goes is the server's. */
+    [Fact]
+    public void TheEnvironmentSetsTheLogLevelButNotWhereTheLogGoes()
+    {
+        var given = new Dictionary<string, string>
+        {
+            // the most there is: the tests of the hosted server, run beside this one, lose nothing by it
+            ["Logging__LogLevel__Default"] = "Trace",
+            ["Logging__Console__LogToStandardErrorThreshold"] = "None",
+        };
+        var before = given.Keys.ToDictionary(name => name, Environment.GetEnvironmentVariable);
+        HostApplicationBuilder builder;
+        foreach (var (name, value) in given) Environment.SetEnvironmentVariable(name, value);
+        try { builder = LocalServer.Builder([]); }
+        finally { foreach (var (name, value) in before) Environment.SetEnvironmentVariable(name, value); }
+        using var host = builder.Build();
+
+        Assert.True(host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Microsoft.Hosting.Lifetime").IsEnabled(LogLevel.Debug));
+        Assert.Equal(LogLevel.Trace, host.Services.GetRequiredService<IOptions<ConsoleLoggerOptions>>().Value.LogToStandardErrorThreshold);
     }
 }

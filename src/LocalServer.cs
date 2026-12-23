@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -10,13 +11,15 @@ internal static class LocalServer
     /**
      * An empty builder on purpose. The full one reads appsettings.json in the working folder and watches that folder, with
      * all under it, for a change of the file; a stdio server stands in the project the person has open, where a large
-     * rename kept it busy and held the files. Nothing here reads configuration.
+     * rename kept it busy and held the files. No file is read for configuration here.
      */
     public static HostApplicationBuilder Builder(string[] args)
     {
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { Args = args });
 
-        // stdout is the MCP protocol; logs go to stderr only.
+        // How much is logged can be set in the environment (Logging__LogLevel__Default).
+        builder.Logging.AddConfiguration(new ConfigurationBuilder().AddEnvironmentVariables().Build().GetSection("Logging"));
+        // stdout is the MCP protocol; logs go to stderr only, whatever the environment says.
         builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 
         builder.Services.AddSingleton<IToolsApi, ToolsApi>();
