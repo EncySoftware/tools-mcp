@@ -12,8 +12,11 @@ public static class SavedFiles
     private static readonly HashSet<char> Invalid =
         new(Path.GetInvalidFileNameChars().Concat("<>:\"/\\|?*"));
 
-    public static string DefaultFolder =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", Brand.DownloadsFolder);
+    public static string DefaultFolder => InsteadOfDownloads.Value
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", Brand.DownloadsFolder);
+
+    /** A test saves into a folder of its own, never into the person's Downloads. */
+    internal static readonly AsyncLocal<string?> InsteadOfDownloads = new();
 
     /// <summary>Writes the file under a free name in the folder (created if missing) and returns its full path.
     /// It goes through a ".part" file, so a write cut short leaves nothing behind that looks like a kit.</summary>

@@ -5,7 +5,6 @@ using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Reflection;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -32,7 +31,6 @@ public sealed class LiveWriteToolsTests : IDisposable
     private readonly Func<System.Diagnostics.ProcessStartInfo> _program = LocalEncyTools.Program;
     private readonly LiveBatchWorker.Limits _limits = LiveBatchWorker.Limits.Usual;
     private readonly string _folder = Directory.CreateTempSubdirectory("tools-mcp-writes").FullName;
-    private readonly bool _downloads = Directory.Exists(SavedFiles.DefaultFolder);
     private readonly string _shelfName = "tools-mcp-test-" + Guid.NewGuid().ToString("N");
     private readonly int _pid = Random.Shared.Next(1_000_000_000, int.MaxValue);
     private readonly byte[] _toolFile;
@@ -44,6 +42,8 @@ public sealed class LiveWriteToolsTests : IDisposable
         Environment.SetEnvironmentVariable(LiveProjectChangeTools.Setting, "1");
         Environment.SetEnvironmentVariable(Folder, _folder);
         LocalEncyTools.Program = () => LiveBatchWorkerTests.Helper();
+        SavedFiles.InsteadOfDownloads.Value = Path.Combine(_folder, "downloads");
+        DrillFileCache.InsteadOfAppData.Value = Path.Combine(_folder, "drill-files");
         // a name of its own, so that the copy the tool keeps belongs to this test alone
         _toolFile = File.ReadAllBytes(FakeEncy.ToolFile(_folder, "Walter " + _shelfName));
         _site = DispatchProxy.Create<IToolsApi, SiteWithFiles>();
@@ -63,13 +63,6 @@ public sealed class LiveWriteToolsTests : IDisposable
         foreach (var (name, value) in _environment) Environment.SetEnvironmentVariable(name, value);
         LocalEncyTools.Program = _program;
         LiveBatchWorker.Limits.Usual = _limits;
-        File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EncyToolsCatalog", "drill-files",
-            Convert.ToHexString(SHA256.HashData(_toolFile)) + ".sc12tool"));
-        if (Directory.Exists(SavedFiles.DefaultFolder))
-        {
-            foreach (string file in Directory.GetFiles(SavedFiles.DefaultFolder, _shelfName + "*")) File.Delete(file);
-            if (!_downloads && !Directory.EnumerateFileSystemEntries(SavedFiles.DefaultFolder).Any()) Directory.Delete(SavedFiles.DefaultFolder);
-        }
         Directory.Delete(_folder, recursive: true);
     }
 
