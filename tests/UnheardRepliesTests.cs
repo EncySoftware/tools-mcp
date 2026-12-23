@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Reflection;
 using System.Runtime.Versioning;
+using System.Text.Json;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using ToolsMcp;
 using Xunit;
@@ -30,5 +32,76 @@ public class UnheardRepliesTests
             .Select(m => m.GetCustomAttribute<McpServerToolAttribute>()!.Name!).ToList();
         Assert.Equal(7, writes.Count);
         Assert.Equal(writes.Append("simulate_project_tool_assemblies").Order(), UnheardReplies.Commands.Order());
+    }
+
+    /** A preview writes nothing: a reply that waits rides on it, and its own cancel holds no write back and keeps no note. */
+    [Fact]
+    public async Task APreviewIsNoWrite()
+    {
+        await using var server = McpServer.Create(new StreamServerTransport(Stream.Null, Stream.Null), new McpServerOptions());
+        var calls = new Calls(server);
+        await calls.Cancelled("import_project_gtc");
+
+        Assert.Equal("NOTE, made", await calls.Made("apply_operation_cutting", preview: true));
+
+        // the preview goes on in ENCY after its cancel
+        var running = new TaskCompletionSource();
+        using var cancel = new CancellationTokenSource();
+        var preview = calls.Call("apply_operation_cutting", cancel.Token, running.Task, preview: true);
+        cancel.Cancel();
+        Assert.Equal("made", await calls.Made("import_project_gtc"));
+        running.SetResult();
+        await preview;
+        Assert.Equal("made", await calls.Made("import_project_gtc"));
+    }
+
+    /** A write refused into a call that is cancelled reaches nobody: the note waits for a call that is heard. */
+    [Fact]
+    public async Task ARefusalNobodyHearsKeepsTheNote()
+    {
+        await using var server = McpServer.Create(new StreamServerTransport(Stream.Null, Stream.Null), new McpServerOptions());
+        var calls = new Calls(server);
+        await calls.Cancelled("import_project_gtc");
+
+        await calls.Call("import_project_gtc", new CancellationToken(canceled: true));
+
+        Assert.Equal("NOTE, made", await calls.Made("list_libraries"));
+    }
+
+    /** Calls through the filter, as the server makes them. A call that reaches its tool replies "made". */
+    private sealed class Calls(McpServer server)
+    {
+        private readonly UnheardReplies _replies = new();
+        private int _id;
+
+        public async Task<CallToolResult> Call(string tool, CancellationToken cancel = default, Task? runs = null, bool preview = false,
+            Action? starts = null)
+        {
+            var given = new CallToolRequestParams
+            {
+                Name = tool,
+                Arguments = new Dictionary<string, JsonElement> { ["previewOnly"] = JsonSerializer.SerializeToElement(preview) },
+            };
+            var request = new RequestContext<CallToolRequestParams>(server,
+                new JsonRpcRequest { Method = RequestMethods.ToolsCall, Id = new RequestId(++_id) }, given);
+            return await _replies.Filter(async (_, _) =>
+            {
+                starts?.Invoke();
+                if (runs != null) await runs;
+                return new CallToolResult { Content = [new TextContentBlock { Text = "made" }] };
+            })(request, cancel);
+        }
+
+        /** What the caller reads: "NOTE" for a note of an earlier call, and the reply of this one. */
+        public async Task<string> Made(string tool, bool preview = false) =>
+            string.Join(", ", (await Call(tool, preview: preview)).Content.OfType<TextContentBlock>()
+                .Select(t => t.Text.StartsWith("NOTE: ", StringComparison.Ordinal) ? "NOTE" : t.Text));
+
+        /** A call that is cancelled while its tool runs. */
+        public async Task Cancelled(string tool)
+        {
+            using var cancel = new CancellationTokenSource();
+            await Call(tool, cancel.Token, starts: cancel.Cancel);
+        }
     }
 }

@@ -50,8 +50,11 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
 {
     internal const string ImportHint = "Import it into ENCY's tool library.";
 
-    private const string PutTogether = " Name a mill and its insert together in assemblies, otherwise put each insert right after its mill in componentIds.";
-    private const string AssembliesAre = "The parts that are put together, as lists of their ids: one for each mill or holder and its insert";
+    private const string PutTogether = " Name a mill or indexable drill and its insert together in assemblies, and put each insert right after its "
+        + "mill in componentIds too.";
+    private const string AssembliesAre = "The parts that are put together, as lists of their ids: one for each mill, indexable drill or holder "
+        + "and its insert. Every id of a list stands in componentIds too, and each insert still goes right after its mill or drill there "
+        + "(an older site pairs them by the order alone)";
 
     /** Where a saved file goes: the person's disk at home, a link on the hosted server. */
     private readonly IFileSink _files = files ?? LocalFiles.Instance;

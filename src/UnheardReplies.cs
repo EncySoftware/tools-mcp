@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
@@ -29,9 +30,11 @@ internal sealed class UnheardReplies
     public McpRequestHandler<CallToolRequestParams, CallToolResult> Filter(McpRequestHandler<CallToolRequestParams, CallToolResult> next) =>
         async (request, cancel) =>
         {
+            // a preview reads only and can be asked for again, so it counts as neither
+            bool command = request.Params is { } call && Commands.Contains(call.Name) && !Preview(call);
             // a simulation changes nothing in the project, and runs on for minutes after its cancel
-            bool writes = request.Params?.Name is { } asked && asked != Simulation && Commands.Contains(asked);
-            if (writes && (Volatile.Read(ref _ending) > 0 || !_notes.IsEmpty)) return NotMade();
+            bool writes = command && request.Params!.Name != Simulation;
+            if (writes && (Volatile.Read(ref _ending) > 0 || !_notes.IsEmpty)) return NotMade(cancel.IsCancellationRequested);
             var watch = Stopwatch.StartNew();
             TimeSpan? cancelled = null;
             var registration = cancel.Register(() =>
@@ -47,9 +50,10 @@ internal sealed class UnheardReplies
                     // ahead of the reply: a long one may be cut at its end
                     if (Taken() is { Count: > 0 } notes) result.Content = [.. notes, .. result.Content];
                 }
-                else if (request.Params?.Name is { } tool && Commands.Contains(tool))
+                else if (command)
                 {
-                    var note = Note(tool, cancelled ?? watch.Elapsed, string.Join('\n', result.Content.OfType<TextContentBlock>().Select(t => t.Text)));
+                    var note = Note(request.Params!.Name, cancelled ?? watch.Elapsed,
+                        string.Join('\n', result.Content.OfType<TextContentBlock>().Select(t => t.Text)));
                     _notes.Enqueue(note);
                     // where the server ends before another call, the log is where it can be read
                     request.Services?.GetService<ILogger<UnheardReplies>>()?.LogWarning("{Note}", note);
@@ -70,9 +74,13 @@ internal sealed class UnheardReplies
         return notes;
     }
 
-    private CallToolResult NotMade()
+    private static bool Preview(CallToolRequestParams call) => call.Name == "apply_operation_cutting"
+        && call.Arguments?.TryGetValue("previewOnly", out var said) == true && said.ValueKind == JsonValueKind.True;
+
+    private CallToolResult NotMade(bool givenUp)
     {
-        var notes = Taken();
+        // the reply of a call that is cancelled already is never sent, and the note would be lost with it
+        var notes = givenUp ? [] : Taken();
         return new() { IsError = true, Content = [.. notes, new TextContentBlock { Text = "ERROR: this call was not made. " + (notes.Count > 0
             ? "Read the above first, and call again only if it is still needed."
             : "An earlier write was cancelled and is still finishing. Call again in a minute: the reply then says what became of it.") }] };

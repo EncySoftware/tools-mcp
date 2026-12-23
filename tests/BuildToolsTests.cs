@@ -99,6 +99,21 @@ public class BuildToolsTests : IDisposable
         Assert.Contains("put each insert right after its mill", gtc);
     }
 
+    /** The agent reads this one where it fills assemblies: an id named there alone is passed over, and an older site pairs by the order. */
+    [Theory]
+    [InlineData(nameof(BuildTools.BuildKit))]
+    [InlineData(nameof(BuildTools.BuildGtcPackage))]
+    public void AssembliesSayWhereTheirIdsStand(string method)
+    {
+        var parameter = typeof(BuildTools).GetMethod(method)!.GetParameters().Single(p => p.Name == "assemblies");
+        string said = ((System.ComponentModel.DescriptionAttribute)Attribute.GetCustomAttribute(parameter,
+            typeof(System.ComponentModel.DescriptionAttribute))!).Description;
+
+        Assert.Contains("Every id of a list stands in componentIds too", said);
+        Assert.Contains("right after its mill", said);
+        Assert.Contains("indexable drill", said);
+    }
+
     private static string DescriptionOf(string method) =>
         ((System.ComponentModel.DescriptionAttribute)Attribute.GetCustomAttribute(
             typeof(BuildTools).GetMethod(method)!, typeof(System.ComponentModel.DescriptionAttribute))!).Description;
