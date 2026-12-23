@@ -12,6 +12,8 @@ public sealed class LiveWriteApprovalTests : IDisposable
     public static readonly TheoryData<string> Commands =
         new() { "import", "cutting", "machine-assign", "mill-assign", "drill-assign", "tool-plan" };
 
+    private const string Rpm = "ConditionsSection.Spindle.Speed.RPM";
+
     private readonly string? _switch = Environment.GetEnvironmentVariable(LiveProjectChangeTools.Setting);
     private readonly LiveBatchWorker.Limits _limits = LiveBatchWorker.Limits.Usual;
     private readonly string _folder = Directory.CreateTempSubdirectory("tools-mcp-writes").FullName;
@@ -274,11 +276,20 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains("the speed, feed and coolant that ENCY keeps with it, not the defaults", body);
     }
 
-    /** ENCY goes by where a tool comes from, and nobody can ask it that. */
+    /** ENCY goes by where a tool comes from, and nobody can ask it that. Such a tool keeps its number and brings its own speeds, not the defaults named above. */
     [Fact]
-    public void AToolThatIsThereUnderAnotherNameIsSpokenOfToo() =>
-        Assert.Contains("If the project has this tool from an earlier import under another name, ENCY replaces that one, in every operation that uses it.",
-            Window("mill-assign"));
+    public void AToolThatIsThereUnderAnotherNameIsSpokenOfToo()
+    {
+        ImportBefore();
+        _ency.Tools[^1].Speeds[Rpm] = 4000d;
+        _toolName = "T1 slot"; // the same cutter: the assembly was renamed on the site since
+        Assert.Contains("If the project has this tool from an earlier import under another name, ENCY replaces that one, in every operation that uses it. "
+            + "It then keeps its T number, and this operation gets the speed, feed and coolant that ENCY keeps with it, not the defaults.", Window("mill-assign"));
+        Assert.Contains("Если этот инструмент уже попал в проект раньше под другим именем, ENCY заменит его во всех операциях, где он стоит. "
+            + "Номер T тогда останется прежним, а эта операция получит обороты, подачу и СОЖ, которые ENCY хранит с ним, а не значения по умолчанию.", Window("mill-assign", russian: true));
+        Run("mill-assign", () => true);
+        Assert.Equal((8, 4000d), (_ency.Tools[^1].get_ToolNumber(), _ency.Operations[0].Used[Rpm]));
+    }
 
     [Theory]
     [InlineData("speed")]
@@ -319,7 +330,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     public void TheReplyOfAPlanGivesTheSpeedsOfEachOperation()
     {
         string plan = JsonSerializer.Serialize(Confirmed(FakeEncy.Slot, FakeEncy.Side), AuditOutput.Json);
-        _ency.Operations[2].Set("ConditionsSection.Spindle.Speed.RPM", 7000d); // the preview has no speeds, so it still holds
+        _ency.Operations[2].Set(Rpm, 7000d); // the preview has no speeds, so it still holds
         using var output = new StringWriter();
         using var progress = new StringWriter();
         using var server = new ServerLine(plan, LiveBatchWorker.Proceed);
@@ -814,8 +825,6 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains($"also in Side finishing [{FakeEncy.Side}]", (string?)outcome["detail"]);
     }
 
-    private const string Rpm = "ConditionsSection.Spindle.Speed.RPM";
-
     /**
      * The project had this tool before, and it shows no difference: ENCY has replaced it by its like, or has not done anything. Other speeds
      * are no sign either. The import brings back those of the tool, and the person can have changed them in the same moments.
@@ -894,12 +903,12 @@ public sealed class LiveWriteApprovalTests : IDisposable
     [InlineData(4000, 500)]
     public void SpeedsThatEncyDoesNotWorkWithAreNotTakenForItsOwn(double rpm, double feed)
     {
-        _ency.Operations[0].Values["ConditionsSection.Spindle.Speed.RPM"] = rpm;
+        _ency.Operations[0].Values[Rpm] = rpm;
         _ency.Operations[0].Values["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"] = feed;
         var reply = JsonNode.Parse(Run("cutting", () => true))!;
         Assert.Equal("applied", (string?)reply["status"]);
         Assert.Contains("Now: 3000 rpm · 400 mm/min", _window!.Body);
-        Assert.Equal(5000d, _ency.Operations[0].Used["ConditionsSection.Spindle.Speed.RPM"]);
+        Assert.Equal(5000d, _ency.Operations[0].Used[Rpm]);
     }
 
     [Fact]

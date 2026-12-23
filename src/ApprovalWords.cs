@@ -135,7 +135,7 @@ internal sealed class ApprovalWords(bool russian)
         // ENCY knows a tool again by where it came from and tells nobody. The name is all there is to go by.
         var known = sameName.Count > 0 ? sameName.Select(AlreadyThere) : [
             Say("If the project has this tool from an earlier import under another name, ENCY replaces that one, in every operation that uses it.",
-                "Если этот инструмент уже попал в проект раньше под другим именем, ENCY заменит его во всех операциях, где он стоит.")];
+                "Если этот инструмент уже попал в проект раньше под другим именем, ENCY заменит его во всех операциях, где он стоит.") + Kept()];
         return string.Join('\n', new[] {
             Operation(operation, id), Now(Tool(before)), New(size),
             string.IsNullOrWhiteSpace(file.Holder) ? null : Say("Holder: ", "Держатель: ") + Name(file.Holder),
@@ -148,17 +148,18 @@ internal sealed class ApprovalWords(bool russian)
         }.OfType<string>().Concat(known));
     }
 
+    private string Kept() => Say(" It then keeps its T number, and this operation gets the speed, feed and coolant that ENCY keeps with it, not the defaults.",
+        " Номер T тогда останется прежним, а эта операция получит обороты, подачу и СОЖ, которые ENCY хранит с ним, а не значения по умолчанию.");
+
     private string AlreadyThere(ToolInList same)
     {
         string there = Say("The project already has a tool of this name: ", "В проекте уже есть инструмент с таким именем: ") + Tool(same.Tool);
-        string kept = Say(" It then keeps its T number, and this operation gets the speed, feed and coolant that ENCY keeps with it, not the defaults.",
-            " Номер T тогда останется прежним, а эта операция получит обороты, подачу и СОЖ, которые ENCY хранит с ним, а не значения по умолчанию.");
         return same.Operations.Count == 0
             ? there + Say(". No operation uses it.\nENCY may replace it by the new one, with its overhang and holder.",
-                ". Ни в одной операции он не стоит.\nENCY может заменить его новым, вместе с вылетом и держателем.") + kept
+                ". Ни в одной операции он не стоит.\nENCY может заменить его новым, вместе с вылетом и держателем.") + Kept()
             : there + Say(". Operations with it:\n", ". Операции с ним:\n") + string.Join('\n', same.Operations.Select(o => "  " + Operation(o.Name, o.Id)))
                 + Say("\nENCY may replace it in these operations by the new one, with its overhang and holder.",
-                    "\nENCY может заменить его в этих операциях новым, вместе с вылетом и держателем.") + kept;
+                    "\nENCY может заменить его в этих операциях новым, вместе с вылетом и держателем.") + Kept();
     }
 
     private string SpeedsNow(OperationSpeeds speeds) => Say("Speed, feed and coolant now: ", "Обороты, подача и СОЖ сейчас: ") + Speeds(speeds);
