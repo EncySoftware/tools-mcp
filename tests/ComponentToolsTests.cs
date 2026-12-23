@@ -308,9 +308,9 @@ public class ComponentToolsTests : IDisposable
     [Fact]
     public async Task CheckFitSaysWhatTakesWhat()
     {
-        _api.Components[G("h1")] = new ComponentDetail(Holder(G("h1"), "C6-DCLNL"), null);
-        _api.Components[G("i1")] = new ComponentDetail(Holder(G("i1"), "CNMG 120408"), null);
-        _api.Components[G("x1")] = new ComponentDetail(Holder(G("x1"), "R390 end mill"), null);
+        Part("h1", "C6-DCLNL");
+        Part("i1", "CNMG 120408");
+        Part("x1", "R390 end mill");
         _api.Accepts[G("h1")] = [G("i1")];
 
         string reply = await Tools().CheckFit([G("h1"), G("i1"), G("x1")]);
@@ -327,6 +327,8 @@ public class ComponentToolsTests : IDisposable
     }
 
     private const string NotKnown = "Interface not published, so whether one of the others holds it is not known: ";
+    private const string OnlyOne = "Only this one is known to publish its interface, so whether it goes with one of the others is not known: ";
+    private const string NoAnswer = "No answer from the site, so whether it goes with one of the others is not known: ";
 
     /** Only published connections are compared, so a part that has none is held by nothing - and its good holder was called a misfit. */
     [Fact]
@@ -335,7 +337,9 @@ public class ComponentToolsTests : IDisposable
         Part("cutter", "Special form cutter 12", connected: false);
         Part("chuck", "ER32 chuck");
 
-        Assert.Equal($"{NotKnown}Special form cutter 12 [id {G("cutter")}]. {BySize}.", await Tools().CheckFit([G("cutter"), G("chuck")]));
+        // the chuck has nothing it can be compared with, and is named all the same: an agent took its absence for a fit
+        Assert.Equal(OnlyOne + $"ER32 chuck [id {G("chuck")}]" + Environment.NewLine + $"{NotKnown}Special form cutter 12 [id {G("cutter")}]. {BySize}.",
+            await Tools().CheckFit([G("cutter"), G("chuck")]));
     }
 
     [Fact]
@@ -357,7 +361,7 @@ public class ComponentToolsTests : IDisposable
         }, reply);
     }
 
-    /** Which parts publish an interface only explains the answer. */
+    /** Which parts publish an interface only explains the answer. Without it a part that fits none of the others need not be a misfit. */
     [Fact]
     public async Task CheckFitKeepsItsAnswerWhereTheInterfacesCannotBeLookedUp()
     {
@@ -369,8 +373,45 @@ public class ComponentToolsTests : IDisposable
 
         string reply = await Tools().CheckFit([G("holder"), G("insert"), G("mill")]);
 
-        Assert.StartsWith("C6-DCLNL takes CNMG 120408", reply);
-        Assert.EndsWith($"by their published connections: R390 end mill [id {G("mill")}]", reply);
+        Assert.Equal("C6-DCLNL takes CNMG 120408" + Environment.NewLine + $"{NoAnswer}R390 end mill [id {G("mill")}]. Ask check_fit again.", reply);
+    }
+
+    public static TheoryData<Exception> NoAnswers => new() { new HttpRequestException("reset"), new TaskCanceledException(), new ToolsHttpException(503, "") };
+
+    /** The names are looked up one by one. One lost connection used to cost the whole answer, which does not need them. */
+    [Theory]
+    [MemberData(nameof(NoAnswers))]
+    public async Task CheckFitKeepsWhatItKnowsWhereOneConnectionDrops(Exception lost)
+    {
+        Part("holder", "C6-DCLNL");
+        Part("insert", "CNMG 120408");
+        Part("mill", "R390 end mill");
+        Part("cutter", "Special form cutter 12", connected: false);
+        _api.Accepts[G("holder")] = [G("insert")];
+        Task<string> With(string part)
+        {
+            _api.Lost.Clear();
+            _api.Lost[G(part)] = lost;
+            return Tools().CheckFit([G("holder"), G("insert"), G(part is "cutter" ? "cutter" : "mill")]);
+        }
+
+        // which part takes which is known without a name, and so is that the mill fits neither
+        Assert.Equal($"C6-DCLNL takes {G("insert")}" + Environment.NewLine
+            + $"Fit with none of the others by their published connections: R390 end mill [id {G("mill")}]", await With("insert"));
+        Assert.EndsWith($"Fit with none of the others by their published connections: [id {G("mill")}]", await With("mill"));
+        // no published interface can also be an id that names nothing
+        Assert.Equal("C6-DCLNL takes CNMG 120408" + Environment.NewLine + $"{NoAnswer}[id {G("cutter")}]. Ask check_fit again.", await With("cutter"));
+    }
+
+    /** Which takes which is the answer itself. */
+    [Fact]
+    public async Task CheckFitHasNoAnswerWithoutTheConnections()
+    {
+        Part("holder", "C6-DCLNL");
+        Part("insert", "CNMG 120408");
+        _api.Fail[nameof(IToolsApi.GetAcceptsAmong)] = new HttpRequestException("reset");
+
+        Assert.Equal("ERROR: tools.encycam.com did not answer: reset", await Tools().CheckFit([G("holder"), G("insert")]));
     }
 
     /** The site counts no connection for an id it does not know either. That is a wrong id, not a silent maker. */
@@ -380,7 +421,8 @@ public class ComponentToolsTests : IDisposable
         Part("chuck", "ER32 chuck");
         _api.Counts[G("gone")] = new CompatCounts(0, 0, Connected: false);
 
-        Assert.Equal($"Not found: {G("gone")} - the id is wrong or it is in a catalogue this account cannot see",
+        Assert.Equal($"{OnlyOne}ER32 chuck [id {G("chuck")}]" + Environment.NewLine
+            + $"Not found: {G("gone")} - the id is wrong or it is in a catalogue this account cannot see",
             await Tools().CheckFit([G("chuck"), G("gone")]));
     }
 

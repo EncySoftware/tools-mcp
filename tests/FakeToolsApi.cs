@@ -159,8 +159,10 @@ internal sealed class FakeToolsApi : IToolsApi
     public Task<ComponentDetail?> GetComponent(string id, string token)
     {
         Saw(nameof(GetComponent), token);
-        return Task.FromResult(Components.GetValueOrDefault(id));
+        return Lost.TryGetValue(id, out var e) ? Task.FromException<ComponentDetail?>(e) : Task.FromResult(Components.GetValueOrDefault(id));
     }
+    /** An id → the refusal, or the lost connection, that the question what it names ends in. */
+    public Dictionary<string, Exception> Lost { get; } = new();
 
     public Task<Compat?> GetCompat(string id, string token)
     {

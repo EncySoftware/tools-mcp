@@ -205,8 +205,9 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             if (componentIds.Length is < 2 or > MaxFitIds) return $"ERROR: check_fit takes 2 to {MaxFitIds} component ids";
             var (ids, bad) = Ids.All(componentIds);
             if (bad != null) return Ids.NotAComponent(bad);
-            var names = await NamesOf(ids, token);
             var takes = await api.GetAcceptsAmong(ids, token);
+            var names = await NamesOf(ids, token);
+            var counts = await WorkflowTools.TryGetCounts(api, ids, token);
             var reply = new StringBuilder();
             var fitting = new HashSet<string>();
             foreach (var (holder, taken) in takes)
@@ -217,21 +218,28 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
                     fitting.Add(part);
                 }
             // The site finds nothing that holds a part without a published connection, whatever holds it: only the
-            // others are judged, and only against each other.
-            var unpublished = await WorkflowTools.Unpublished(api, ids, token);
+            // others are judged, and only against each other. It counts none for an id it does not know either, so
+            // where the question what an id names got no answer, only a pair or a connection shows that there is a part.
+            bool? Publishes(string id) => counts != null && counts.TryGetValue(id, out var n) ? n.Connected : null;
             var asked = ids.Distinct().ToList();
-            var gone = asked.Where(i => names[i] == null).ToList();
-            var unknown = asked.Where(i => names[i] != null && unpublished.Contains(i)).ToList();
-            var judged = asked.Except(gone).Except(unknown).ToList();
+            var gone = asked.Where(i => names.TryGetValue(i, out var name) && name == null).ToList();
+            var judged = asked.Except(gone).Where(i => Publishes(i) == true).ToList();
+            var unknown = asked.Except(gone).Where(i => Publishes(i) == false && (names.ContainsKey(i) || fitting.Contains(i))).ToList();
             var alone = judged.Where(i => !fitting.Contains(i)).ToList();
-            string Listed(IEnumerable<string> of) => string.Join(", ", of.Select(i => $"{names[i]} [id {i}]"));
+            var open = asked.Except(gone).Except(judged).Except(unknown).Where(i => !fitting.Contains(i)).ToList();
+            string Listed(IEnumerable<string> of) => string.Join(", ", of.Select(i => $"{names.GetValueOrDefault(i)} [id {i}]".TrimStart()));
             if (fitting.Count == 0 && judged.Count == asked.Count)
                 reply.AppendLine("None of these fits another by their published connections.");
             if (alone.Count > 0 && judged.Count > 1)
                 reply.AppendLine("Fit with none of the others by their published connections: " + Listed(alone));
+            else if (alone.Count > 0 && asked.Count > 1)
+                reply.AppendLine("Only this one is known to publish its interface, so whether it goes with one of the others is not known: "
+                                 + Listed(alone));
             if (unknown.Count > 0)
                 reply.AppendLine("Interface not published, so whether one of the others holds it is not known: "
                                  + $"{Listed(unknown)}. {WorkflowTools.HolderBySize}.");
+            if (open.Count > 0)
+                reply.AppendLine($"No answer from the site, so whether it goes with one of the others is not known: {Listed(open)}. Ask check_fit again.");
             if (gone.Count > 0) reply.AppendLine($"Not found: {string.Join(", ", gone)} - {WrongOrClosed}");
             return reply.ToString().TrimEnd();
         });
@@ -290,16 +298,17 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
     private static string Text(JsonNode? value) =>
         value is JsonValue v && v.TryGetValue<string>(out var s) ? s : value?.ToJsonString() ?? "";
 
-    /** The names of the ids, eight lookups at a time; null for an id that names nothing. */
+    /** The names of the ids, eight lookups at a time: null for an id that names nothing, and no entry where the site did not answer. */
     private async Task<Dictionary<string, string?>> NamesOf(IReadOnlyList<string> ids, string token)
     {
         using var gate = new SemaphoreSlim(8);
         var lookups = ids.Distinct().Select(async id =>
         {
             await gate.WaitAsync();
-            try { return (id, name: (await api.GetComponent(id, token))?.Component.Name); }
+            try { return (id, name: (await api.GetComponent(id, token))?.Component.Name, answered: true); }
+            catch (Exception e) when (e is ToolsHttpException or HttpRequestException or TaskCanceledException) { return (id, name: null, answered: false); }
             finally { gate.Release(); }
         });
-        return (await Task.WhenAll(lookups)).ToDictionary(x => x.id, x => x.name);
+        return (await Task.WhenAll(lookups)).Where(x => x.answered).ToDictionary(x => x.id, x => x.name);
     }
 }
