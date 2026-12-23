@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using ModelContextProtocol.Server;
 
 namespace ToolsMcp;
@@ -19,6 +20,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
     private const int MaxCandidates = 5;
     private const string NotSearched = "not_searched";
     private const int MaxArticleLength = 120;
+    private static readonly string TooManyArticles = $"ERROR: bulk_lookup_articles takes at most {MaxBulkArticles} articles per call (got more than {MaxBulkArticles}); split into batches of {MaxBulkArticles}";
     internal const int MaxPage = 100;
     private const double MaxToleranceMm = 2;
 
@@ -143,7 +145,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         "apart, for another call with these only.")]
     public Task<string> BulkLookupArticles(
         [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list. " +
-            "An article with a comma of its own goes in double quotes.")]
+            "A string with commas is looked up as one article first, and read as a list where the catalogue has none of that name. " +
+            "In a list, an article with a comma of its own goes in double quotes.")]
         string[] articles, CancellationToken cancellationToken = default) => BulkLookup(articles, Clock.GetUtcNow() + LookupLimit, cancellationToken);
 
     /** Until when the reply has to be there. The sign-in may have to be renewed first, and the client waits for that too. */
@@ -154,7 +157,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (normalized.Count == 0)
                 return "ERROR: provide at least one article number";
             if (normalized.Count > MaxBulkArticles)
-                return $"ERROR: bulk_lookup_articles takes at most {MaxBulkArticles} articles per call (got more than {MaxBulkArticles}); split into batches of {MaxBulkArticles}";
+                return TooManyArticles;
             // The catalogue truncates longer articles, which could resolve to a different part.
             if (normalized.Any(article => article.Length > MaxArticleLength))
                 return $"ERROR: each article number must be at most {MaxArticleLength} characters long";
@@ -162,89 +165,67 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (Clock.GetUtcNow() >= until)
                 return $"ERROR: the sign-in alone took the {LookupSeconds} seconds that one call has, so nothing was looked for. Call bulk_lookup_articles again.";
 
-            JsonObject data;
-            try { data = await Ask(normalized, until, token, cancellationToken); }
+            var rows = new List<JsonObject>();
+            try
+            {
+                // One request holds the list and all else that its commas can mean, where it takes that many. The list comes
+                // first: of the inexact names in a request the site looks for no more than the first.
+                foreach (string[] names in normalized.Concat(NamesToAsk(articles)).Distinct(StringComparer.OrdinalIgnoreCase).Chunk(MaxBulkArticles))
+                    rows.AddRange(RowsOf(await Ask(names, until, token, cancellationToken)));
+            }
             catch (TimeoutException)
             {
                 return $"ERROR: no answer within {LookupSeconds} seconds: "
                        + (normalized.Count == 1 ? "the article is still open. Call bulk_lookup_articles again in a minute."
                            : $"all {normalized.Count} articles are still open. Call bulk_lookup_articles again with fewer of them at a time.");
             }
+            // An ambiguous one is known too: several makers have an article of exactly that name.
+            var known = rows.Where(r => StatusOf(r) is "exact" or "matched" or "ambiguous").Select(ArticleOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            normalized = NormalizeArticles(articles, known.Contains);
+            bool takenApart = TextsOf(articles).Any(text => text.Articles(known.Contains).Skip(1).Any());
+            if (normalized.Count > MaxBulkArticles)
+                return TooManyArticles;
+            // What was asked for only to read the commas is no article of the list.
+            rows = [.. normalized.Select(article => rows.Find(r => ArticleOf(r).Equals(article, StringComparison.OrdinalIgnoreCase))).OfType<JsonObject>()];
+            string? whyNotSearched = await LookForTheRest(rows, until, token, cancellationToken);
+
             var exact = new List<(string Article, JsonObject Comp)>();
             var ambiguous = new List<(string Article, List<JsonObject> Matches)>();
             var unmatched = new List<string>();
             var notSearched = new List<string>();
-            string? whyNotSearched = null;
 
-            if (Arr(data, "results", "items") is { } results)
+            foreach (var row in rows)
             {
-                var rows = ObjectsOf(results);
-                whyNotSearched = await LookForTheRest(rows, until, token, cancellationToken);
-                foreach (var row in rows)
-                {
-                    string article = ArticleOf(row);
-                    string status = StatusOf(row);
-                    var comp = Obj(row, "component", "match");
-                    var cands = ObjectsOf(Arr(row, "matches", "candidates", "components", "items"));
+                string article = ArticleOf(row);
+                string status = StatusOf(row);
+                var comp = Obj(row, "component", "match");
+                var cands = ObjectsOf(Arr(row, "matches", "candidates", "components", "items"));
 
-                    if (status == NotSearched) notSearched.Add(article);
-                    else if (status is "exact" or "matched" || (status == "" && comp != null && cands.Count <= 1))
-                    {
-                        if (cands.Count > 1) ambiguous.Add((article, cands));
-                        else if (comp != null) exact.Add((article, comp));
-                        else if (cands.Count == 1) exact.Add((article, cands[0]));
-                        else unmatched.Add(article);
-                    }
-                    else if (status is "ambiguous" or "partial" or "multiple" || cands.Count > 1 || (status == "" && cands.Count == 1))
-                    {
-                        if (cands.Count > 0) ambiguous.Add((article, cands));
-                        else if (comp != null) ambiguous.Add((article, [comp]));
-                        else unmatched.Add(article);
-                    }
-                    else
-                    {
-                        unmatched.Add(article);
-                    }
-                }
-            }
-            else
-            {
-                if (Arr(data, "exact", "matched", "matches") is { } exactArr)
+                if (status == NotSearched) notSearched.Add(article);
+                else if (status is "exact" or "matched" || (status == "" && comp != null && cands.Count <= 1))
                 {
-                    foreach (var node in exactArr)
-                    {
-                        if (node is not JsonObject row) continue;
-                        string article = Str(row, "article", "query", "input") ?? Str(row, "name") ?? "";
-                        var comp = Obj(row, "component") ?? row;
-                        exact.Add((article, comp));
-                    }
+                    if (cands.Count > 1) ambiguous.Add((article, cands));
+                    else if (comp != null) exact.Add((article, comp));
+                    else if (cands.Count == 1) exact.Add((article, cands[0]));
+                    else unmatched.Add(article);
                 }
-
-                if (Arr(data, "ambiguous", "partial", "multiple") is { } ambArr)
+                else if (status is "ambiguous" or "partial" or "multiple" || cands.Count > 1 || (status == "" && cands.Count == 1))
                 {
-                    foreach (var node in ambArr)
-                    {
-                        if (node is not JsonObject row) continue;
-                        string article = Str(row, "article", "query", "input") ?? "";
-                        var cands = ObjectsOf(Arr(row, "matches", "candidates", "components", "items"));
-                        if (cands.Count == 0 && Obj(row, "component") is { } single) cands.Add(single);
-                        ambiguous.Add((article, cands));
-                    }
+                    if (cands.Count > 0) ambiguous.Add((article, cands));
+                    else if (comp != null) ambiguous.Add((article, [comp]));
+                    else unmatched.Add(article);
                 }
-
-                if (Arr(data, "unmatched", "notFound", "missing") is { } unmArr)
+                else
                 {
-                    foreach (var node in unmArr)
-                    {
-                        string? a = node is JsonObject o ? Str(o, "article", "query", "input") : StrNode(node);
-                        if (!string.IsNullOrWhiteSpace(a)) unmatched.Add(a);
-                    }
+                    unmatched.Add(article);
                 }
             }
 
             var reply = new StringBuilder();
             reply.AppendLine($"Bulk lookup: {normalized.Count} queried — {exact.Count} exact, {ambiguous.Count} ambiguous/partial, {unmatched.Count} unmatched"
                              + (notSearched.Count > 0 ? $", {notSearched.Count} not searched." : "."));
+            if (takenApart)
+                reply.AppendLine("The commas were read as separators: an article with a comma of its own goes in double quotes.");
 
             if (exact.Count > 0)
             {
@@ -307,15 +288,6 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
      */
     private async Task<string?> LookForTheRest(List<JsonObject> rows, DateTimeOffset until, string token, CancellationToken cancellationToken)
     {
-        // An older site answered "not_found" for these as well. There the place in the list tells: it looked for the
-        // first 15 that are no exact match, and for none after them.
-        if (rows.All(r => StatusOf(r) != NotSearched))
-        {
-            int inexact = 0;
-            foreach (var row in rows.Where(r => StatusOf(r) is not ("exact" or "ambiguous")))
-                if (++inexact > MaxInexactPerRequest && StatusOf(row) == "not_found") row["status"] = NotSearched;
-        }
-
         var places = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < rows.Count; i++) places.TryAdd(ArticleOf(rows[i]), i);
         foreach (string[] batch in rows.Where(r => StatusOf(r) == NotSearched).Select(ArticleOf).ToList().Chunk(MaxInexactPerRequest))
@@ -331,6 +303,39 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         }
         return null;
     }
+
+    /** The rows of an answer. An older form of it has a list for each status instead. */
+    private static List<JsonObject> RowsOf(JsonObject answer)
+    {
+        var rows = ObjectsOf(Arr(answer, "results", "items"));
+        foreach (var row in ObjectsOf(Arr(answer, "exact", "matched", "matches")))
+            rows.Add(Row(Str(row, "article", "query", "input") ?? Str(row, "name"), "exact", [Obj(row, "component") ?? row]));
+        foreach (var row in ObjectsOf(Arr(answer, "ambiguous", "partial", "multiple")))
+        {
+            var found = ObjectsOf(Arr(row, "matches", "candidates", "components", "items"));
+            if (found.Count == 0 && Obj(row, "component") is { } single) found.Add(single);
+            rows.Add(Row(ArticleOf(row), "partial", found));
+        }
+        foreach (var node in Arr(answer, "unmatched", "notFound", "missing") ?? [])
+            rows.Add(Row(node is JsonObject row ? ArticleOf(row) : StrNode(node), "not_found", []));
+
+        // An older site answered "not_found" also for what it did not look for. There the place in the request tells: it
+        // looked for the first 15 that are no exact match, and for none after them.
+        if (rows.All(r => StatusOf(r) != NotSearched))
+        {
+            int inexact = 0;
+            foreach (var row in rows.Where(r => StatusOf(r) is not ("exact" or "ambiguous")))
+                if (++inexact > MaxInexactPerRequest && StatusOf(row) == "not_found") row["status"] = NotSearched;
+        }
+        return rows;
+    }
+
+    private static JsonObject Row(string? article, string status, IEnumerable<JsonObject> found) => new()
+    {
+        ["query"] = article,
+        ["status"] = status,
+        ["candidates"] = new JsonArray([.. found.Select(c => c.DeepClone())])
+    };
 
     private static string ArticleOf(JsonObject row) => Str(row, "article", "query", "input") ?? "";
 
@@ -396,11 +401,17 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
 
     // ------------------------------------------------------------------ formatting & JSON helpers
 
-    internal static List<string> NormalizeArticles(IEnumerable<string>? raw)
+    /** The articles of a call, each once: by the names that the site knows, or as the text alone shows them. */
+    internal static List<string> NormalizeArticles(IEnumerable<string>? raw, Func<string, bool>? known = null) =>
+        [.. TextsOf(raw).SelectMany(text => text.Articles(known ?? (_ => false))).Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxBulkArticles + 1)];
+
+    /** Every name that the commas of a call leave open. The site cuts a longer one off, and what is left could be another article. */
+    internal static IEnumerable<string> NamesToAsk(IEnumerable<string>? raw) =>
+        TextsOf(raw).SelectMany(text => text.Names()).Where(name => name.Length is > 0 and <= MaxArticleLength);
+
+    private static IEnumerable<ArticleText> TextsOf(IEnumerable<string>? raw)
     {
-        var list = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (raw == null) return list;
+        if (raw == null) yield break;
 
         var entries = raw as IReadOnlyCollection<string> ?? raw.ToList();
         bool singleEntry = entries.Count <= 1;
@@ -411,28 +422,84 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             bool hasLineOrSemi = entry.IndexOfAny(['\r', '\n', ';']) >= 0;
             // Preserve a comma inside a JSON article, but accept an explicit list of numeric codes.
             bool numericList = entry.Contains(',') && entry.All(c => c == ',' || char.IsDigit(c) || char.IsWhiteSpace(c));
-            IEnumerable<string> pieces = singleEntry || hasLineOrSemi || numericList
-                ? EnumerateArticlePieces(entry)
-                : [entry];
-
-            foreach (string piece in pieces)
-            {
-                string cleaned = StripBalancedQuotes(piece.Trim()).Trim();
-                if (cleaned.Length > 0 && seen.Add(cleaned))
-                {
-                    list.Add(cleaned);
-                    if (list.Count > MaxBulkArticles)
-                        return list;
-                }
-            }
+            if (!singleEntry && !hasLineOrSemi && !numericList)
+                yield return new ArticleText(entry, isList: false);
+            else
+                foreach (string piece in EnumerateArticlePieces(entry))
+                    yield return new ArticleText(piece, isList: piece.AsSpan().TrimStart() is not ['"', ..]);
         }
-        return list;
     }
 
+    /**
+     * One article, or several with commas between them. A comma can belong to an article too, as in 50-1160-10,5, and the text
+     * does not always show it: 50 16 754,50 16 754 S are two. So the site is asked, and the longest name that it knows counts.
+     */
+    private sealed partial class ArticleText
+    {
+        /** No article in the catalogue has more commas. */
+        private const int MaxCommas = 3;
+
+        private readonly string _text;
+        /** Where an article may begin or end: the beginning of the text, the commas that can part two, and its end. */
+        private readonly int[] _cuts;
+        /** Where one ends as long as the site knows none: at the commas that do not look like decimal ones, and with the text. */
+        private readonly HashSet<int> _ends = [];
+
+        public ArticleText(string text, bool isList)
+        {
+            _text = text;
+            _cuts = [-1, .. isList ? Enumerable.Range(0, text.Length).Where(i => text[i] == ',' && !(LooksDecimal(i) && OnlyANumberFollows(i))) : [], text.Length];
+            for (int start = 0, end; start < Last; start = end)
+            {
+                for (end = start + 1; end < Last && LooksDecimal(_cuts[end]); end++) { }
+                // More of them in a row than an article has, or a longer text, are a list all the same.
+                bool isOne = end - start <= MaxCommas + 1 && Between(start, end).Length <= MaxArticleLength;
+                _ends.UnionWith(isOne ? [end] : Enumerable.Range(start + 1, end - start));
+            }
+        }
+
+        private int Last => _cuts.Length - 1;
+
+        private string Between(int start, int end) => StripBalancedQuotes(_text[(_cuts[start] + 1).._cuts[end]].Trim()).Trim();
+
+        private bool LooksDecimal(int comma) => IsEuropeanDecimalComma(_text, comma);
+
+        /** Whether only the rest of a number stands behind the comma: "65" of "4,65", "5 mm" of "7,5 mm". No article is a number of so few digits. */
+        private bool OnlyANumberFollows(int comma) => RestOfNumber().IsMatch(_text, comma + 1);
+
+        [GeneratedRegex(@"\G[0-9]{1,3}(?:\s*[x×]\s*[0-9]+)*\s*(?:mm|cm|um|µm|deg|in|°)?\s*(?:,|$)", RegexOptions.IgnoreCase)]
+        private static partial Regex RestOfNumber();
+
+        /** The cuts where an article from here on may end, the nearest first. The whole text may be one whatever its commas. */
+        private IEnumerable<int> EndsFrom(int start) =>
+            Enumerable.Range(start + 1, Math.Min(MaxCommas + 1, Last - start)).Concat(start == 0 && Last > MaxCommas + 1 ? [Last] : []);
+
+        /** The whole text, its pieces, and neighbours with a comma between them that can be a decimal one. */
+        public IEnumerable<string> Names() =>
+            from start in Enumerable.Range(0, Last)
+            from end in EndsFrom(start)
+            where (start == 0 && end == Last) || _cuts[(start + 1)..end].All(comma => LooksDecimal(comma) || OnlyANumberFollows(comma))
+            select Between(start, end);
+
+        public IEnumerable<string> Articles(Func<string, bool> known)
+        {
+            for (int start = 0, end; start < Last; start = end)
+            {
+                end = EndsFrom(start).LastOrDefault(e => known(Between(start, e)));
+                // None that begins here: it ends as the text shows, or where one begins that the site knows.
+                for (int next = start + 1; end == 0; next++)
+                    if (_ends.Contains(next) || EndsFrom(next).Any(e => known(Between(next, e)))) end = next;
+                if (Between(start, end) is { Length: > 0 } article) yield return article;
+            }
+        }
+    }
+
+    /** The parts of an entry that semicolons, line breaks and quotes set apart. In one without quotes the commas are still to be read. */
     private static IEnumerable<string> EnumerateArticlePieces(string entry)
     {
         int start = 0;
         bool inQuotes = false;
+        bool quoted = false;
         bool atFieldStart = true;
 
         for (int i = 0; i < entry.Length; i++)
@@ -457,7 +524,7 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
                 if (c == ' ' || c == '\t') continue;
                 if (c == '"')
                 {
-                    inQuotes = true;
+                    inQuotes = quoted = true;
                     atFieldStart = false;
                     continue;
                 }
@@ -465,12 +532,13 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             }
 
             bool isSplit = c is '\r' or '\n' or ';'
-                || (c == ',' && !IsEuropeanDecimalComma(entry, i));
+                || (c == ',' && (quoted || entry.AsSpan(i + 1).TrimStart(" \t") is ['"', ..]));
             if (isSplit)
             {
                 yield return entry[start..i];
                 start = i + 1;
                 atFieldStart = true;
+                quoted = false;
             }
         }
 

@@ -146,13 +146,13 @@ public class AdvancedCatalogueRegressionTests
      * The site as it answers a list: it looks for 15 inexact articles a request. The rest it calls "not_searched", and
      * used to call "not_found", as if it had looked.
      */
-    private static JsonObject SiteLookup(IReadOnlyList<string> articles, string beyondTheBudget)
+    private static JsonObject SiteLookup(IReadOnlyList<string> articles, string beyondTheBudget, params string[] catalogue)
     {
         int inexact = 0;
         var results = new JsonArray();
         foreach (string article in articles)
         {
-            string status = article.StartsWith("EXACT", StringComparison.Ordinal) ? "exact"
+            string status = article.StartsWith("EXACT", StringComparison.Ordinal) || catalogue.Contains(article) ? "exact"
                 : ++inexact > 15 ? beyondTheBudget
                 : article.StartsWith("NEAR", StringComparison.Ordinal) ? "partial" : "not_found";
             var found = new JsonArray();
@@ -212,7 +212,208 @@ public class AdvancedCatalogueRegressionTests
 
         Assert.EndsWith($"Not searched: {named} - the catalogue is busy with other requests right now. Call bulk_lookup_articles again with these only{keep}.", reply);
         await Tools().BulkLookupArticles([named]);
-        Assert.Equal(open, _api.LastBulkArticles);
+        Assert.Equal(open, _api.LastBulkArticles!.Take(open.Length)); // and the whole string after them, where it has no quotes
+    }
+
+    private void Catalogue(params string[] articles) => _api.BulkLookupFor = asked => SiteLookup(asked, "not_searched", articles);
+
+    private const string TakenApart = "The commas were read as separators: an article with a comma of its own goes in double quotes.";
+
+    /**
+     * "50-1160-10,5" is a reamer of 10.5 mm and "50-1160-10" one of 10 mm. Read as a list, the first named the second, with
+     * its id for the library.
+     */
+    [Theory]
+    [InlineData("50-1160-10,5", "50-1160-10")]
+    [InlineData("300.45.119,0", "300.45.119")]
+    [InlineData("122306 4,65", "122306 4")]
+    [InlineData("321 M 3,5 19", "321 M 3")]
+    [InlineData("Heavy Duty Shrink Chuck, DIN ISO 7388-1, SK50 · 50.440.16.6", "DIN ISO 7388-1")]
+    public async Task AnArticleWithCommasIsFoundWithoutQuotes(string article, string part)
+    {
+        Catalogue(article, part);
+
+        string reply = await Tools().BulkLookupArticles([article]);
+
+        Assert.Contains("1 queried — 1 exact, 0 ambiguous/partial, 0 unmatched.", reply);
+        Assert.EndsWith($"(ready for add_to_library): {G(article)}", reply);
+        Assert.DoesNotContain(G(part), reply);
+        Assert.DoesNotContain("quotes", reply);
+        Assert.Single(_api.BulkRequests);
+    }
+
+    /** Where several makers have an article of the name, the site calls it ambiguous. It knows it all the same. */
+    [Fact]
+    public async Task AnArticleOfSeveralMakersIsNotTakenApartEither()
+    {
+        _api.BulkLookupFor = asked =>
+        {
+            var answer = SiteLookup(asked, "not_searched", "50-1160-10,5", "50-1160-10");
+            var row = answer["results"]!.AsArray().Single(r => (string)r!["query"]! == "50-1160-10,5")!;
+            row["status"] = "ambiguous";
+            row["candidates"]!.AsArray().Add(new JsonObject { ["id"] = G("other maker"), ["name"] = "50-1160-10,5" });
+            return answer;
+        };
+
+        string reply = await Tools().BulkLookupArticles(["50-1160-10,5"]);
+
+        Assert.Contains("1 queried — 0 exact, 1 ambiguous/partial, 0 unmatched.", reply);
+        Assert.Contains("50-1160-10,5 (2 candidates)", reply);
+        Assert.DoesNotContain("quotes", reply);
+    }
+
+    /** The text of some of these looks like one article with a decimal comma. The site has none of that name, and has both parts. */
+    [Theory]
+    [InlineData("50 16 754", "50 16 754 S", ",")]
+    [InlineData("390.272-50 80 027", "390.58-50 80 040", ",")]
+    [InlineData("300 CM 3", "300 CM 4", ",")]
+    [InlineData("12212", "12213", ",")]
+    [InlineData("CNMG 120408", "DNMG 150608", ", ")]
+    public async Task AStringThatIsNoArticleIsReadAsAList(string first, string second, string comma)
+    {
+        Catalogue(first, second);
+
+        string reply = await Tools().BulkLookupArticles([first + comma + second]);
+
+        Assert.Contains("2 queried — 2 exact, 0 ambiguous/partial, 0 unmatched.", reply);
+        Assert.Contains(TakenApart, reply);
+        Assert.EndsWith($"(ready for add_to_library): {G(first)}, {G(second)}", reply);
+        Assert.Single(_api.BulkRequests);
+    }
+
+    /** One part that the site has is enough to know the string for a list. */
+    [Theory]
+    [InlineData("50 16 754,50 16 999 S", "50 16 754", "50 16 999 S")]
+    [InlineData("50 16 999,50 16 754 S", "50 16 754 S", "50 16 999")]
+    public async Task AnUnknownArticleInAListDoesNotHideTheKnownOne(string list, string known, string unknown)
+    {
+        Catalogue(known);
+
+        string reply = await Tools().BulkLookupArticles([list]);
+
+        Assert.Contains("2 queried — 1 exact, 0 ambiguous/partial, 1 unmatched.", reply);
+        Assert.Contains($"  - {known} -> ", reply);
+        Assert.Contains($"Unmatched: {unknown}", reply);
+        Assert.Contains(TakenApart, reply);
+    }
+
+    /** "122306 4" is a drill of 4 mm. Who asks for one of 4.66 mm is not to get it, and no article is a bare "66". */
+    [Theory]
+    [InlineData("122306 4,66")]
+    [InlineData("122306 4,66 mm")]
+    [InlineData("122306 4,66x100")]
+    public async Task ASizeThatTheSiteDoesNotHaveIsNotCutToAnother(string article)
+    {
+        Catalogue("122306 4");
+
+        string reply = await Tools().BulkLookupArticles([article]);
+
+        Assert.Contains("1 queried — 0 exact, 0 ambiguous/partial, 1 unmatched.", reply);
+        Assert.Contains($"Unmatched: {article}", reply);
+        Assert.DoesNotContain("quotes", reply);
+    }
+
+    /** Between others, too, a comma belongs to the article that the site has with it. */
+    [Theory]
+    [InlineData("50-1160-10,5,CNMG 120408", "50-1160-10", "50-1160-10,5", "CNMG 120408")]
+    [InlineData("122306 4,65,201308 1,8", "122306 4", "122306 4,65", "201308 1,8")]
+    [InlineData("520 M 18 1,5 25,520 M 20 1,5", "520 M 18 1", "520 M 18 1,5 25", "520 M 20 1,5")]
+    [InlineData("\"A,B\", 50-1160-10,5", "50-1160-10", "A,B", "50-1160-10,5")]
+    [InlineData("50-1160-10,5; 300.45.119,0", "50-1160-10", "50-1160-10,5", "300.45.119,0")]
+    public async Task InAListTheLongestNameThatTheSiteHasCounts(string list, string part, string first, string second)
+    {
+        Catalogue(part, first, second);
+
+        string reply = await Tools().BulkLookupArticles([list]);
+
+        Assert.Contains("2 queried — 2 exact, 0 ambiguous/partial, 0 unmatched.", reply);
+        Assert.EndsWith($"(ready for add_to_library): {G(first)}, {G(second)}", reply);
+        Assert.Single(_api.BulkRequests);
+    }
+
+    /** What is asked for only to read the commas is no article of the list: it is not named, nor looked for a second time. */
+    [Theory]
+    [InlineData("not_searched")]
+    [InlineData("not_found")]
+    public async Task TheOtherReadingsOfAListAreNotReported(string beyondTheBudget)
+    {
+        _api.BulkLookupFor = asked => SiteLookup(asked, beyondTheBudget);
+        string[] articles = [.. Enumerable.Range(1, 16).Select(i => $"G-{i}")];
+
+        string reply = await Tools().BulkLookupArticles([string.Join(", ", articles)]);
+
+        Assert.Contains("16 queried — 0 exact, 0 ambiguous/partial, 16 unmatched.", reply);
+        Assert.Contains("Unmatched: " + string.Join(", ", articles), reply);
+        // the 15 that a request looks for are articles of the list
+        Assert.Equal(["G-16"], _api.BulkRequests.Skip(1).Single());
+    }
+
+    /** By the text every comma of these is a decimal one, and the whole one name: too long for the site, or with more commas than any article has. */
+    [Theory]
+    [InlineData("390.272-50 80 ", 10)]
+    [InlineData("50 16 ", 5)]
+    [InlineData("390 HOLDER WITH A LONG NAME OF ITS OWN ", 4)]
+    public async Task ManySuchCommasInARowAreAList(string code, int count)
+    {
+        string[] articles = [.. Enumerable.Range(100, count).Select(i => code + i)];
+        Catalogue(articles[2..]);
+
+        string reply = await Tools().BulkLookupArticles([string.Join(",", articles)]);
+
+        Assert.Contains($"{count} queried — {count - 2} exact, 0 ambiguous/partial, 2 unmatched.", reply);
+        Assert.Contains($"Unmatched: {articles[0]}, {articles[1]}", reply);
+    }
+
+    /** The site cuts a name off at 120 characters, and what is left could be another article. */
+    [Fact]
+    public async Task ALongListIsNotSentAsOneName()
+    {
+        string[] articles = [.. Enumerable.Range(1, 40).Select(i => $"R390-{i}")];
+        Catalogue(articles);
+
+        string reply = await Tools().BulkLookupArticles([string.Join(",", articles)]);
+
+        Assert.Contains("40 queried — 40 exact", reply);
+        Assert.Equal(articles, _api.BulkRequests.Single());
+    }
+
+    /** A request takes 200 names. Where the readings are more, none is chosen before the site has answered for all. */
+    [Fact]
+    public async Task AListWithMoreReadingsThanARequestTakesIsReadByAllOfThem()
+    {
+        string[] articles = [.. Enumerable.Range(100, 100).Select(i => $"50-{i}-10,5")];
+        Catalogue([.. articles, .. articles.Select(a => a[..^2])]);
+
+        string reply = await Tools().BulkLookupArticles([string.Join(",", articles)]);
+
+        Assert.Contains("100 queried — 100 exact, 0 ambiguous/partial, 0 unmatched.", reply);
+        Assert.EndsWith("(ready for add_to_library): " + string.Join(", ", articles.Select(G)), reply);
+        Assert.Equal([200, 1], _api.BulkRequests.Select(request => request.Count));
+    }
+
+    /** By their text these are 101 articles, and by what the site has 202. */
+    [Fact]
+    public async Task TheLimitCountsTheArticlesAsTheyWereRead()
+    {
+        string[] articles = [.. Enumerable.Range(100, 101).SelectMany(i => new[] { $"50 {i} 754", $"50 {i} S" })];
+        Catalogue(articles);
+
+        string reply = await Tools().BulkLookupArticles([string.Join(";", articles.Chunk(2).Select(pair => string.Join(",", pair)))]);
+
+        Assert.StartsWith("ERROR: bulk_lookup_articles takes at most 200 articles per call", reply);
+    }
+
+    [Theory]
+    [InlineData("12212", "12213")]
+    [InlineData("12212;12213")]
+    [InlineData("12212\n12213")]
+    [InlineData("\"12212\",\"12213\"")]
+    public async Task AListWithoutDoubtfulCommasNeedsNoWordAboutThem(params string[] list)
+    {
+        Catalogue("12212", "12213");
+        string reply = await Tools().BulkLookupArticles(list);
+        Assert.Contains("2 queried — 2 exact", reply);
+        Assert.DoesNotContain("quotes", reply);
     }
 
     /** The site's answer to the list it was last asked for. */

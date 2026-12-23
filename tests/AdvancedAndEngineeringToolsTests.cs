@@ -224,7 +224,7 @@ public class AdvancedAndEngineeringToolsTests
 
         string reply = await Advanced().BulkLookupArticles(["CNMG 120408, 12212\nGHOST-999; Drill 7,5mm", "CNMG 120408"]);
 
-        Assert.Equal(["CNMG 120408", "12212", "GHOST-999", "Drill 7,5mm"], _api.LastBulkArticles);
+        Assert.Equal(["CNMG 120408", "12212", "GHOST-999", "Drill 7,5mm", "CNMG 120408, 12212"], _api.LastBulkArticles);
         Assert.Contains("4 queried — 1 exact, 1 ambiguous/partial, 2 unmatched", reply);
         Assert.Contains($"CNMG 120408 -> CNMG 120408-PM 4325 [id {id1}]", reply);
         Assert.Contains("12212 (2 candidates)", reply);
@@ -256,7 +256,7 @@ public class AdvancedAndEngineeringToolsTests
 
         // Numeric CSV splitting + European decimal comma preservation + surrounding quote stripping
         string reply = await Advanced().BulkLookupArticles(["\"12212\",12213,12214,Ø10,5"]);
-        Assert.Equal(["12212", "12213", "12214", "Ø10,5"], _api.LastBulkArticles);
+        Assert.Equal(["12212", "12213", "12214", "Ø10,5", "12213,12214,Ø10,5"], _api.LastBulkArticles);
         Assert.Contains("4 queried — 1 exact, 2 ambiguous/partial, 1 unmatched", reply);
         Assert.Contains($"12212 -> 12212 End Mill [id {id1}]", reply);
         Assert.Contains("12213 (2 candidates)", reply);
@@ -360,7 +360,7 @@ public class AdvancedAndEngineeringToolsTests
             ]}
             """)!.AsObject();
         string reply = await Advanced().BulkLookupArticles(["cnmg", "CNMG", "12212,12213"]);
-        Assert.Equal(["cnmg", "12212", "12213"], _api.LastBulkArticles);
+        Assert.Equal(["cnmg", "12212", "12213", "12212,12213"], _api.LastBulkArticles);
         Assert.Contains("3 queried — 3 exact", reply);
         Assert.Contains("cannot be added to a library", reply);
         Assert.EndsWith($"Exact component IDs (ready for add_to_library): {id}", reply);
