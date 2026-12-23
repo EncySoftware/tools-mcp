@@ -300,7 +300,20 @@ public class LibraryToolsTests : IDisposable
 
         string reply = await Tools().ExportLibrary(G("L1"), folder: _folder);
 
-        Assert.Contains($"Shelf.mKit. {said} ", reply);
+        Assert.Contains($"Shelf.mKit. {said} Import", reply);
+        // a part that is still in the catalogue can be left out too, and is counted apart
+        _api.KitLeftOut = new LeftOut(1, "Special arbor 22: no connection published");
+        Assert.Contains($".mKit. {said} 1 more part is not in the file: Special arbor 22: no connection published. Import",
+            await Tools().ExportLibrary(G("L1"), folder: _folder));
+    }
+
+    [Fact]
+    public async Task ExportNamesAPartThatIsInTheCatalogueAndNotInTheFile()
+    {
+        _api.Libraries[G("L1")] = Lib(G("L1"), "Shelf", Item(G("c0"), "Drill", true), Item(G("c1"), "Special arbor 22", true));
+        _api.KitLeftOut = new LeftOut(1, "Special arbor 22: no connection published");
+        Assert.Contains("Shelf.mKit. 1 part is not in the file: Special arbor 22: no connection published. Import",
+            await Tools().ExportLibrary(G("L1"), folder: _folder));
     }
 
     [Fact]

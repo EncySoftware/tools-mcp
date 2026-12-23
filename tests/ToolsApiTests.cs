@@ -216,7 +216,7 @@ public class ToolsApiTests
             .OnContent("GET", "/api/kits/mills/download", () => new Unsized(3000));
         var api = new ToolsApi(new HttpClient(stub), "https://tools.test/api") { MaxFile = MB };
 
-        Assert.Equal(Enumerable.Range(0, 1000).Select(i => (byte)i), (await api.BuildKit("Mills", ["c1"], [], "t")).Bytes);
+        Assert.Equal(Enumerable.Range(0, 1000).Select(i => (byte)i), (await api.BuildKit("Mills", ["c1"], [], "t")).File.Bytes);
         Assert.Equal(3000, (await api.DownloadKit("mills", "t")).Bytes.Length);
     }
 
@@ -325,6 +325,27 @@ public class ToolsApiTests
         Assert.Equal(missing, (await StubHandler.Api(stub).ExportLibrary("L1", "t")).Missing);
     }
 
+    /** A part can be in the catalogue and yet not in the kit. The site counts those and gives the reasons, percent-encoded: names are in any script. */
+    [Theory]
+    [InlineData("/api/pull")]
+    [InlineData("/api/me/libraries/L1/pull")]
+    public async Task AKitSaysWhichPartsAreNotInItAndWhy(string path)
+    {
+        async Task<LeftOut?> Left(params (string Name, string Value)[] headers)
+        {
+            var stub = new StubHandler().On("POST", path, HttpStatusCode.OK, "kit", "attachment; filename=\"K.mKit\"", "application/octet-stream",
+                headers.ToDictionary(h => h.Name, h => h.Value));
+            var api = StubHandler.Api(stub);
+            return path == "/api/pull" ? (await api.BuildKit("K", ["c1"], [], "t")).LeftOut : (await api.ExportLibrary("L1", "t")).LeftOut;
+        }
+        const string why = "Фреза Ø50, 45°: no shank published; ER32 100%: no bore";
+
+        Assert.Equal(new LeftOut(2, why), await Left(("X-Left-Out", "2"), ("X-Left-Out-Why", Uri.EscapeDataString(why))));
+        Assert.Equal(new LeftOut(2, null), await Left(("X-Left-Out", "2")));
+        Assert.Equal(new LeftOut(0, null), await Left(("X-Left-Out", "0")));
+        Assert.Null(await Left()); // an older site
+    }
+
     /** A GTC package says how many of the picks had no place in it: our own parts, a supplier's row with no class. */
     [Fact]
     public async Task AGtcPackageSaysHowManyPicksWereLeftOut()
@@ -412,7 +433,7 @@ public class ToolsApiTests
 
         var file = path["/api/".Length..] switch
         {
-            "pull" => await api.BuildKit("Mills", ["c1"], [], "t"),
+            "pull" => (await api.BuildKit("Mills", ["c1"], [], "t")).File,
             "custom-tool" => await api.BuildCustomTool(new CustomTool("Drill", 8, 70), "t"),
             "me/libraries/L1/pull" => (await api.ExportLibrary("L1", "t")).File,
             "me/libraries/L1/tools.tom" => (await api.ExportToolList("L1", "t")).File,

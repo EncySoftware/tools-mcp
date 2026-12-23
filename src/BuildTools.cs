@@ -74,10 +74,20 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
             var (ids, bad) = Ids.All(componentIds);
             if (bad != null) return Ids.NotAComponent(bad);
             var custom = (customTools ?? []).Select(t => t.ToCustomTool()).ToList();
-            var file = await api.BuildKit(name, ids, custom, token);
-            return $"{_files.Deliver(file, folder)} - {ids.Count} components and {custom.Count} custom tools. "
-                   + ImportHint;
+            var kit = await api.BuildKit(name, ids, custom, token);
+            string leftOut = NotInTheFile(kit.LeftOut);
+            return $"{_files.Deliver(kit.File, folder)} - {ids.Count} components and {custom.Count} custom tools"
+                   + (leftOut.Length > 0 ? " asked for. " : ". ") + leftOut + ImportHint;
         });
+
+    /** The parts that are missing from a kit, the first of them by name and reason; nothing where all are in it, or the site does not say. */
+    internal static string NotInTheFile(LeftOut? left, bool more = false)
+    {
+        if (left is not { Count: > 0 and var count }) return "";
+        string said = $"{count} {(more ? "more " : "")}{(count == 1 ? "part is" : "parts are")} not in the file";
+        string why = left.Why?.Trim().TrimEnd('.') ?? "";
+        return said + (why.Length == 0 ? ". " : why.Split("; ").Length < count ? $": {why}; … " : $": {why}. ");
+    }
 
     internal const string GtcHint = "Import in ENCY advanced tools mode with Equipment → Load GTC, or use local import_project_gtc.";
 

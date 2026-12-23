@@ -27,6 +27,26 @@ public class BuildToolsTests : IDisposable
         Assert.Equal(new CustomTool("drill", 7.3, 90), _api.LastBuild.Value.Custom.Single());
     }
 
+    /** "Import it" was all the reply said, and in ENCY a holder was missing. Its reason is what the person can act on. */
+    [Theory]
+    [InlineData(1, "Special arbor 22: no connection published", "1 part is not in the file: Special arbor 22: no connection published.")]
+    [InlineData(2, "Special arbor 22: no bore; Fräser 12: no shank.", "2 parts are not in the file: Special arbor 22: no bore; Fräser 12: no shank.")]
+    [InlineData(5, "Special arbor 22: no bore; Fräser 12: no shank", "5 parts are not in the file: Special arbor 22: no bore; Fräser 12: no shank; …")]
+    [InlineData(5, null, "5 parts are not in the file.")]
+    public async Task AKitNamesThePartsThatAreNotInIt(int count, string? why, string said)
+    {
+        _api.KitLeftOut = new LeftOut(count, why);
+        string reply = await Tools().BuildKit("Turning", [G("c1"), G("c2"), G("c3"), G("c4"), G("c5")], [new CustomToolInput("drill", 7.3, 90)], folder: _folder);
+        Assert.Equal($"Saved: {Path.Combine(_folder, "Turning.mKit")} - 5 components and 1 custom tools asked for. {said} Import it into ENCY's tool library.", reply);
+    }
+
+    [Fact]
+    public async Task AKitWithAllItsPartsSaysNothingOfAny()
+    {
+        _api.KitLeftOut = new LeftOut(0, null);
+        Assert.EndsWith(" - 1 components and 0 custom tools. Import it into ENCY's tool library.", await Tools().BuildKit("Turning", [G("c1")], folder: _folder));
+    }
+
     /**
      * A socket's connections as a list, under the version 3 the site's kits declare, made two formats in one kit: on
      * 13.11 (SA-12) the nightly ENCY refused such a kit and every library with it. The site writes the one shape the

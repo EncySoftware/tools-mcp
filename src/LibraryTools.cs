@@ -325,7 +325,8 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
                 1 => "1 part is gone from the catalogue and is not in the file (show_library marks it). ",
                 var n => $"{n} parts are gone from the catalogue and are not in the file (show_library marks them). ",
             };
-            return $"{_files.Deliver(export.File, folder)}. {missing}" + BuildTools.ImportHint;
+            return $"{_files.Deliver(export.File, folder)}. {missing}{BuildTools.NotInTheFile(export.LeftOut, more: export.Missing > 0)}"
+                   + BuildTools.ImportHint;
         });
 
     /** The items to put in or take out, with every component id as the server spells it - or why there are none. */

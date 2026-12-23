@@ -63,8 +63,12 @@ public record Library(string Id, string Name, DateTimeOffset CreatedAt, DateTime
 public record LibrarySummary(string Id, string Name, int ItemCount, int MissingCount, DateTimeOffset UpdatedAt, bool Shared=false, string? Role=null);
 public record DownloadedFile(string FileName, byte[] Bytes);
 public record ToolListExport(DownloadedFile File, int? Exported, int? LeftOut);
+/// <summary>What of the parts asked for is not in a kit: how many, and the first of them as "name: reason; name: reason".</summary>
+public record LeftOut(int Count, string? Why);
+/// <summary>A kit. LeftOut is null from a site that does not say.</summary>
+public record KitExport(DownloadedFile File, LeftOut? LeftOut);
 /// <summary>A library as one kit. Missing: how many of its parts the catalogue no longer has, so the kit has not either.</summary>
-public record LibraryExport(DownloadedFile File, int? Missing);
+public record LibraryExport(DownloadedFile File, int? Missing, LeftOut? LeftOut = null);
 public record AssemblyPatch(string? Name, string? Number, string? Place, string? Spindle, double? GaugeLengthMm, ShelfSetup? Setup = null);
 public record CuttingRow(string Group, string? Hardness, IReadOnlyList<string> Numbers, double Vc, long Rpm,
     IReadOnlyDictionary<string,double> Fz, IReadOnlyDictionary<string,long> Vf);
@@ -111,7 +115,7 @@ public interface IToolsApi
     Task<AssemblyChain?> GetAssembly(string id, string? spindle, string token);
     Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> GetAcceptsAmong(IReadOnlyList<string> ids, string token);
     Task<DownloadedFile?> GetComponentFile(string id, ComponentFileKind kind, string token);
-    Task<DownloadedFile> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom, string token);
+    Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom, string token);
     Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token);
     Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token);
     Task<IReadOnlyList<LibrarySummary>> ListLibraries(string token);
@@ -262,9 +266,13 @@ public class ToolsApi : IToolsApi
         return await FileOf(response, "");
     }
 
-    public async Task<DownloadedFile> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom,
-                                              string token) =>
-        await FileOf(await SendForFile(HttpMethod.Post, "/pull", token, new { name, ids, custom }), name + ".mKit");
+    public async Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom,
+                                         string token)
+    {
+        var response = await SendForFile(HttpMethod.Post, "/pull", token, new { name, ids, custom });
+        var leftOut = NotInTheKit(response);
+        return new KitExport(await FileOf(response, name + ".mKit"), leftOut);
+    }
 
     /** The count comes as X-Left-Out, read before FileOf lets the answer go. */
     public async Task<GtcPackage> BuildGtcPackage(string name, IReadOnlyList<string> ids, string token)
@@ -323,7 +331,8 @@ public class ToolsApi : IToolsApi
     {
         var response = await SendForFile(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/pull", token, new { });
         int? missing = Count(response, "X-Missing");
-        return new LibraryExport(await FileOf(response, "Library.mKit"), missing);
+        var leftOut = NotInTheKit(response);
+        return new LibraryExport(await FileOf(response, "Library.mKit"), missing, leftOut);
     }
 
     public async Task<ToolListExport> ExportToolList(string id, string token)
@@ -337,6 +346,9 @@ public class ToolsApi : IToolsApi
     private static int? Count(HttpResponseMessage response, string header) =>
         response.Headers.TryGetValues(header, out var values)
         && int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
+
+    private static LeftOut? NotInTheKit(HttpResponseMessage response) => Count(response, "X-Left-Out") is not { } count ? null
+        : new LeftOut(count, response.Headers.TryGetValues("X-Left-Out-Why", out var why) ? Uri.UnescapeDataString(string.Concat(why)) : null);
 
     public Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token) =>
         Send<Library>(HttpMethod.Put, $"/me/libraries/{Esc(library)}/assemblies/{Esc(assembly)}", token, patch);

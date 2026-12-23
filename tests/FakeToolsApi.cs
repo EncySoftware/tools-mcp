@@ -205,12 +205,15 @@ internal sealed class FakeToolsApi : IToolsApi
     public (string Name, IReadOnlyList<string> Ids, IReadOnlyList<CustomTool> Custom)? LastBuild { get; private set; }
     public CustomTool? LastCustomTool { get; private set; }
 
-    public Task<DownloadedFile> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom,
-                                        string token)
+    /** What the next kit leaves out, as the server says it; null from an older one. */
+    public LeftOut? KitLeftOut { get; set; }
+
+    public Task<KitExport> BuildKit(string name, IReadOnlyList<string> ids, IReadOnlyList<CustomTool> custom,
+                                    string token)
     {
         Saw(nameof(BuildKit), token);
         LastBuild = (name, ids, custom);
-        return Task.FromResult(new DownloadedFile(name + ".mKit", [1, 2, 3]));
+        return Task.FromResult(new KitExport(new DownloadedFile(name + ".mKit", [1, 2, 3]), KitLeftOut));
     }
 
     public Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token)
@@ -347,7 +350,7 @@ internal sealed class FakeToolsApi : IToolsApi
         LastBuild = (Libraries[id].Name, [], []);
         int missing = Libraries[id].Items.Concat(Libraries[id].Items.SelectMany(i => i.Assembly?.Parts ?? []))
             .Where(i => i.Component != null && !i.Present).Select(i => i.Component).Distinct().Count();
-        return Task.FromResult(new LibraryExport(new DownloadedFile(Libraries[id].Name + ".mKit", [9]), missing));
+        return Task.FromResult(new LibraryExport(new DownloadedFile(Libraries[id].Name + ".mKit", [9]), missing, KitLeftOut));
     }
 
     /** As the server matches a custom tool to take out: by its numbers, and by name and shank only where given. */
