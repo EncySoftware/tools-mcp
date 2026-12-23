@@ -176,6 +176,23 @@ public sealed class LiveWriteToolsTests : IDisposable
 
     private JsonNode Worked() => JsonNode.Parse(File.ReadAllText(Path.Combine(_folder, "worker.json")))!;
 
+    /** An update renames the program while the server runs: the error names the file, not the folder of the person who has it. */
+    [Theory]
+    [InlineData("list_project_tools")]
+    [InlineData("assign_installed_operation_tool")]
+    public async Task AProgramThatIsGoneIsNamedWithoutThePersonsFolder(string tool)
+    {
+        if (!OperatingSystem.IsWindows()) return; // the commands for ENCY are Windows only, and so are the paths they shorten
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        LocalEncyTools.Program = () => new(Path.Combine(home, "tools-mcp-gone-" + Guid.NewGuid().ToString("N"), "tools-mcp.exe"));
+
+        string said = tool == "list_project_tools" ? await _tools.ListProjectTools(_pid) : await Call(tool);
+
+        Assert.StartsWith("ERROR: ", said);
+        Assert.Contains("tools-mcp.exe", said);
+        Assert.DoesNotContain(home, said, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Theory, MemberData(nameof(Tools))]
     public async Task ANoInTheWindowWritesNothingAndIsReportedAsDeclined(string tool)
     {

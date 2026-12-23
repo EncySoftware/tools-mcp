@@ -317,7 +317,7 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             start.RedirectStandardInput = true;
             return await LiveBatchWorker.Run(start, input, targets, cancellationToken, ReadAgain);
         }
-        catch (Exception e) { return "ERROR: " + e.Message; }
+        catch (Exception e) { return "ERROR: " + LiveBatchWorker.Reason(e.Message); }
 
         async Task<IReadOnlyList<ChangeOutcome>> ReadAgain(IReadOnlyList<ChangeOutcome> begun)
         {
@@ -387,6 +387,6 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             if (worker.ExitCode == 0) return reply;
             return "ERROR: " + (detail.Length > 0 ? detail : $"ENCY IPC stopped ({worker.ExitCode}). Check the project before retrying.");
         }
-        catch (Exception e) { return "ERROR: " + e.Message; }
+        catch (Exception e) { return "ERROR: " + LiveBatchWorker.Reason(e.Message); }
     }
 }
