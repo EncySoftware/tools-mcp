@@ -129,8 +129,9 @@ process environment (restart it after); otherwise they refuse.
 
 Each of them first opens a window on that computer that shows the project and exactly what will change, and writes only after a
 person has pressed Apply. Cancel, closing the window or no answer within 30 minutes is a no: nothing is written and the reply
-says `declined`. If ENCY is late or the call is cancelled, the reply says for each operation or package whether it was applied,
-not applied or unknown.
+says `declined`. If ENCY is late, the reply says for each operation or package whether it was applied, not applied or unknown.
+A cancelled call gets no reply at all, so the next call of any tool gives it, once: what was written, or that nothing was. The
+same goes for a cancelled simulation.
 
 Save the project once first: a project that has never been saved is refused. So is a request in other units than the project's.
 None of them saves the project: save it in ENCY to keep the changes.

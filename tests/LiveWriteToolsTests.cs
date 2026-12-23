@@ -1,11 +1,16 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO.Compression;
+using System.IO.Pipelines;
 using System.Reflection;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using ToolsMcp;
 using Xunit;
@@ -304,6 +309,101 @@ public sealed class LiveWriteToolsTests : IDisposable
     {
         string reply = await Cancelled("assign_operation_mill", "yes, but ENCY is slow");
         Assert.StartsWith("Assigned project tool 103 to Slot roughing", reply);
+    }
+
+    /** No reply to a cancelled call leaves the server, so the next call says what was written: in the protocol's own messages. */
+    [Fact]
+    public async Task TheNextCallSaysWhatACancelledWriteReplied()
+    {
+        Environment.SetEnvironmentVariable(Answer, "yes, but ENCY is slow");
+        var log = new KeptNotes();
+        TaskCompletionSource? writing = null;
+        // set before the server starts, whose handlers take it over from there
+        LiveBatchWorker.Heard.Value = line => { if (line.Contains("\"starting\"")) writing?.TrySetResult(); };
+        var toServer = new Pipe();
+        var fromServer = new Pipe();
+        var builder = LocalServer.Builder([], mcp =>
+        {
+            mcp.WithStreamServerTransport(toServer.Reader.AsStream(), fromServer.Writer.AsStream());
+            if (!OperatingSystem.IsWindows()) mcp.WithTools<LocalEncyTools>(); // ENCY is in memory here
+        });
+        builder.Services.AddSingleton(_site);
+        builder.Services.AddSingleton<TokenProvider>(new FakeTokens());
+        builder.Logging.AddProvider(log);
+        using var host = builder.Build();
+        await host.StartAsync();
+        using var client = new StreamWriter(toServer.Writer.AsStream()) { AutoFlush = true };
+        using var server = new StreamReader(fromServer.Reader.AsStream());
+        var answered = new List<int?>();
+
+        Task Send(object message) => client.WriteAsync(JsonSerializer.Serialize(message) + "\n");
+        Task Ask(int id, string method, object with) => Send(new { jsonrpc = "2.0", id, method, @params = with });
+        Task Call(int id, string tool, object arguments) => Ask(id, "tools/call", new { name = tool, arguments });
+        async Task<string> Reply(int id)
+        {
+            while (true)
+            {
+                var message = JsonNode.Parse((await server.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)))!)!;
+                answered.Add((int?)message["id"]);
+                if ((int?)message["id"] != id) continue;
+                return string.Join('\n', message["result"]?["content"]?.AsArray().Select(c => (string?)c!["text"])
+                    ?? [(string?)message["error"]?["message"]]);
+            }
+        }
+        var assign = new { processId = _pid, projectPath = FakeEncy.ProjectPath, operationId = FakeEncy.Slot, toolId = "42",
+            identity = "guid-42", operationUnits = "metric", mode = "slot", widthMm = 12, depthMm = 20 };
+        async Task CancelWhileItWrites(int id)
+        {
+            writing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await Call(id, "assign_installed_operation_tool", assign);
+            await writing.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await Send(new { jsonrpc = "2.0", method = "notifications/cancelled", @params = new { requestId = id } });
+            await log.Next();
+        }
+
+        await Ask(1, "initialize", new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "test", version = "1" } });
+        await Reply(1);
+        await Send(new { jsonrpc = "2.0", method = "notifications/initialized" });
+        await CancelWhileItWrites(2);
+        await CancelWhileItWrites(3);
+        // a call that fails before its method runs: what was kept goes with its error, or waits for the call after
+        await Call(4, "describe_component", new { });
+        string failed = await Reply(4);
+        await Call(5, "list_libraries", new { });
+        string next = await Reply(5);
+        await Call(6, "list_libraries", new { });
+        string after = await Reply(6);
+
+        Assert.DoesNotContain(2, answered);
+        Assert.DoesNotContain(3, answered);
+        string told = failed + next;
+        Assert.Equal(2, Regex.Matches(told, "NOTE: an earlier call of assign_installed_operation_tool was cancelled").Count);
+        // ahead of the reply they ride on
+        Assert.StartsWith("NOTE: ", failed.Contains("NOTE: ") ? failed : next);
+        Assert.Contains("T#5 End mill 12 new. The operation's speed, feed and coolant were 3000 rpm", told);
+        Assert.DoesNotContain("NOTE:", after);
+        // the log has it too, for a server that ends before another call
+        Assert.Equal(2, log.Lines.Count(line => line.Contains("3000 rpm")));
+        await host.StopAsync();
+    }
+
+    /** Hears what the server writes to its log about a reply it has kept. */
+    private sealed class KeptNotes : ILoggerProvider, ILogger
+    {
+        private readonly SemaphoreSlim _kept = new(0);
+        public ConcurrentQueue<string> Lines { get; } = new();
+        public async Task Next() => Assert.True(await _kept.WaitAsync(TimeSpan.FromSeconds(10)), "nothing was kept");
+        public ILogger CreateLogger(string category) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> format)
+        {
+            string line = format(state, error);
+            if (!line.StartsWith("NOTE: an earlier call", StringComparison.Ordinal)) return;
+            Lines.Enqueue(line);
+            _kept.Release();
+        }
+        public void Dispose() { }
     }
 
     [Fact]
