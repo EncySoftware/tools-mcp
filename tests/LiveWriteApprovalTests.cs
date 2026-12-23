@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using ToolsMcp;
 using Xunit;
 
@@ -20,6 +21,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     private readonly FakeEncy _ency = new();
     private ApprovalText? _window;
     private string _toolName = "Walter MC326 12", _units = "metric", _rpm = "5000", _feed = "800";
+    private string[] _planned = [FakeEncy.Slot];
 
     public LiveWriteApprovalTests()
     {
@@ -51,7 +53,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
             "machine-assign" => (["machine-assign", "7", _units, "slot", "12", "20", "0", "", path, FakeEncy.Slot, "42", "guid-42"], ""),
             "mill-assign" => (["mill-assign", "7", path, FakeEncy.Slot, FakeEncy.ToolFile(_folder, _toolName, origin: "cutter-1")], ""),
             "drill-assign" => (["drill-assign", "7", path, FakeEncy.Holes, FakeEncy.ToolFile(_folder, "Walter DC150 6", 6)], ""),
-            "tool-plan" => (["tool-plan", "7", "apply"], JsonSerializer.Serialize(Confirmed(), AuditOutput.Json)),
+            "tool-plan" => (["tool-plan", "7", "apply"], JsonSerializer.Serialize(Confirmed(_planned), AuditOutput.Json)),
             _ => throw new ArgumentException(name)
         };
     }
@@ -59,7 +61,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     /** A plan as the agent sends it once it has seen the preview. */
     private ToolPlanRequest Confirmed(params string[] operations)
     {
-        var request = new ToolPlanRequest(FakeEncy.ProjectPath, "metric", operations.DefaultIfEmpty(FakeEncy.Slot)
+        var request = new ToolPlanRequest(FakeEncy.ProjectPath, "metric", operations
             .Select(id => new ProjectToolChange(id, "42", "guid-42", "slot", 12, 20, NoInsideCorner: true)).ToArray());
         using var output = new StringWriter();
         _ency.Run(["tool-plan", "7", "preview"], Desk(new StringReader(JsonSerializer.Serialize(request, AuditOutput.Json)), output));
@@ -346,6 +348,53 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.DoesNotContain("\"speeds\"", output.ToString());
         // the server knows them too when the worker is stopped before it replies
         Assert.Equal(said, ApprovedWrites.LastKnown([new(FakeEncy.Slot, "notApplied"), new(FakeEncy.Side, "notApplied")], progress.ToString()).Select(o => o.Detail));
+    }
+
+    /**
+     * A change that was cut short leaves speeds in an operation's properties that it does not work with. ENCY puts its own back
+     * when it is asked for the units, so it is asked for every operation, once, and before anything is read there.
+     */
+    [Theory]
+    [InlineData(9999d)]
+    [InlineData("half a number")]
+    public void TheReplyOfAPlanDoesNotTakeWhatWasLeftThereForTheOldSpeeds(object left)
+    {
+        _planned = [FakeEncy.Slot, FakeEncy.Side];
+        _ency.Operations[0].Values[Rpm] = _ency.Operations[2].Values[Rpm] = left;
+        List<string>? before = null;
+        var reply = JsonNode.Parse(Run("tool-plan", () => { before = [.. _ency.Exported]; return true; }))!;
+        Assert.Equal(_planned, before);
+        Assert.Equal(_planned, _ency.Exported);
+        Assert.Equal(["were 3000 rpm", "were 6000 rpm"],
+            reply["outcomes"]!.AsArray().Select(o => Regex.Match((string?)o!["detail"] ?? "", @"were \d+ rpm").Value));
+    }
+
+    /** Once ENCY has overwritten them they are gone. So an operation whose speeds nobody can read is refused before anyone is asked. */
+    [Theory]
+    [InlineData("machine-assign", FakeEncy.Slot)]
+    [InlineData("mill-assign", FakeEncy.Slot)]
+    [InlineData("tool-plan", FakeEncy.Slot)]
+    [InlineData("tool-plan", FakeEncy.Side)]
+    public void SpeedsThatNobodyCanReadAreNotOverwritten(string command, string operation)
+    {
+        _planned = [FakeEncy.Slot, FakeEncy.Side];
+        var unreadable = _ency.Operations.Single(o => o.GetId() == operation);
+        unreadable.Set(Rpm, "none");
+        string refusal = Assert.ThrowsAny<Exception>(() => Run(command, () => true)).GetBaseException().Message;
+        if (command == "tool-plan") Assert.StartsWith($"{unreadable.Name} [{operation}]: Could not read the speed, feed and coolant that the change overwrites (", refusal);
+        Assert.Null(_window);
+        Assert.Empty(_ency.Writes);
+    }
+
+    [Theory]
+    [InlineData("machine-assign", "stale")]
+    [InlineData("tool-plan", "stalePreview")]
+    public void SpeedsThatNobodyCanReadAfterTheYesAreNotOverwrittenEither(string command, string status)
+    {
+        var reply = JsonNode.Parse(Run(command, () => { _ency.Operations[0].Set(Rpm, "none"); return true; }))!;
+        Assert.Equal(status, (string?)reply["status"]);
+        if (command == "tool-plan") Assert.StartsWith("Could not read the speed, feed and coolant", (string?)reply["rows"]![0]!["problem"]);
+        Assert.Empty(_ency.Writes);
     }
 
     /** Nothing was overwritten, so there is nothing to set again. */
@@ -822,6 +871,13 @@ public sealed class LiveWriteApprovalTests : IDisposable
     {
         _ency.Tools[1].Speeds[Rpm] = "none";
         Assert.Contains("T#5 End mill 12 new. " + OldSpeeds("machine-assign") + " What they are now could not be read. apply_operation_cutting", Run("machine-assign", () => true));
+        _ency.Operations[0].ToolId = "41";
+        _ency.Operations[0].Set(Rpm, 3000d);
+        var outcome = Outcome("tool-plan");
+        Assert.Equal("applied", (string?)outcome["status"]);
+        Assert.EndsWith("What they are now could not be read.", (string?)outcome["detail"]);
+        // the tool stands there already, so nothing is overwritten
+        Assert.Equal("unchanged", (string?)Outcome("tool-plan")["status"]);
     }
 
     /** The second worker may wait for ENCY first. What is left has to be enough for reading the project. */

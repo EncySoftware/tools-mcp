@@ -77,9 +77,19 @@ internal static partial class EncyIpc
                     Outcomes=ProjectToolChangePlan.NotApplied(request)};
             else
             {
-                string? own = OwnUnits(project,request.Changes[0].OperationId); // ENCY has the same units for all operations
+                string first = request.Changes[0].OperationId;
+                string? own = OwnUnits(project,first); // ENCY has the same units for all operations
                 if (OtherUnits(request.OperationUnits,own) is { } refusal)
                     throw new InvalidOperationException(refusal+" Preview the changes again with them.");
+                // Each operation is asked all the same, before its speeds are read: with its answer ENCY puts back what the operation works with.
+                // A change that was cut short leaves others there.
+                var unread = report.Rows.Select(r => WithSpeeds(r,() => {
+                    string id = r.Change.OperationId;
+                    if (id != first) OwnUnits(project,id);
+                    return Speeds(project.Object("GetTechnologist").Object("GetOperationById",id).Object("get_XMLProp"),own);
+                })).Where(r => r.Problem != null).ToList();
+                if (unread.Count > 0)
+                    throw new InvalidOperationException(string.Join(", ",unread.Select(r => $"{r.OperationName} [{r.Change.OperationId}]"))+": "+unread[0].Problem);
                 // This preview has released its ENCY mutex. No owner HWND, setter or write lock exists during the wait.
                 var rows = report.Rows.Select(r => ProjectToolChangePlan.Planned(r,
                     desk.Words.ToolChange(r.OperationName,r.Change.OperationId,r.Before,r.After))).ToList();
@@ -90,6 +100,20 @@ internal static partial class EncyIpc
         }
         desk.Out.WriteLine(JsonSerializer.Serialize(report,AuditOutput.Json));
         return 0;
+    }
+
+    /// <summary>
+    /// Adds the speeds that a tool of the project's list overwrites. Nobody can read them there afterwards, so a change whose old speeds
+    /// cannot be read is not made. An operation that has the tool already loses nothing.
+    /// </summary>
+    private static ToolChangeRow WithSpeeds(ToolChangeRow row,Func<OperationSpeeds> read)
+    {
+        if (row.After?.Source != "projectToolList") return row; // a machine kit leaves them alone
+        try { return row with { Speeds = read() }; }
+        catch (Exception e) when (ReadError(e)) {
+            return row.Problem != null || ProjectToolChangePlan.Digest(row.Before) == ProjectToolChangePlan.Digest(row.After) ? row
+                : row with { Problem = $"Could not read the speed, feed and coolant that the change overwrites ({e.GetBaseException().Message})." };
+        }
     }
 
     /// <param name="speeds">Reads the speeds of an operation, where the reply is to name them.</param>
@@ -126,8 +150,8 @@ internal static partial class EncyIpc
                     string? problem = !string.IsNullOrWhiteSpace(beforeId) && (before==null || string.IsNullOrWhiteSpace(before.Identity))
                         ? "Original tool identity could not be verified." : after==null
                         ? "Replacement tool identity is missing or ambiguous." : GeometryConflict(c,s,after);
-                    return new(c,s.Name,ProjectToolChangePlan.Digest(s),before,after,problem) {
-                        Speeds = after?.Source == "projectToolList" && speeds != null ? Optional(() => speeds(op.Object("get_XMLProp"))) : null };
+                    var row=new ToolChangeRow(c,s.Name,ProjectToolChangePlan.Digest(s),before,after,problem);
+                    return speeds==null ? row : WithSpeeds(row,() => speeds(op.Object("get_XMLProp")));
                 } catch(Exception e) when (ReadError(e)) {
                     return new(c,"","",null,null,e.GetBaseException().Message);
                 }
