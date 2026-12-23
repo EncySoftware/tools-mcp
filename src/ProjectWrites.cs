@@ -50,6 +50,9 @@ internal static partial class EncyIpc
             desk.Out.WriteLine(ApprovedWrites.Reply("declined", row.Outcome("notApplied"), ApprovedWrites.Declined));
             return 0;
         }
+        // ENCY takes the numbers of a tool file as they stand, and the project's units can have been changed while the window
+        // was open: the reading that follows asks for them again
+        if (args[0] is "mill-assign" or "drill-assign") own = default;
         using (new SoleWriter(pid))
         {
             var outcome = ApprovedWrites.Run([row], _ => ReadNow(write, row), _ => write.Write(), write.Judge, desk.Report, ended, () => AtRest(app)).Outcomes[0];

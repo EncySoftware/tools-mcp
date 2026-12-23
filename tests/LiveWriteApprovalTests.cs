@@ -307,8 +307,8 @@ public sealed class LiveWriteApprovalTests : IDisposable
         ImportBefore();
         var reply = JsonNode.Parse(Run("mill-assign", () => {
             // someone works in the project while the window is open
-            if (edited == "speed") _ency.Operations[0].Values["ConditionsSection.Spindle.Speed.RPM"] = 5000d;
-            if (edited == "coolant") _ency.Operations[0].Values["ConditionsSection.Coolant.Mist"] = true;
+            if (edited == "speed") _ency.Operations[0].Set("ConditionsSection.Spindle.Speed.RPM", 5000d);
+            if (edited == "coolant") _ency.Operations[0].Set("ConditionsSection.Coolant.Mist", true);
             if (edited == "overhang") _ency.Tools[^1].Overhang = 70;
             if (edited == "corner radius") _ency.Tools[^1].CornerRadius = 0.8;
             if (edited == "operation") _ency.Operations[2].ToolId = "42";
@@ -589,19 +589,33 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal("44", _ency.Operations[0].ToolId);
     }
 
-    /** ENCY writes a file for its answer and turns to that operation meanwhile. */
+    /** ENCY writes a file for its answer and turns to that operation meanwhile. A tool file is asked about once more after the yes. */
     [Theory]
-    [InlineData("cutting", FakeEncy.Slot)]
-    [InlineData("machine-assign", FakeEncy.Slot)]
-    [InlineData("tool-plan", FakeEncy.Slot)]
-    [InlineData("mill-assign", FakeEncy.Slot)]
-    [InlineData("drill-assign", FakeEncy.Holes)]
-    public void EncyIsAskedForTheUnitsOnceBeforeThePerson(string command, string operation)
+    [InlineData("cutting", FakeEncy.Slot, 1)]
+    [InlineData("machine-assign", FakeEncy.Slot, 1)]
+    [InlineData("tool-plan", FakeEncy.Slot, 1)]
+    [InlineData("mill-assign", FakeEncy.Slot, 2)]
+    [InlineData("drill-assign", FakeEncy.Holes, 2)]
+    public void EncyIsAskedForTheUnitsOnceBeforeThePerson(string command, string operation, int times)
     {
         List<string>? before = null;
         Run(command, () => { before = [.. _ency.Exported]; return true; });
         Assert.Equal([operation], before);
-        Assert.Equal([operation], _ency.Exported);
+        Assert.Equal(Enumerable.Repeat(operation, times), _ency.Exported);
+    }
+
+    /** The project's units can be changed while the window is open, and the numbers of a tool file stay in the old ones. */
+    [Theory]
+    [InlineData("mill-assign")]
+    [InlineData("drill-assign")]
+    public void UnitsChangedWhileTheWindowWasOpenStopAToolFile(string command)
+    {
+        string said = Run(command, () => { _ency.Units = "imperial"; return true; });
+        Assert.Empty(_ency.Writes);
+        var reply = JsonNode.Parse(said)!;
+        var outcome = Assert.Single(reply["outcomes"]!.AsArray())!;
+        Assert.Equal("stale", (string?)outcome["status"]);
+        Assert.Contains("The project is in inches. Use operationUnits imperial.", (string?)outcome["detail"]);
     }
 
     [Theory, MemberData(nameof(Commands))]
