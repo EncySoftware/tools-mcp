@@ -63,6 +63,16 @@ public sealed class CallArgumentsTests
             id = Component,
             assemblies = new[] { new { componentIds = new[] { Component }, setup = new { stickout = new { value = 40, source = "measured" } } } },
         }));
+        // a name of an object's own, given beside it: the limit would not be kept
+        Assert.Equal("ERROR: machineMaxRpm belongs in context.", await Call("apply_operation_cutting", new
+        {
+            id = Component, condition = 1, boundary = "maximum", speedUnit = "rpm", feedUnit = "mm/min", processId = 1,
+            projectPath = "C:/p.stcp", operationId = Component, operationUnits = "metric", machineMaxRpm = 3000,
+        }));
+        Assert.Equal("ERROR: diameterMm belongs in customTools[].",
+            await Call("build_kit", new { name = "K", componentIds = Array.Empty<string>(), diameterMm = 6 }));
+        // another name is passed over, as before
+        Assert.DoesNotContain("belongs", await Call("review_cutting_conditions", new { id = Component, note = "x" }));
         // a name in other letter case is the same one to the SDK
         Assert.DoesNotContain("takes no", await Call("review_cutting_conditions", new { id = Component, context = new { MachineMaxRpm = 100 } }));
         await host.StopAsync();
