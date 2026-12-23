@@ -225,12 +225,14 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             + "size in it as inches."
         : ToolFileUnits.Mismatch(file, asked, "saved");
 
-    /** A file in inches is named as one, beside the one in millimetres. */
+    /** A file in inches is named as one, beside the one in millimetres; the site names it so itself. */
     private static DownloadedFile InItsUnits(DownloadedFile file, string units)
     {
-        if (units != ToolFileUnits.Inches) return file;
+        const string mark = " (inch)";
         var extension = Path.GetExtension(file.FileName);
-        return file with { FileName = file.FileName[..^extension.Length] + " (inch)" + extension };
+        var name = file.FileName[..^extension.Length];
+        return units != ToolFileUnits.Inches || name.EndsWith(mark, StringComparison.OrdinalIgnoreCase) ? file
+            : file with { FileName = name + mark + extension };
     }
 
     private static string SizesAre(string units) =>

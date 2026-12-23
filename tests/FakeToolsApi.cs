@@ -335,11 +335,15 @@ internal sealed class FakeToolsApi : IToolsApi
     /** The units each tool file was asked in; null where none were named. */
     public List<string?> UnitsAsked { get; } = [];
 
+    /** The site names an inch file so; a test can have one that does not. */
+    public bool MarksInchNames = true;
+    private string Marked => FileUnits == "inch" && MarksInchNames ? " (inch)" : "";
+
     public Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default, string? units = null)
     {
         Saw(nameof(ExportToolList), token);
         UnitsAsked.Add(units);
-        return Task.FromResult(new ToolListExport(new DownloadedFile(Libraries[id].Name + ".tom", [7], FileUnits), 8, new LeftOut(2, null)));
+        return Task.FromResult(new ToolListExport(new DownloadedFile(Libraries[id].Name + Marked + ".tom", [7], FileUnits), 8, new LeftOut(2, null)));
     }
 
     public Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token)
@@ -359,7 +363,7 @@ internal sealed class FakeToolsApi : IToolsApi
     {
         Saw(nameof(ExportAssembly), token);
         UnitsAsked.Add(units);
-        return Task.FromResult(new DownloadedFile("T15.sc12tool", [42], FileUnits));
+        return Task.FromResult(new DownloadedFile("T15" + Marked + ".sc12tool", [42], FileUnits));
     }
 
     /** As the server counts them: each part that is gone once, an assembly's parts among them. */

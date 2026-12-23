@@ -28,10 +28,13 @@ public sealed class ToolFileUnitsTests : IDisposable
     private string[] Saved() => Directory.GetFiles(_folder).Select(f => Path.GetFileName(f)!).Order().ToArray();
 
     [Theory]
-    [InlineData("export_tool_list", "DMU 50.tom", "DMU 50 (inch).tom")]
-    [InlineData("export_assembly", "T15.sc12tool", "T15 (inch).sc12tool")]
-    public async Task AFileInInchesStandsBesideTheOneInMillimetres(string tool, string metric, string inch)
+    [InlineData("export_tool_list", "DMU 50.tom", "DMU 50 (inch).tom", true)]
+    [InlineData("export_assembly", "T15.sc12tool", "T15 (inch).sc12tool", true)]
+    [InlineData("export_tool_list", "DMU 50.tom", "DMU 50 (inch).tom", false)]
+    [InlineData("export_assembly", "T15.sc12tool", "T15 (inch).sc12tool", false)]
+    public async Task AFileInInchesStandsBesideTheOneInMillimetres(string tool, string metric, string inch, bool siteNamesIt)
     {
+        _api.MarksInchNames = siteNamesIt;
         string reply = await Export(tool);
         Assert.Contains("millimetres", reply);
         Assert.Contains("units of the project", reply);
