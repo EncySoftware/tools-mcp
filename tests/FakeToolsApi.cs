@@ -27,8 +27,8 @@ internal sealed class FakeToolsApi : IToolsApi
     { Saw(nameof(FindDrills), token); return Task.FromResult(new System.Text.Json.Nodes.JsonObject()); }
     public Task<System.Text.Json.Nodes.JsonObject> FindMills(string operation,double widthMm,double depthMm,double? innerRadiusMm,string material,string? spindle,int page,int size,string token)
     { Saw(nameof(FindMills),token); return Task.FromResult(new System.Text.Json.Nodes.JsonObject()); }
-    public Task<DownloadedFile> ExportMill(string componentId,string? libraryId,string? assemblyId,string token,CancellationToken cancel=default) => throw new NotSupportedException();
-    public Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default)
+    public Task<DownloadedFile> ExportMill(string componentId,string? libraryId,string? assemblyId,string token,CancellationToken cancel=default,string? units=null) => throw new NotSupportedException();
+    public Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default, string? units = null)
         => throw new NotSupportedException();
 
     public string Site => "https://tools.test";
@@ -330,10 +330,16 @@ internal sealed class FakeToolsApi : IToolsApi
         return Task.CompletedTask;
     }
 
-    public Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default)
+    /** What the site says the units of a tool file are; null for a site from before it said so. */
+    public string? FileUnits { get; set; }
+    /** The units each tool file was asked in; null where none were named. */
+    public List<string?> UnitsAsked { get; } = [];
+
+    public Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default, string? units = null)
     {
         Saw(nameof(ExportToolList), token);
-        return Task.FromResult(new ToolListExport(new DownloadedFile(Libraries[id].Name + ".tom", [7]), 8, new LeftOut(2, null)));
+        UnitsAsked.Add(units);
+        return Task.FromResult(new ToolListExport(new DownloadedFile(Libraries[id].Name + ".tom", [7], FileUnits), 8, new LeftOut(2, null)));
     }
 
     public Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token)
@@ -349,10 +355,11 @@ internal sealed class FakeToolsApi : IToolsApi
         return Task.FromResult(Libraries[library] = shelf with { Items = rows });
     }
 
-    public Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default)
+    public Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default, string? units = null)
     {
         Saw(nameof(ExportAssembly), token);
-        return Task.FromResult(new DownloadedFile("T15.sc12tool", [42]));
+        UnitsAsked.Add(units);
+        return Task.FromResult(new DownloadedFile("T15.sc12tool", [42], FileUnits));
     }
 
     /** As the server counts them: each part that is gone once, an assembly's parts among them. */

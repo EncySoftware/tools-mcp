@@ -10,8 +10,20 @@ internal static partial class EncyIpc
         return ResolveOperationUnits(tech, tech.Object("GetOperationById", operationId), "auto", verifySelection: false);
     });
 
+    /// <summary>
+    /// The units of an operation by ENCY's own word, an empty line where it does not say: what has to be known before the
+    /// site is asked for a tool file, whose numbers ENCY takes as they stand.
+    /// </summary>
+    /// <param name="args">units, the process, the project path, the operation id.</param>
+    internal static int ReadUnits(string[] args, Handle app, Handle project, TextWriter output)
+    {
+        NamedOperation(app, project, project.Text("GetFilePath"), args[2], args[3]);
+        output.WriteLine(OwnUnits(project, args[3]) ?? "");
+        return 0;
+    }
+
     /// <summary>Why a change is refused when the agent names other units than ENCY: the feed would be 25 times off, and so would the numbers in the window.</summary>
-    private static string? OtherUnits(string claimed, string? own) => own == null || own == claimed ? null
+    internal static string? OtherUnits(string claimed, string? own) => own == null || own == claimed ? null
         : $"The project is in {(own == "imperial" ? "inches" : "millimetres")}. Use operationUnits {own}.";
 
     private static string ResolveOperationUnits(Handle tech, Handle operation, string units, bool verifySelection = true)

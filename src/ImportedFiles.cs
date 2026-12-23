@@ -7,7 +7,8 @@ using System.Xml.Linq;
 namespace ToolsMcp;
 
 /// <summary>The tool in an ENCY tool file (.sc12tool), read for the window: the person sees what the file holds, not what was said about it.</summary>
-internal sealed record ToolFile(string Name, string Type, double Diameter, double? Length, double? ShankDiameter, int? Teeth, string? Holder, string Hash)
+internal sealed record ToolFile(string Name, string Type, double Diameter, double? Length, double? ShankDiameter, int? Teeth, string? Holder, string Hash,
+    bool Inches = false)
 {
     internal static ToolFile Read(string path)
     {
@@ -28,8 +29,9 @@ internal sealed record ToolFile(string Name, string Type, double Diameter, doubl
         // ENCY captions a tool by its comment. Square brackets make it a formula, which only ENCY can work out.
         string name = tool.Element("Comment")?.Value.Trim() ?? "";
         if (name.Length == 0 || name.Contains('[')) name = type;
+        // ToolUnits 1: the sizes are in inches
         return new(name, type, diameter, Size("Length"), Size("ShankDiameter"), (int?)Size("TeethCount"), Text("HolderName"),
-            Convert.ToHexString(SHA256.HashData(bytes)));
+            Convert.ToHexString(SHA256.HashData(bytes)), tool.Element("ToolUnits")?.Value.Trim() == "1");
     }
 }
 

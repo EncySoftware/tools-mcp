@@ -122,16 +122,20 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
 
     [McpServerTool(Name = "export_tool_list"), Description(
         "Saves a library's assemblies as ENCY's tool list (.tom): each assembly one tool, built and numbered, reaching as " +
-        "far as measured. In ENCY: Tools, Load existing tool list.")]
+        "far as measured. ENCY reads its numbers in the units of the project it is opened in: give units inch for an inch project. " +
+        "In ENCY: Tools, Load existing tool list.")]
     public Task<string> ExportToolList(
         [Description("The library's id")] string id,
         [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        [Description("The units of the sizes in the file, mm (default) or inch: those of the ENCY project it is meant for")] string? units = null,
         CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             _files.Check(folder);
             if (Ids.Of(id) is not { } lid) return Ids.NotALibrary(id);
-            var export = await api.ExportToolList(lid, token, cancellationToken);
+            if (AskedUnits(units) is not { } asked) return WrongUnits;
+            var export = await api.ExportToolList(lid, token, cancellationToken, Named(asked));
+            if (ToolFileUnits.Of(export.File) != asked) return NoFile(export.File, asked);
             string counts = (export.Exported, export.LeftOut) switch
             {
                 (var saved, { Why.Length: > 0 } left) => (saved is int n ? $"Exported {n} of {n + left.Count} assemblies. " : "")
@@ -140,7 +144,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
                 (_, { Count: var omitted }) => $"{omitted} assemblies omitted.",
                 _ => "The server did not report how many assemblies were exported."
             };
-            return $"{_files.Deliver(export.File, folder)}. {counts} In ENCY: Tools, Load existing tool list.";
+            return $"{_files.Deliver(InItsUnits(export.File, asked), folder)}. {counts} In ENCY: Tools, Load existing tool list. Sizes {SizesAre(asked)}.";
         });
 
     [McpServerTool(Name = "update_assembly"), Description(
@@ -187,17 +191,50 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         });
 
     [McpServerTool(Name = "export_assembly"), Description(
-        "Saves one assembly as an ENCY .sc12tool file. Get the library id and assembly id from list_libraries and show_library.")]
+        "Saves one assembly as an ENCY .sc12tool file. ENCY reads its numbers in the units of the project it is opened in: give units " +
+        "inch for an inch project. Get the library id and assembly id from list_libraries and show_library.")]
     public Task<string> ExportAssembly(string libraryId, string assemblyId,
         [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
+        [Description("The units of the sizes in the file, mm (default) or inch: those of the ENCY project it is meant for")] string? units = null,
         CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
         {
             if (Ids.Of(libraryId) is not { } lib) return Ids.NotALibrary(libraryId);
             if (Ids.Of(assemblyId) is not { } aid) return $"ERROR: '{assemblyId}' is not an assembly id - see show_library";
+            if (AskedUnits(units) is not { } asked) return WrongUnits;
             _files.Check(folder);
-            return _files.Deliver(await api.ExportAssembly(lib, aid, token, cancellationToken), folder);
+            var file = await api.ExportAssembly(lib, aid, token, cancellationToken, Named(asked));
+            if (ToolFileUnits.Of(file) != asked) return NoFile(file, asked);
+            // the units after a space: the link of the hosted server stays whole
+            return $"{_files.Deliver(InItsUnits(file, asked), folder)} - sizes {SizesAre(asked)}.";
         });
+
+    // ------------------------------------------------------------------ the units of a tool file
+
+    private const string WrongUnits = "ERROR: units must be mm or inch";
+
+    private static string? AskedUnits(string? units) =>
+        (string.IsNullOrWhiteSpace(units) ? ToolFileUnits.Millimetres : units.Trim().ToLowerInvariant()) is var asked
+        && asked is ToolFileUnits.Millimetres or ToolFileUnits.Inches ? asked : null;
+
+    // millimetres are what the site sends unasked
+    private static string? Named(string asked) => asked == ToolFileUnits.Inches ? asked : null;
+
+    private static string NoFile(DownloadedFile file, string asked) => asked == ToolFileUnits.Inches && file.ToolUnits == null
+        ? "ERROR: tools.encycam.com gives this file in millimetres only, so nothing was saved: an inch project of ENCY would read every "
+            + "size in it as inches."
+        : ToolFileUnits.Mismatch(file, asked, "saved");
+
+    /** A file in inches is named as one, beside the one in millimetres. */
+    private static DownloadedFile InItsUnits(DownloadedFile file, string units)
+    {
+        if (units != ToolFileUnits.Inches) return file;
+        var extension = Path.GetExtension(file.FileName);
+        return file with { FileName = file.FileName[..^extension.Length] + " (inch)" + extension };
+    }
+
+    private static string SizesAre(string units) =>
+        $"in {ToolFileUnits.Words(units)}: ENCY reads a tool file in the units of the project it is opened in";
 
     [McpServerTool(Name = "remove_from_library"), Description(
         "Takes the named items out of a library and keeps every other one as it is: a component by its id, a custom tool " +

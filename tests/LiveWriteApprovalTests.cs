@@ -45,6 +45,9 @@ public sealed class LiveWriteApprovalTests : IDisposable
     {
         string path = _ency.ActivePath;
         if (name == "drill-assign") _ency.Selected = FakeEncy.Holes;
+        // the tool file is asked in the units of the project: ENCY's word, or the agent's where it gives none
+        string fileUnits = _ency.Units ?? _units;
+        bool inches = fileUnits == "imperial";
         return name switch
         {
             "import" => (["import", "7", path, FakeEncy.Package(_folder, "MC326-12", "DC150-06"), ""], ""),
@@ -52,8 +55,8 @@ public sealed class LiveWriteApprovalTests : IDisposable
                 JsonSerializer.Serialize(new CuttingSource("Walter", "MC326-12", 3, "P steel", "Slot milling", null, "maximum", null, null,
                     ["material", "limits"]), AuditOutput.Json)),
             "machine-assign" => (["machine-assign", "7", _units, "slot", "12", "20", "0", "", path, FakeEncy.Slot, _change.ToolId, _change.Identity], ""),
-            "mill-assign" => (["mill-assign", "7", path, FakeEncy.Slot, FakeEncy.ToolFile(_folder, _toolName, origin: "cutter-1")], ""),
-            "drill-assign" => (["drill-assign", "7", path, FakeEncy.Holes, FakeEncy.ToolFile(_folder, "Walter DC150 6", 6)], ""),
+            "mill-assign" => (["mill-assign", "7", path, FakeEncy.Slot, FakeEncy.ToolFile(_folder, _toolName, origin: "cutter-1", inches: inches), fileUnits], ""),
+            "drill-assign" => (["drill-assign", "7", path, FakeEncy.Holes, FakeEncy.ToolFile(_folder, "Walter DC150 6", 6, inches: inches), fileUnits], ""),
             "tool-plan" => (["tool-plan", "7", "apply"], JsonSerializer.Serialize(Confirmed(_planned), AuditOutput.Json)),
             _ => throw new ArgumentException(name)
         };
@@ -225,7 +228,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     {
         string body = Window("mill-assign");
         Assert.Contains($"Now: {FakeEncy.OldMill} · T#3 · ID 41", body);
-        Assert.Contains("New: Walter MC326 12 · Ø12 mm · length 83 mm · shank Ø12 mm · teeth: 4", body);
+        Assert.Contains("New: Walter MC326 12 · Ø12 mm · stands out 83 mm · shank Ø12 mm · teeth: 4", body);
         Assert.Contains("Holder: HSK63A ER32", body);
         // the file says 15, and ENCY does not look at it
         Assert.Contains("T number: ENCY gives the next one after the largest in the list", body);

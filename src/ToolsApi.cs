@@ -65,7 +65,8 @@ public record LibraryItem(string? Component, string? Name, string? Kit, bool Pre
 public record CatalogueReference(string Article, double? OverallMm, double? UsableMm, double? OutsideShankMm, double? CornerRadiusMm);
 public record Library(string Id, string Name, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, IReadOnlyList<LibraryItem> Items, bool Shared=false, string? Role=null);
 public record LibrarySummary(string Id, string Name, int ItemCount, int MissingCount, DateTimeOffset UpdatedAt, bool Shared=false, string? Role=null);
-public record DownloadedFile(string FileName, byte[] Bytes);
+/// <summary>A file from the site. ToolUnits: what it says the sizes of a tool file are in, mm or inch; null where it says nothing.</summary>
+public record DownloadedFile(string FileName, byte[] Bytes, string? ToolUnits = null);
 public record ToolListExport(DownloadedFile File, int? Exported, LeftOut? LeftOut);
 /// <summary>What of the parts asked for is not in a file: how many, and the first of them as "name: reason; name: reason".</summary>
 public record LeftOut(int Count, string? Why)
@@ -98,9 +99,9 @@ public interface IToolsApi
 {
     Task<JsonObject> FindOperationTools(OperationBrief brief, string token);
     Task<JsonObject> FindMills(string operation, double widthMm, double depthMm, double? innerRadiusMm, string material, string? spindle, int page, int size, string token);
-    Task<DownloadedFile> ExportMill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default);
+    Task<DownloadedFile> ExportMill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default, string? units = null);
     Task<JsonObject> FindDrills(double diameterMm, double depthMm, string bottom, double breakthroughMm, string material, int page, int size, string token, string? spindle = null);
-    Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default);
+    Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default, string? units = null);
     string Site { get; }
     Task<Account> GetMe(string token);
     Task<IReadOnlyList<KitSummary>> ListKits(string? query, string? discipline, int? encyVersion, string token);
@@ -139,9 +140,9 @@ public interface IToolsApi
     Task<Library> RenameLibrary(string id, string name, string token);
     Task DeleteLibrary(string id, string token);
     Task<LibraryExport> ExportLibrary(string id, string token, CancellationToken cancel = default);
-    Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default);
+    Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default, string? units = null);
     Task<Library> UpdateAssembly(string library, string assembly, AssemblyPatch patch, string token);
-    Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default);
+    Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default, string? units = null);
 }
 
 public class ToolsApi : IToolsApi
@@ -344,9 +345,9 @@ public class ToolsApi : IToolsApi
         return new LibraryExport(await FileOf(response, "Library.mKit"), missing, leftOut);
     }
 
-    public async Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default)
+    public async Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default, string? units = null)
     {
-        var response = await SendForFile(HttpMethod.Get, "/me/libraries/" + Esc(id) + "/tools.tom", token, cancel: cancel);
+        var response = await SendForFile(HttpMethod.Get, "/me/libraries/" + Esc(id) + "/tools.tom" + Params(("units", units)), token, cancel: cancel);
         int? exported = Count(response, "X-Exported");
         var leftOut = LeftOutOf(response);
         return new ToolListExport(await FileOf(response, "Tools.tom"), exported, leftOut);
@@ -380,15 +381,16 @@ public class ToolsApi : IToolsApi
     public Task<JsonObject> FindMills(string operation, double widthMm, double depthMm, double? innerRadiusMm, string material,
         string? spindle, int page, int size, string token) => Get<JsonObject>("/mills" + Params(("operation",operation),("width",widthMm),
         ("depth",depthMm),("innerRadius",innerRadiusMm),("material",material),("spindle",spindle),("cursor",page),("size",size)),token);
-    public async Task<DownloadedFile> ExportMill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default) =>
-        await FileOf(await SendForFile(HttpMethod.Get,$"/mills/{Esc(componentId)}/tool.sc12tool"+Params(("library",libraryId),("assembly",assemblyId)),token,cancel:cancel),"Mill.sc12tool");
+    public async Task<DownloadedFile> ExportMill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default, string? units = null) =>
+        await FileOf(await SendForFile(HttpMethod.Get,$"/mills/{Esc(componentId)}/tool.sc12tool"+Params(("library",libraryId),("assembly",assemblyId),("units",units)),token,cancel:cancel),"Mill.sc12tool");
 
-    public async Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default) =>
+    public async Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default, string? units = null) =>
         await FileOf(await SendForFile(HttpMethod.Get, $"/drills/{Esc(componentId)}/tool.sc12tool"
-            + Params(("library", libraryId), ("assembly", assemblyId)), token, cancel: cancel), "Drill.sc12tool");
+            + Params(("library", libraryId), ("assembly", assemblyId), ("units", units)), token, cancel: cancel), "Drill.sc12tool");
 
-    public async Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default) =>
-        await FileOf(await SendForFile(HttpMethod.Get, $"/me/libraries/{Esc(library)}/assemblies/{Esc(assembly)}/tool.sc12tool", token, cancel: cancel), "Tool.sc12tool");
+    public async Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default, string? units = null) =>
+        await FileOf(await SendForFile(HttpMethod.Get, $"/me/libraries/{Esc(library)}/assemblies/{Esc(assembly)}/tool.sc12tool"
+            + Params(("units", units)), token, cancel: cancel), "Tool.sc12tool");
 
     // ------------------------------------------------------------------ plumbing
 
@@ -481,7 +483,8 @@ public class ToolsApi : IToolsApi
             await EnsureOk(response);
             var disposition = response.Content.Headers.ContentDisposition;
             string? name = disposition?.FileNameStar ?? disposition?.FileName?.Trim('"');
-            return new DownloadedFile(string.IsNullOrWhiteSpace(name) ? fallback : name, await BodyOf(response.Content));
+            string? units = response.Headers.TryGetValues("X-Tool-Units", out var said) ? said.FirstOrDefault() : null;
+            return new DownloadedFile(string.IsNullOrWhiteSpace(name) ? fallback : name, await BodyOf(response.Content), units);
         }
     }
 

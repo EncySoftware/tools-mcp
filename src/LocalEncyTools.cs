@@ -258,18 +258,19 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
     private const string Overwrites = " ENCY also overwrites the operation's speed, feed and coolant, and where the project already has this tool it replaces it "
         + "in every operation that uses it; the reply gives the old values and names those operations.";
 
-    [McpServerTool(Name="assign_operation_mill"),Description("After user confirmation, assign the selected catalogue end mill or saved assembly to the selected milling operation. Use IDs from get_milling_operation and find_operation_mills. Does not save the project." + Overwrites + LiveProjectChangeTools.Asks)]
+    [McpServerTool(Name="assign_operation_mill"),Description("After user confirmation, assign the selected catalogue end mill or saved assembly to the selected milling operation. Use IDs from get_milling_operation and find_operation_mills. The tool file is asked in the units of the project: leave operationUnits at auto unless ENCY does not say them. Does not save the project." + Overwrites + LiveProjectChangeTools.Asks)]
     public Task<string> AssignOperationMill(int processId,string projectPath,string operationId,string componentId,string? libraryId=null,string? assemblyId=null,
-        CancellationToken cancellationToken = default) =>
-        AssignCutter(true,processId,projectPath,operationId,componentId,libraryId,assemblyId,cancellationToken);
+        string operationUnits="auto", CancellationToken cancellationToken = default) =>
+        AssignCutter(true,processId,projectPath,operationId,componentId,libraryId,assemblyId,operationUnits,cancellationToken);
 
     [McpServerTool(Name = "assign_operation_drill"), Description(
         "Import one selected drill or saved warehouse assembly and assign it to the selected ENCY drilling operation. " +
         "Confirm the change with the user first. Use the processId, projectPath and operationId from get_drilling_operation " +
-        "and the componentId, optional libraryId and assemblyId from find_operation_drills. Does not save the project." + Overwrites + LiveProjectChangeTools.Asks)]
+        "and the componentId, optional libraryId and assemblyId from find_operation_drills. The tool file is asked in the units of the project: " +
+        "leave operationUnits at auto unless ENCY does not say them. Does not save the project." + Overwrites + LiveProjectChangeTools.Asks)]
     public Task<string> AssignOperationDrill(int processId, string projectPath, string operationId, string componentId,
-        string? libraryId = null, string? assemblyId = null, CancellationToken cancellationToken = default) =>
-        AssignCutter(false,processId,projectPath,operationId,componentId,libraryId,assemblyId,cancellationToken);
+        string? libraryId = null, string? assemblyId = null, string operationUnits = "auto", CancellationToken cancellationToken = default) =>
+        AssignCutter(false,processId,projectPath,operationId,componentId,libraryId,assemblyId,operationUnits,cancellationToken);
 
     internal static bool TryWarehouseIds(string? libraryId, string? assemblyId, out string? library, out string? assembly)
     {
@@ -279,16 +280,36 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
     }
 
     private Task<string> AssignCutter(bool mill,int processId,string projectPath,string operationId,string componentId,string? libraryId,string? assemblyId,
-        CancellationToken cancellationToken) =>
+        string operationUnits,CancellationToken cancellationToken) =>
         WritesOff() is { } off ? Task.FromResult(off) : Replies.WithToken(tokens, token => UnlessGivenUp(new(operationId, "notApplied"), cancellationToken, async () =>
         {
             if (Ids.Of(componentId) is not { } cid) return Ids.NotAComponent(componentId);
             if (string.IsNullOrWhiteSpace(projectPath)) return "ERROR: specify the project. " + ApprovedWrites.Unsaved;
             if (!Guid.TryParse(operationId, out _) || !TryWarehouseIds(libraryId, assemblyId, out var library, out var assembly))
                 return "ERROR: specify the selected project and operation, and both warehouse IDs or neither.";
-            var file = mill ? await api.ExportMill(cid, library, assembly, token, cancellationToken) : await api.ExportDrill(cid, library, assembly, token, cancellationToken);
+            if (operationUnits is not ("auto" or "metric" or "imperial")) return "ERROR: specify auto, metric or imperial.";
+            // ENCY takes the numbers of a tool file as they stand, so the site is asked for the units of the project
+            cancellationToken.ThrowIfCancellationRequested();
+            var own = await Run("units", processId, [projectPath, operationId]);
+            if (own.StartsWith("ERROR", StringComparison.Ordinal)) return own;
+            if (operationUnits != "auto" && EncyIpc.OtherUnits(operationUnits, own.Length > 0 ? own : null) is { } other) return "ERROR: " + other;
+            string units = own.Length > 0 ? own : operationUnits;
+            if (units == "auto")
+                return "ERROR: ENCY does not say the units of this project: give operationUnits, metric or imperial, as ENCY shows them.";
+            string asked = units == "imperial" ? ToolFileUnits.Inches : ToolFileUnits.Millimetres;
+            // millimetres are what the site sends unasked
+            string? named = asked == ToolFileUnits.Inches ? asked : null;
+            var file = mill ? await api.ExportMill(cid, library, assembly, token, cancellationToken, named)
+                : await api.ExportDrill(cid, library, assembly, token, cancellationToken, named);
+            if (ToolFileUnits.Of(file) != asked)
+                return asked == ToolFileUnits.Inches && file.ToolUnits == null
+                    ? "ERROR: this project is in inches and tools.encycam.com gives this tool file in millimetres only, so nothing was written: "
+                        + "in inches, use a project with a machine kit and put the tool in with install_shelf_in_project or import_project_gtc, "
+                        + "which ENCY converts itself."
+                    : ToolFileUnits.Mismatch(file, asked, "written");
             var path = DrillFileCache.Store(file.Bytes);
-            return await Write(mill ? "mill-assign" : "drill-assign", processId, [projectPath, operationId, path], new(operationId, "notApplied"), cancellationToken);
+            return await Write(mill ? "mill-assign" : "drill-assign", processId, [projectPath, operationId, path, units], new(operationId, "notApplied"),
+                cancellationToken);
         }));
 
     /// <summary>The program that serves as the worker: this one, started again. The tests put one with their own ENCY here.</summary>

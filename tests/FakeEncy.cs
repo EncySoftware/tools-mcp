@@ -137,14 +137,16 @@ public sealed class FakeEncy
 
     // ------------------------------------------------------------------ what a request needs on the disk
     /** A tool as the site gives it. It names its origin, so the same cutter is the same tool to ENCY whatever the file is called. */
-    public static string ToolFile(string folder, string name = "Walter MC326 12", double diameter = 12, string? origin = null)
+    public static string ToolFile(string folder, string name = "Walter MC326 12", double diameter = 12, string? origin = null, bool inches = false)
     {
         string path = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".sc12tool");
+        // in a file in inches every length is that in millimetres divided by 25.4, to six decimals
+        double In(double mm) => inches ? Math.Round(mm / 25.4, 6) : mm;
         File.WriteAllText(path, string.Create(CultureInfo.InvariantCulture, $"""
             <?xml version="1.0" encoding="utf-8"?>
             <TSTMillAxisTool Provenance="tools.encycam.com assembly {origin ?? name}"><Comment>{name}</Comment><ToolID>1</ToolID><Number>15</Number><Properties>
-            <ToolType>EndMill</ToolType><Diameter>{diameter}</Diameter><Length>83</Length><ShankDiameter>12</ShankDiameter>
-            <TeethCount>4</TeethCount><HolderName>HSK63A ER32</HolderName></Properties></TSTMillAxisTool>
+            <ToolType>EndMill</ToolType><Diameter>{In(diameter)}</Diameter><Length>{In(83)}</Length><ShankDiameter>{In(12)}</ShankDiameter>
+            <TeethCount>4</TeethCount><HolderName>HSK63A ER32</HolderName></Properties><ToolUnits>{(inches ? 1 : 0)}</ToolUnits></TSTMillAxisTool>
             """));
         return path;
     }

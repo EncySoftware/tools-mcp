@@ -126,10 +126,12 @@ internal sealed class ApprovalWords(bool russian)
     /// <param name="sameName">The tools of the project's list that have the name of the new one.</param>
     internal string ToolFromFile(string operation, string id, ToolBinding? before, ToolFile file, OperationSpeeds speeds, IReadOnlyList<ToolInList> sameName)
     {
-        string mm = Say("mm", "мм");
-        string size = Join(Name(file.Name), $"Ø{Number(file.Diameter)} {mm}",
-            file.Length is { } length ? Say($"length {Number(length)} mm", $"длина {Number(length)} мм") : null,
-            file.ShankDiameter is { } shank ? Say($"shank Ø{Number(shank)} mm", $"хвостовик Ø{Number(shank)} мм") : null,
+        // the sizes of the file in its own units, which are those of the project
+        string unit = file.Inches ? Say("in", "дюйм") : Say("mm", "мм");
+        string size = Join(Name(file.Name), $"Ø{Number(file.Diameter)} {unit}",
+            // what stands out of the holder, not the length of the article
+            file.Length is { } length ? Say($"stands out {Number(length)} {unit}", $"вылет {Number(length)} {unit}") : null,
+            file.ShankDiameter is { } shank ? Say($"shank Ø{Number(shank)} {unit}", $"хвостовик Ø{Number(shank)} {unit}") : null,
             file.Teeth is { } teeth ? Say($"teeth: {teeth}", $"зубьев: {teeth}") : null);
         string defaults = Defaults(speeds.Units);
         // ENCY knows a tool again by where it came from and tells nobody. The name is all there is to go by.

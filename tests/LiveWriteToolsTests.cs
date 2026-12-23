@@ -21,13 +21,15 @@ using static TestIds;
 public sealed class LiveWriteToolsTests : IDisposable
 {
     private const string Answer = "TOOLS_MCP_TEST_ANSWER", Later = "TOOLS_MCP_TEST_LATER", Folder = "TOOLS_MCP_TEST_FOLDER";
+    /** The units of the worker's project: "imperial", or "unsaid" for an ENCY that does not export operations; metric otherwise. */
+    private const string ProjectUnits = "TOOLS_MCP_TEST_UNITS";
     private static readonly string Cutter = G("cutter"), Shelf = G("shelf");
 
     public static readonly TheoryData<string> Tools = new() { "import_project_gtc", "install_shelf_in_project", "apply_operation_cutting",
         "assign_installed_operation_tool", "assign_operation_mill", "assign_operation_drill", "apply_project_tool_changes" };
 
     private readonly Dictionary<string, string?> _environment =
-        new[] { Answer, Later, Folder, LiveProjectChangeTools.Setting }.ToDictionary(n => n, Environment.GetEnvironmentVariable);
+        new[] { Answer, Later, Folder, ProjectUnits, LiveProjectChangeTools.Setting }.ToDictionary(n => n, Environment.GetEnvironmentVariable);
     private readonly Func<System.Diagnostics.ProcessStartInfo> _program = LocalEncyTools.Program;
     private readonly LiveBatchWorker.Limits _limits = LiveBatchWorker.Limits.Usual;
     private readonly string _folder = Directory.CreateTempSubdirectory("tools-mcp-writes").FullName;
@@ -71,16 +73,28 @@ public sealed class LiveWriteToolsTests : IDisposable
     {
         internal FakeToolsApi Site { get; } = new();
         internal byte[] Files { get; set; } = [];
+        /** The tool file in inches, sent when it is asked for by a site that writes one. */
+        internal byte[]? InchFiles { get; set; }
+        /** What the site says the units of its tool file are; null for a site from before it said so. */
+        internal string? FileUnits { get; set; }
+        /** The units each tool file was asked in. */
+        internal List<string?> Asked { get; } = [];
         internal string Shelf { get; set; } = "";
         internal JsonObject Review { get; set; } = new();
 
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
-            "ExportMill" or "ExportDrill" => Made(args!, () => new DownloadedFile("tool.sc12tool", Files)),
+            "ExportMill" or "ExportDrill" => Made(args!, () => ToolFile((string?)args![^1])),
             "BuildGtcPackage" => Made(args!, () => new GtcPackage(new HttpResponseMessage { Content = new ByteArrayContent(Package()) }, Shelf + "-gtc.zip", 1, 0)),
             "ReviewCutting" => Task.FromResult(Review),
             _ => method.Invoke(Site, args)
         };
+
+        private DownloadedFile ToolFile(string? units)
+        {
+            Asked.Add(units);
+            return new("tool.sc12tool", units == "inch" && InchFiles != null ? InchFiles : Files, FileUnits);
+        }
 
         private static Task<T> Made<T>(object?[] args, Func<T> file) =>
             args.OfType<CancellationToken>().Single() is { IsCancellationRequested: true } cancelled ? Task.FromCanceled<T>(cancelled) : Task.FromResult(file());
@@ -105,6 +119,7 @@ public sealed class LiveWriteToolsTests : IDisposable
         LiveBatchWorker.Limits.Usual = LiveBatchWorker.Limits.Usual with { Rest = TimeSpan.FromMilliseconds(300) };
         string folder = Environment.GetEnvironmentVariable(Folder)!, answer = Environment.GetEnvironmentVariable(Answer) ?? "";
         var ency = new FakeEncy { Pid = int.Parse(args[1], CultureInfo.InvariantCulture) };
+        ency.Units = Environment.GetEnvironmentVariable(ProjectUnits) switch { "unsaid" => null, { } set => set, null => "metric" };
         if (args.Contains("drill-assign")) ency.Selected = FakeEncy.Holes;
         if (answer == "yes, but ENCY is stuck") ency.OnWrite = _ => Thread.Sleep(Timeout.Infinite);
         if (answer == "yes, but ENCY is slow") ency.OnWrite = _ => Thread.Sleep(500);
@@ -125,6 +140,7 @@ public sealed class LiveWriteToolsTests : IDisposable
                 Console.WriteLine("""{"status":"preview"}"""); // it only reads, and has no part in these tests but its reply
                 return 0;
             }
+            if (args[0] == "units") return EncyIpc.ReadUnits(args, ency.App, ency.Project(args[0]), Console.Out);
             if (args[0] == "read-again") desk = desk with { In = new StringReader(Meanwhile(ency, args, Console.In.ReadToEnd())) };
             return ency.Run(args, desk);
         }
@@ -172,6 +188,121 @@ public sealed class LiveWriteToolsTests : IDisposable
                 cancellationToken: cancel),
             _ => throw new ArgumentException(tool)
         });
+    }
+
+    private SiteWithFiles Files => (SiteWithFiles)(object)_site;
+
+    /** The person says yes to whatever window opens. */
+    private Task<string> Assign(string tool, string operationUnits = "auto")
+    {
+        Environment.SetEnvironmentVariable(Answer, "yes");
+        return tool == "assign_operation_mill"
+            ? _tools.AssignOperationMill(_pid, FakeEncy.ProjectPath, FakeEncy.Slot, Cutter, operationUnits: operationUnits)
+            : _tools.AssignOperationDrill(_pid, FakeEncy.ProjectPath, FakeEncy.Holes, Cutter, operationUnits: operationUnits);
+    }
+
+    /** The site of an inch project: it sends the tool file in inches and says so. */
+    private void SiteWritesInches()
+    {
+        Environment.SetEnvironmentVariable(ProjectUnits, "imperial");
+        Files.FileUnits = "inch";
+        Files.InchFiles = File.ReadAllBytes(FakeEncy.ToolFile(_folder, "Walter " + _shelfName, inches: true));
+    }
+
+    /** ENCY takes the numbers of a tool file as they stand: an inch project gets the file in inches, and the window says so. */
+    [Theory]
+    [InlineData("assign_operation_mill")]
+    [InlineData("assign_operation_drill")]
+    public async Task AnInchProjectGetsTheToolFileInInches(string tool)
+    {
+        SiteWritesInches();
+        await Assign(tool);
+        Assert.Equal(["inch"], Files.Asked);
+        Assert.Contains("Ø0.4724 in · stands out 3.2677 in · shank Ø0.4724 in", (string?)Worked()["window"]);
+        Assert.NotEmpty(Worked()["writes"]!.AsArray());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("mm")]
+    public async Task AMetricProjectGoesOnWithAFileInMillimetres(string? header)
+    {
+        Files.FileUnits = header;
+        await Assign("assign_operation_mill");
+        Assert.Equal([null], Files.Asked);
+        Assert.Contains("Ø12 mm · stands out 83 mm · shank Ø12 mm", (string?)Worked()["window"]);
+        Assert.NotEmpty(Worked()["writes"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task InAnInchProjectAnOlderSiteGetsNothingWritten()
+    {
+        Environment.SetEnvironmentVariable(ProjectUnits, "imperial");
+        string reply = await Assign("assign_operation_mill");
+        Assert.StartsWith("ERROR: ", reply);
+        foreach (string road in new[] { "millimetres only", "install_shelf_in_project", "import_project_gtc", "machine kit" })
+            Assert.Contains(road, reply);
+        Assert.Empty(Worked()["writes"]!.AsArray());
+        Assert.Null(Worked()["window"]);
+        Assert.False(Directory.Exists(DrillFileCache.InsteadOfAppData.Value!));
+    }
+
+    [Theory]
+    [InlineData("imperial", "mm")]
+    [InlineData("metric", "inch")]
+    public async Task AFileInOtherUnitsThanAskedIsNotWritten(string units, string sent)
+    {
+        Environment.SetEnvironmentVariable(ProjectUnits, units);
+        Files.FileUnits = sent;
+        string reply = await Assign("assign_operation_mill");
+        Assert.StartsWith("ERROR: ", reply);
+        Assert.Empty(Worked()["writes"]!.AsArray());
+        Assert.Null(Worked()["window"]);
+    }
+
+    /** The answer says inches, the file does not: the worker reads it before it asks. */
+    [Fact]
+    public async Task TheFileItselfHasToBeInTheUnitsOfTheProject()
+    {
+        Environment.SetEnvironmentVariable(ProjectUnits, "imperial");
+        Files.FileUnits = "inch";
+        string reply = await Assign("assign_operation_mill");
+        Assert.Contains("is in millimetres and the project in inches", reply);
+        Assert.Empty(Worked()["writes"]!.AsArray());
+        Assert.Null(Worked()["window"]);
+    }
+
+    [Fact]
+    public async Task WhereEncyDoesNotSayTheUnitsTheAgentHasTo()
+    {
+        SiteWritesInches();
+        Environment.SetEnvironmentVariable(ProjectUnits, "unsaid");
+        string reply = await Assign("assign_operation_mill");
+        Assert.Contains("operationUnits", reply);
+        Assert.Empty(Files.Asked);
+
+        await Assign("assign_operation_mill", "imperial");
+        Assert.Equal(["inch"], Files.Asked);
+        Assert.Contains("the agent says that the project is in inches", (string?)Worked()["window"]);
+        Assert.NotEmpty(Worked()["writes"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task UnitsOtherThanEncysAreRefused()
+    {
+        Environment.SetEnvironmentVariable(ProjectUnits, "imperial");
+        Assert.Equal("ERROR: The project is in inches. Use operationUnits imperial.", await Assign("assign_operation_mill", "metric"));
+        Assert.Empty(Files.Asked);
+    }
+
+    /** A file in inches and one in millimetres are two files, also on the way into ENCY. */
+    [Fact]
+    public async Task TheFilesOfTheTwoUnitsAreKeptApart()
+    {
+        await Assign("assign_operation_mill");
+        SiteWritesInches();
+        await Assign("assign_operation_mill");
+        Assert.Equal(2, Directory.GetFiles(DrillFileCache.InsteadOfAppData.Value!, "*.sc12tool").Length);
     }
 
     private JsonNode Worked() => JsonNode.Parse(File.ReadAllText(Path.Combine(_folder, "worker.json")))!;

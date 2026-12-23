@@ -262,7 +262,8 @@ internal static partial class EncyIpc
             throw new InvalidOperationException("The project has a machine kit, where ENCY gives an operation no tool from a file. "
                 + "Install the tool with install_shelf_in_project or import_project_gtc, then use assign_installed_operation_tool.");
         bool mill = args[0] == "mill-assign";
-        string id = args[3], fileName = Path.GetFullPath(args[4]), operation = "", reply = "";
+        // the units the file was asked in: ENCY's own word, or the agent's where ENCY does not say
+        string id = args[3], fileName = Path.GetFullPath(args[4]), claimed = args[5], operation = "", reply = "";
         if (!File.Exists(fileName) || !Path.GetExtension(fileName).Equals(".sc12tool", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Missing tool exchange file.");
         var listType = app.Type.GetMethod("ImportToolsFromFile")?.GetParameters()[0].ParameterType
@@ -284,10 +285,14 @@ internal static partial class EncyIpc
             held = HeldTool(project, null, state.Tool);
             var sameName = list.Where(t => Named(t.Tool)).Select(t => t with { Operations = OperationsWith(project, t.Tool.Id) }).ToList();
             bool selected = IsSelected(project, id), suitable = SuitableCycle(xml, mill);
+            var own = units(id);
+            string? wrongUnits = file.Inches == ((own ?? claimed) == "imperial") ? null
+                : $"The tool file is in {(file.Inches ? "inches" : "millimetres")} and the project in {(file.Inches ? "millimetres" : "inches")}.";
             // ENCY gives a new tool its id, so only the write can name the state it leaves.
             return new(id, operation, ProjectToolChangePlan.Digest(new { path, operation, type = xml.Text("get_Name"), selected, held, state.Speeds, sameName, file }),
                 JsonSerializer.Serialize(state, AuditOutput.Json), null, file.Hash, words.ToolFromFile(operation, id, held, file, state.Speeds, sameName),
-                !selected ? NotSelected : suitable ? null : mill ? "Select a supported milling operation." : "Select a drilling operation first.") { Speeds = state.Speeds };
+                !selected ? NotSelected : OtherUnits(claimed, own) ?? wrongUnits
+                    ?? (suitable ? null : mill ? "Select a supported milling operation." : "Select a drilling operation first.")) { Speeds = state.Speeds };
         }
 
         string? Write()
@@ -331,7 +336,7 @@ internal static partial class EncyIpc
             return new(same ? false : null, text.Length == 0 ? null : text);
         }
 
-        return new(Read, Write, () => reply) { Judge = Judge };
+        return new(Read, Write, () => reply) { Judge = Judge, Claimed = claimed };
     }
 
     private static ProjectWrite InstalledToolWrite(string[] args, Handle app, Handle project, AssemblyLoadContext runtime, string path, ApprovalWords words,
