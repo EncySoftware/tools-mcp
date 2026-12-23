@@ -633,10 +633,10 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal("44", _ency.Operations[0].ToolId);
     }
 
-    /** ENCY writes a file for its answer and turns to that operation meanwhile. A tool file is asked about once more after the yes. */
+    /** ENCY writes a file for its answer and turns to that operation meanwhile. A single change asks once more after the yes. */
     [Theory]
-    [InlineData("cutting", FakeEncy.Slot, 1)]
-    [InlineData("machine-assign", FakeEncy.Slot, 1)]
+    [InlineData("cutting", FakeEncy.Slot, 2)]
+    [InlineData("machine-assign", FakeEncy.Slot, 2)]
     [InlineData("tool-plan", FakeEncy.Slot, 1)]
     [InlineData("mill-assign", FakeEncy.Slot, 2)]
     [InlineData("drill-assign", FakeEncy.Holes, 2)]
@@ -648,18 +648,60 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal(Enumerable.Repeat(operation, times), _ency.Exported);
     }
 
-    /** The project's units can be changed while the window is open, and the numbers of a tool file stay in the old ones. */
+    /**
+     * The project's units can be changed while the window is open. What was asked in the old ones is not written then: a feed
+     * would be 25.4 times too fast or too slow, and a tool file's numbers are taken as they stand.
+     */
     [Theory]
+    [InlineData("cutting", "metric", "imperial")]
+    [InlineData("cutting", "imperial", "metric")]
+    [InlineData("machine-assign", "metric", "imperial")]
+    [InlineData("machine-assign", "imperial", "metric")]
+    [InlineData("mill-assign", "metric", "imperial")]
+    [InlineData("drill-assign", "metric", "imperial")]
+    public void UnitsChangedWhileTheWindowWasOpenStopTheWrite(string command, string from, string to)
+    {
+        WorkIn(from);
+        string said = Run(command, () => { _ency.Units = to; return true; });
+        Assert.Empty(_ency.Writes);
+        var outcome = Assert.Single(JsonNode.Parse(said)!["outcomes"]!.AsArray())!;
+        Assert.Equal("stale", (string?)outcome["status"]);
+        Assert.Contains($"Use operationUnits {to}.", (string?)outcome["detail"]);
+    }
+
+    /** An ENCY that named the units before the window and names none after the yes: nothing is written, and the reply says why. */
+    [Theory]
+    [InlineData("cutting")]
+    [InlineData("machine-assign")]
     [InlineData("mill-assign")]
     [InlineData("drill-assign")]
-    public void UnitsChangedWhileTheWindowWasOpenStopAToolFile(string command)
+    public void UnitsThatEncyNamesNoMoreAfterTheYesStopTheWrite(string command)
     {
-        string said = Run(command, () => { _ency.Units = "imperial"; return true; });
+        string said = Run(command, () => { _ency.Units = null; return true; });
         Assert.Empty(_ency.Writes);
-        var reply = JsonNode.Parse(said)!;
-        var outcome = Assert.Single(reply["outcomes"]!.AsArray())!;
-        Assert.Equal("stale", (string?)outcome["status"]);
-        Assert.Contains("The project is in inches. Use operationUnits imperial.", (string?)outcome["detail"]);
+        var outcome = Assert.Single(JsonNode.Parse(said)!["outcomes"]!.AsArray())!;
+        Assert.Equal(("stale", "ENCY did not say the units of the project after the answer. Repeat the call."),
+            ((string?)outcome["status"], (string?)outcome["detail"]));
+    }
+
+    [Theory]
+    [InlineData("cutting", "metric")]
+    [InlineData("cutting", "imperial")]
+    [InlineData("machine-assign", "metric")]
+    [InlineData("machine-assign", "imperial")]
+    public void WhereTheUnitsStayTheChangeIsWrittenOnce(string command, string units)
+    {
+        WorkIn(units);
+        Run(command, () => true);
+        Assert.Equal(FakeEncy.OneWrite(command), _ency.Writes);
+    }
+
+    /** The project is in these units, its tool too, and the agent names them. */
+    private void WorkIn(string units)
+    {
+        _units = _ency.Units = units;
+        if (units == "imperial")
+            _ency.Tools[1] = new("42", "guid-42", FakeEncy.NewMill, "TST.EndMill", 12 / 25.4, 30 / 25.4, 5) { Speeds = FakeEncy.Speeds(200, 200, "Flood") };
     }
 
     [Theory, MemberData(nameof(Commands))]

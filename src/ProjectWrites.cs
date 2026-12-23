@@ -32,9 +32,14 @@ internal static partial class EncyIpc
         if (args[0] == "tool-plan") return ToolPlanCommand(app, project, runtime, pid, path, args[2], desk);
         if (string.IsNullOrWhiteSpace(path)) throw new InvalidOperationException(ApprovedWrites.Unsaved);
         (bool Read, string? Units) own = default;
+        string? named = null; // ENCY's word on the units as the window showed them
         var write = SingleWrite(args, app, project, runtime, path, desk.Words, desk.In.ReadLine() ?? "", id => {
-            // ENCY has to write an export for it. That is done once, before anyone is asked.
-            if (!own.Read) own = (true, OwnUnits(project, id));
+            // ENCY has to write an export for it. That is done once before anyone is asked, and once after the yes.
+            if (!own.Read)
+            {
+                own = (true, OwnUnits(project, id));
+                if (own.Units == null && named != null) throw new InvalidOperationException(ApprovedWrites.UnitsNotSaid);
+            }
             return own.Units;
         });
         var row = write.Read();
@@ -50,9 +55,9 @@ internal static partial class EncyIpc
             desk.Out.WriteLine(ApprovedWrites.Reply("declined", row.Outcome("notApplied"), ApprovedWrites.Declined));
             return 0;
         }
-        // ENCY takes the numbers of a tool file as they stand, and the project's units can have been changed while the window
-        // was open: the reading that follows asks for them again
-        if (args[0] is "mill-assign" or "drill-assign") own = default;
+        // The project's units can have been changed while the window was open, and the numbers of the question and of the
+        // change rest on them: the reading that follows asks for them again.
+        (named, own) = (own.Units, default);
         using (new SoleWriter(pid))
         {
             var outcome = ApprovedWrites.Run([row], _ => ReadNow(write, row), _ => write.Write(), write.Judge, desk.Report, ended, () => AtRest(app)).Outcomes[0];
