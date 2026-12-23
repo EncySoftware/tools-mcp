@@ -142,7 +142,10 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         "apart, for another call with these only.")]
     public Task<string> BulkLookupArticles(
         [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list.")]
-        string[] articles) =>
+        string[] articles) => BulkLookup(articles, Clock.GetUtcNow() + LookupLimit);
+
+    /** Until when the reply has to be there. The sign-in may have to be renewed first, and the client waits for that too. */
+    private Task<string> BulkLookup(string[] articles, DateTimeOffset until) =>
         Replies.WithToken(tokens, async token =>
         {
             var normalized = NormalizeArticles(articles);
@@ -154,12 +157,16 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             if (normalized.Any(article => article.Length > MaxArticleLength))
                 return $"ERROR: each article number must be at most {MaxArticleLength} characters long";
 
-            var until = Clock.GetUtcNow() + LookupLimit;
             JsonObject data;
-            try { data = await api.BulkLookupArticles(normalized, token).WaitAsync(LookupLimit, Clock); }
+            try
+            {
+                var left = until - Clock.GetUtcNow();
+                if (left <= TimeSpan.Zero) throw new TimeoutException();
+                data = await api.BulkLookupArticles(normalized, token).WaitAsync(left, Clock);
+            }
             catch (TimeoutException)
             {
-                return $"ERROR: the site did not answer within {LookupSeconds} seconds: "
+                return $"ERROR: no answer within {LookupSeconds} seconds: "
                        + (normalized.Count == 1 ? "the article is still open. Call bulk_lookup_articles again in a minute."
                            : $"all {normalized.Count} articles are still open. Call bulk_lookup_articles again with fewer of them at a time.");
             }

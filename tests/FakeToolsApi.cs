@@ -376,9 +376,13 @@ internal sealed class FakeToolsApi : IToolsApi
 }
 
 /** A sign-in that is there (a fixed token) or is not (null). */
-internal sealed class FakeTokens(string? token = "t1") : TokenProvider
+internal sealed class FakeTokens(string? token = "t1", Action? asked = null) : TokenProvider
 {
-    public override Task<string?> GetAccessToken() => Task.FromResult(token);
+    public override Task<string?> GetAccessToken()
+    {
+        asked?.Invoke();
+        return Task.FromResult(token);
+    }
 }
 
 /** A sign-in nobody can say anything of: getting a token ends in an error. */

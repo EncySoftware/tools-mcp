@@ -270,7 +270,18 @@ public class AdvancedCatalogueRegressionTests
 
         Assert.Equal([TimeSpan.FromSeconds(45)], clock.Waits);
         Assert.Single(_api.BulkRequests);
-        Assert.Equal("ERROR: the site did not answer within 45 seconds: " + open, reply);
+        Assert.Equal("ERROR: no answer within 45 seconds: " + open, reply);
+    }
+
+    /** The sign-in is renewed first, which can take 20 seconds. The client waits for that as well. */
+    [Fact]
+    public async Task BulkLookupCountsTheTimeOfTheSignInToo()
+    {
+        var clock = new QuickClock();
+        _api.BulkLookupWaits = () => new TaskCompletionSource().Task;
+        await new AdvancedTools(_api, new FakeTokens(asked: () => clock.Now += TimeSpan.FromSeconds(20))) { Clock = clock }
+            .BulkLookupArticles(["R390"]).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal([TimeSpan.FromSeconds(25)], clock.Waits);
     }
 
     /** One "too many" in the middle used to end the search: the client waits it out, and the list is looked for to its end. */
