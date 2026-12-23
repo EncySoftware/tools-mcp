@@ -69,8 +69,10 @@ internal sealed class OperationAnswerStore(string directory)
         return current;
     }
 
+    // How exactly a depth is known does not make it another hole.
     private static string Stamp(ProjectAuditRow row,AuditReport report) => ProjectToolChangePlan.Digest(new {
-        report.OperationUnits,row.OperationId,row.OperationType,row.Setup,row.Machine,row.Material,row.MillingGeometry,row.Review.HoleGroups
+        report.OperationUnits,row.OperationId,row.OperationType,row.Setup,row.Machine,row.Material,row.MillingGeometry,
+        HoleGroups=row.Review.HoleGroups?.Select(h=>h with {DepthSlackMm=0})
     });
     private static string? SavedHash(AuditReport report)
     {

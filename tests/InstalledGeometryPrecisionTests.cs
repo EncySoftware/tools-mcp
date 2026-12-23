@@ -103,6 +103,25 @@ public class InstalledGeometryPrecisionTests
         Assert.True(double.IsNaN(SevenDigits.Distance(double.NaN, 1)));
     }
 
+    /**
+     * A hole of 25/64 in from -4.5 in. Its bottom is known to a hundred-thousandth of a millimetre, and the depth is no less exact:
+     * with 9.9219 mm for 9.92188 the installed drill of exactly that reach is too short.
+     */
+    [Fact]
+    public void ADepthIsAsExactAsItsLevels()
+    {
+        double Exact(int parts) => parts * 25.4 / 64;
+        double Level(int parts) => SevenDigits.Metric(FakeEncy.Carried(parts / 64d), 25.4);
+        for (int top = -1000; top <= 1000; top += 9)
+            for (int size = 1; size <= 128; size++)
+            {
+                double off = Math.Abs(Level(top) - Exact(top)) + Math.Abs(Level(top - size) - Exact(top - size)) + 1e-9;
+                Assert.InRange(SevenDigits.Distance(Level(top), Level(top - size)), Exact(size) - off, Exact(size) + off);
+            }
+        var drill = Installed with { Type = "Drill", DiameterMm = 6, ReachMm = Exact(25) };
+        Assert.True(EncyIpc.FitsInstalledTool(drill, false, 6, null, SevenDigits.Distance(Level(-288), Level(-313))));
+    }
+
     /** 31/64 in are 12.303125 mm. ENCY's interface makes 12.30313 of a hole, while a part of a machine kit and a person keep every digit. */
     [Theory]
     [InlineData(true)]

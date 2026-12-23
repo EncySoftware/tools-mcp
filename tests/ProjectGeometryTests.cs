@@ -12,8 +12,20 @@ public sealed class ProjectGeometryTests
 {
     private readonly FakeEncy _ency = new();
 
-    private ProjectAuditRow Audited(string operationId) =>
-        EncyIpc.Audit(_ency.Project("audit"), AssemblyLoadContext.Default, FakeEncy.ProjectPath, 7, "auto").Operations.Single(o => o.OperationId == operationId);
+    private AuditReport Audit(bool forPlanning = false) =>
+        EncyIpc.Audit(_ency.Project("audit"), AssemblyLoadContext.Default, FakeEncy.ProjectPath, 7, "auto", forPlanning);
+
+    private ProjectAuditRow Audited(string operationId) => Audit().Operations.Single(o => o.OperationId == operationId);
+
+    /** The tools that a plan has for the holes, for the depth it is given or for the one that was read. It gets the audit as the worker writes it. */
+    private string[] Planned(double? depth = null)
+    {
+        var audit = JsonSerializer.Deserialize<AuditReport>(JsonSerializer.Serialize(Audit(forPlanning: true), AuditOutput.Json), AuditOutput.Json)!;
+        var row = ProjectToolPlan.Rows(audit, new Dictionary<string, ProjectPlanGeometry> { [FakeEncy.Holes] = new(FakeEncy.Holes, DepthMm: depth) })
+            .Single(r => r.Step.OperationId == FakeEncy.Holes);
+        Assert.Null(row.Error);
+        return [.. row.Hits.Select(h => h.Key.ToolId)];
+    }
 
     /** Seven digits of an inch are not the millimetres of the drawing: 6.8 mm come as 0.2677165 in, and those are 6.7999991 mm. */
     [Theory]
@@ -53,7 +65,9 @@ public sealed class ProjectGeometryTests
         _ency.Operations[1].Job.Add(new FakeHole(_ency, "Deep in the part", 6, -19.96875 * 25.4, -20.484375 * 25.4) { Tip = THoleDrillTipCompensation.hdtNone });
         var review = Audited(FakeEncy.Holes).Review;
         Assert.Equal(fits ? [] : ["insufficientReach"], review.Reasons.Select(r => r.Code));
-        // what the audit says of a drill, a plan says of it too, with the depth from the audit and with the one from the drawing
+        // what the audit says of a drill, a plan and its preview say of it too, with the depth from the audit and with the one from the drawing
+        Assert.Equal(fits ? ["43"] : [], Planned());
+        Assert.Equal(fits ? ["43"] : [], Planned(0.515625 * 25.4));
         foreach (double depth in new[] { Assert.Single(review.HoleGroups!).DepthMm!.Value, 0.515625 * 25.4 })
             Assert.Equal(fits ? null : "Insufficient working reach.", ProblemOf(new(FakeEncy.Holes, "43", "guid-43", "tip", 6, depth)));
     }
@@ -69,6 +83,18 @@ public sealed class ProjectGeometryTests
             _ency.Operations[1].Job.Add(new FakeHole(_ency, "Hole at " + top, 6, top, top - 20.4) { Tip = THoleDrillTipCompensation.hdtNone });
         Assert.Equal(["insufficientReach"], Audited(FakeEncy.Holes).Review.Reasons.Select(r => r.Code));
         Assert.Equal("Insufficient working reach.", ProblemOf(new(FakeEncy.Holes, "43", "guid-43", "tip", 6, 20.4)));
+        Assert.Empty(Planned());
+    }
+
+    /** The deeper hole is far down in the part, and its levels leave more open. That is no reason to plan a drill that is too short for the other one. */
+    [Fact]
+    public void EachHoleCountsWithWhatItsOwnLevelsLeaveOpen()
+    {
+        _ency.Tools[2] = new("43", "guid-43", "Drill 6", "TST.Drill", 6, 20.3999, 7);
+        foreach (var (top, bottom) in new[] { (0, -20.4), (-500, -520.4003) })
+            _ency.Operations[1].Job.Add(new FakeHole(_ency, "Hole at " + top, 6, top, bottom) { Tip = THoleDrillTipCompensation.hdtNone });
+        Assert.Equal([new("insufficientReach", 20.3999, 20.4)], Audited(FakeEncy.Holes).Review.Reasons);
+        Assert.Empty(Planned());
     }
 
     /** What the preview of a plan has against a change. */

@@ -19,8 +19,8 @@ internal sealed record AuditCutter(string Id, string Name, string Type, double? 
 
 internal sealed record HoleGroup(double? DiameterMm, double? DepthMm, string? Bottom, bool Unresolved, int Count)
 {
-    /// <summary>That of the hole whose depth is known best.</summary>
-    [JsonIgnore] public double DepthSlackMm { get; init; }
+    /// <summary>That of the hole whose depth is known best. A plan is made from the written audit and allows for it too.</summary>
+    [JsonPropertyName("depthUncertaintyMm"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public double DepthSlackMm { get; init; }
 }
 internal sealed record AuditReason(string Code, double? ActualMm = null, double? RequiredMm = null);
 internal sealed record GeometryReview(string Status, List<string> Missing, List<AuditReason> Reasons, HoleGroup[]? HoleGroups = null, double? RequiredReachMm = null);

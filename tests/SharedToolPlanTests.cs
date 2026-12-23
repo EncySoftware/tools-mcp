@@ -90,6 +90,29 @@ public class SharedToolPlanTests
         Assert.Empty(two[0].Hits);
     }
 
+    /// <summary>The drill has to come out of the hole as well, and how far off the depth can be stays as it is.</summary>
+    [Theory]
+    [InlineData(40.9995,true)]
+    [InlineData(40.998,false)]
+    public void ThePlannedDrillReachesThroughTheHole(double reach,bool fits)
+    {
+        var drill=new AuditCutter("42","D10","Drill",10,reach,180,"",2,"projectToolList",Identity:"guid");
+        var review=new GeometryReview("needsInput",["assignedTool"],[],[new(10,40,"through",false,2) {DepthSlackMm=0.001}]);
+        var op=new ProjectAuditRow("one","Drill","HoleMachiningOp",null,null,null,review);
+        var row=Assert.Single(ProjectToolPlan.Rows(new AuditReport(1,"test.stcp","metric",0,[op],[drill],[]),
+            new Dictionary<string,ProjectPlanGeometry>{{"one",new("one",BreakthroughMm:1)}}));
+        Assert.Equal(fits?[41d]:[],row.Hits.Select(h=>h.RequiredReachMm!.Value));
+    }
+
+    [Fact] public void AJobWithoutHolesIsPlannedWithTheSuppliedSizes()
+    {
+        var drill=new AuditCutter("42","D10","Drill",10,40,118,"",2,"projectToolList",Identity:"guid");
+        var op=new ProjectAuditRow("one","Drill","HoleMachiningOp",null,null,null,ProjectToolAudit.Drill([],null));
+        var rows=ProjectToolPlan.Rows(new AuditReport(1,"test.stcp","metric",0,[op],[drill,drill with {Id="43",ReachMm=39}],[]),
+            new Dictionary<string,ProjectPlanGeometry>{{"one",new("one","tip",10,40)}});
+        Assert.Equal("42",Assert.Single(rows[0].Hits).Key.ToolId);
+    }
+
     [Fact] public async Task WithoutTheSpindleNoSavedAssemblyIsOfferedAndTheSpindleIsAsked()
     {
         var api=new FakeToolsApi { OperationAnswer=System.Text.Json.Nodes.JsonNode.Parse("""

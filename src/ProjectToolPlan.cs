@@ -48,7 +48,7 @@ internal static class ProjectToolPlan
                 double? knownDepth = holes.Length > 0 && holes.All(h => h.DepthMm != null) ? holes.Max(h => h.DepthMm) : null;
                 string? mode = input?.Mode ?? knownBottom;
                 if (input?.WidthMm is double wd && diameters.OfType<double>().Any(d => Math.Abs(d - wd) > Tolerance(wd)) ||
-                    input?.DepthMm is double dp && holes.Any(h => h.DepthMm > dp + Tolerance(dp)) ||
+                    input?.DepthMm is double dp && holes.Any(h => h.DepthMm > dp + Tolerance(dp) + h.DepthSlackMm) ||
                     input?.Mode != null && modes.Any(m => m == "blind" ? mode == "through" : m != mode))
                     failure = "Supplied geometry conflicts with known hole dimensions or depth reference.";
                 b = b with
@@ -117,14 +117,15 @@ internal static class ProjectToolPlan
                 if (magazines.Count == 1) magazine = magazines[0];
                 else if (magazines.Count > 1) row.Questions.Add("magazine");
             }
+            // Each hole counts with what its own levels leave open, as in the audit. A job without holes has the supplied sizes alone.
+            var job = holes?.DefaultIfEmpty(new(null, null, null, false, 0)).Select(h => new HoleReading(b.Diameter,
+                (input?.DepthMm ?? h.DepthMm) + (b.Breakthrough ?? 0), b.Bottom) { DepthSlackMm = h.DepthSlackMm }).ToArray();
             foreach (var tool in audit.ProjectInventory)
             {
                 if (string.IsNullOrWhiteSpace(tool.Identity) || tool.Source == "machineMagazine" &&
                     (string.IsNullOrWhiteSpace(magazine) || !string.Equals(magazine, tool.Magazine, StringComparison.OrdinalIgnoreCase))) continue;
-                var fit = holes == null ? ProjectToolAudit.Mill(b, tool) :
-                    ProjectToolAudit.Drill([new HoleReading(b.Diameter, b.Depth, b.Bottom)], tool);
-                double? needed = fit.RequiredReachMm + (b.Breakthrough ?? 0);
-                if (fit.Status != "fitsGeometry" || needed == null || tool.ReachMm + Tolerance(needed) < needed) continue;
+                var fit = job == null ? ProjectToolAudit.Mill(b, tool) : ProjectToolAudit.Drill(job, tool);
+                if (fit.Status != "fitsGeometry" || fit.RequiredReachMm is not { } needed) continue;
                 var key = new PlanCandidate(tool.Source, tool.Id, tool.Identity, null, null, null, tool.Magazine, tool.Position);
                 row.Hits.Add(new(key, tool.Name, tool.ReachMm, needed, "Verified job diameter/clearance and working reach.",
                     op.AssignedTool?.Id == tool.Id && op.AssignedTool.Source == tool.Source));

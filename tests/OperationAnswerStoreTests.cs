@@ -95,4 +95,25 @@ public class OperationAnswerStoreTests
             mem.Forget("id");Assert.Empty(mem.Read(report));
         } finally {dir.Delete(true);}
     }
+
+    /// <summary>An answer belongs to the holes. How exactly their depth is known is no part of them, and earlier versions did not say it.</summary>
+    [Fact] public void AnAnswerStaysThatOfTheSameHoles()
+    {
+        var dir=Directory.CreateTempSubdirectory("project-answers-");
+        try {
+            string path=Path.Combine(dir.FullName,"part.stcp"),answers=Path.Combine(dir.FullName,"answers");File.WriteAllText(path,"saved");
+            var mem=new OperationAnswerStore(answers);
+            AuditReport Of(HoleGroup holes)=>new(1,path,"metric",0,
+                [new("id","Holes","TSTHoleMachiningOp",null,null,null,new("needsInput",["bottom"],[],[holes]))],[],[],ProjectModified:false);
+            var holes=new HoleGroup(6,20.4,"blind",false,2);
+            Assert.StartsWith("Remembered",mem.Remember(Of(holes with {DepthSlackMm=0.0001}),new("id","tip")));
+            Assert.Equal("tip",mem.Read(Of(holes))["id"].Mode);
+            Assert.Empty(mem.Read(Of(holes with {DepthMm=20.5})));
+
+            var saved=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Directory.GetFiles(answers).Single()))!;
+            Assert.Equal(ProjectToolChangePlan.Digest(new {operationUnits="metric",operationId="id",operationType="TSTHoleMachiningOp",
+                setup=(string?)null,machine=(string?)null,material=(string?)null,millingGeometry=(string?)null,
+                holeGroups=new[]{new {diameterMm=6,depthMm=20.4,bottom="blind",unresolved=false,count=2}}}),(string?)saved["geometryHash"]);
+        } finally {dir.Delete(true);}
+    }
 }
