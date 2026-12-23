@@ -15,7 +15,8 @@ public partial class ComponentTools
     [McpServerTool(Name="review_cutting_conditions",ReadOnly=true),Description(
         "Match a manufacturer's article or series feeds and speeds to this pass. Specify material, operation or supplier operation code, apMm, aeMm, coolant and known limits. " +
         "For turning specify the workpiece cutting diameter for rpm conversion. All limits are supplied facts; missing conditions remain unverified. " +
-        "Returns publisher ranges, conversions, checked limits and separately the caller's private tested corrections. Staff permission required.")]
+        "Returns publisher ranges, conversions, checked limits and separately the caller's private tested corrections. " +
+        "limitSource says where the upper limits come from, or that there is nothing to compare with. Staff permission required.")]
     public Task<string> ReviewCuttingConditions(string id,CuttingPass context) => Replies.WithToken(tokens,async token=>{
         if(Ids.Of(id) is not { } cid)return Ids.NotAComponent(id);
         try{return (await api.ReviewCutting(cid,context,token)).ToJsonString();}

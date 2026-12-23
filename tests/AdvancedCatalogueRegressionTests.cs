@@ -56,6 +56,36 @@ public class AdvancedCatalogueRegressionTests
         Assert.Contains("page=3 and size=3", reply);
     }
 
+    /** The site compares the nearest 20,000 and pages through those. The best match can be among the rest. */
+    [Theory]
+    [InlineData("10", 2, false, "repeat it with a smaller diameterToleranceMm or differentMaker=true")]
+    [InlineData("10", 2, true, "repeat it with a smaller diameterToleranceMm")]
+    [InlineData("null", 2, false, "repeat it with differentMaker=true")] // a holder: the tolerance does nothing
+    [InlineData("null", 2, true, "use find_components with a maker")]
+    [InlineData("10", 0, true, "use find_components with a maker")]
+    public async Task AnalogsSayWhereNotAllWereCompared(string diameter, double tolerance, bool differentMaker, string narrower)
+    {
+        string id = G("source");
+        _api.Analogs[id] = JsonNode.Parse($$"""
+            {"source":{"name":"EM10","diameterMm":{{diameter}}},"page":0,"total":98671,"compared":20000,"hasMore":true,"candidates":[{"name":"EM12"}]}
+            """)!.AsObject();
+        string[] reply = (await Tools().FindComponentAnalogs(id, tolerance, differentMaker)).Split(Environment.NewLine);
+        Assert.StartsWith("Analogs: 98671 found, page 1 of 1000 (", reply[1]);
+        Assert.Equal($"Only 20000 of them were compared, the nearest by size and mounting, so a closer one may be missing. To narrow the search, {narrower}.", reply[2]);
+    }
+
+    [Theory]
+    [InlineData("")] // an older site does not say how many it has compared
+    [InlineData("\"compared\":40,")]
+    public async Task AnalogsSayNothingWhereAllWereCompared(string compared)
+    {
+        string id = G("source");
+        _api.Analogs[id] = JsonNode.Parse($$"""{"page":0,"total":40,{{compared}}"hasMore":true,"candidates":[{"name":"EM12"}]}""")!.AsObject();
+        string reply = await Tools().FindComponentAnalogs(id);
+        Assert.Contains("40 found, page 1 of 2 (", reply);
+        Assert.DoesNotContain("compared", reply);
+    }
+
     [Fact]
     public async Task AnalogsDistinguishesAnEmptyPageFromAnEmptySearch()
     {

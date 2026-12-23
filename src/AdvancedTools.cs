@@ -73,7 +73,9 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             string toleranceText = tolerance.ToString(CultureInfo.InvariantCulture);
             var candidates = Arr(data, "candidates", "items", "analogs");
             long? total = Long(data, "total");
-            long pages = total is > 0 ? 1 + (total.Value - 1) / pageSize : 0;
+            // Of very many the site compares only the nearest, and pages through those. An older one does not say how many.
+            long? compared = Long(data, "compared") is { } count && count < total ? count : null;
+            long pages = (compared ?? total) is { } listed and > 0 ? 1 + (listed - 1) / pageSize : 0;
             bool hasMore = Flag(data, "hasMore") ?? (current + 1 < pages);
 
             if (candidates == null || candidates.Count == 0)
@@ -96,6 +98,14 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
             string summary = pages > 0 ? $"{total} found, page {current + 1} of {pages}" : $"page {current + 1}";
             reply.AppendLine($"Analogs: {summary} (±{toleranceText} mm"
                 + (differentMaker ? ", different maker" : "") + "):");
+            if (compared != null)
+            {
+                var narrower = new List<string>();
+                if (tolerance > 0 && (source == null || Dbl(source, "diameterMm") is > 0)) narrower.Add("a smaller diameterToleranceMm");
+                if (!differentMaker) narrower.Add("differentMaker=true");
+                reply.AppendLine($"Only {compared} of them were compared, the nearest by size and mounting, so a closer one may be missing. To narrow the search, "
+                    + (narrower.Count > 0 ? $"repeat it with {string.Join(" or ", narrower)}." : "use find_components with a maker."));
+            }
 
             long rank = current * pageSize;
             foreach (var node in candidates)

@@ -49,12 +49,15 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
                 return "ERROR: specify minimum or maximum, and the operation units (metric or imperial).";
             IReadOnlyList<CuttingSetting> settings;
             CuttingSource source;
+            string? limitSource=null;
             if(context!=null) {
                 if(string.IsNullOrWhiteSpace(conditionKey)||speedUnit!="rpm"||feedUnit!="mm/min")
                     return "ERROR: supply the reviewed condition key; verified fixed pairs use rpm and mm/min.";
                 var review=await api.ReviewCutting(cid,context with {OnlyCondition=condition,Offset=0,Size=1},token);
                 var row=review["items"]?.AsArray().FirstOrDefault(r=>(string?)r?["key"]==conditionKey);
-                if(row==null)return "ERROR: the requested condition has changed or conflicts with this pass.";
+                // Where the upper limit comes from, or that there is nothing to compare with, in the site's own sentence.
+                limitSource=(string?)review["limitSource"];
+                if(row==null)return "ERROR: the requested condition has changed or conflicts with this pass."+(limitSource==null?"":" "+limitSource);
                 if(!previewOnly&&!acceptUnverified&&(string?)row["status"]=="partial")
                     return "ERROR: confirm the unverified pass conditions before applying this row.";
                 System.Text.Json.Nodes.JsonNode? pair;
@@ -75,11 +78,12 @@ public sealed partial class LocalEncyTools(IToolsApi api, TokenProvider tokens)
             }
             string[] arguments = [projectPath, operationId, operationUnits,
                 .. settings.SelectMany(s => new[] { s.Unit, s.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture) })];
-            if (previewOnly) return await Run("cutting-preview", processId, arguments);
+            string Limited(string reply) => With(reply, "limitSource", reply.StartsWith('{') ? limitSource : null);
+            if (previewOnly) return Limited(await Run("cutting-preview", processId, arguments));
             if (source.Article == null && (await api.GetComponent(cid, token))?.Component is { } article)
                 source = source with { Maker = article.Maker ?? article.KitName, Article = article.Name };
-            return await Write("cutting", processId, arguments, new(operationId, "notApplied"), cancellationToken,
-                System.Text.Json.JsonSerializer.Serialize(source, AuditOutput.Json));
+            return Limited(await Write("cutting", processId, arguments, new(operationId, "notApplied"), cancellationToken,
+                System.Text.Json.JsonSerializer.Serialize(source, AuditOutput.Json)));
         });
 
     internal static JsonNode? ReviewedCorrection(JsonArray? corrections, string personalCorrectionId, string conditionKey)

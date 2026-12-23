@@ -119,6 +119,11 @@ public sealed class LiveWriteToolsTests : IDisposable
         });
         try
         {
+            if (args[0] == "cutting-preview")
+            {
+                Console.WriteLine("""{"status":"preview"}"""); // it only reads, and has no part in these tests but its reply
+                return 0;
+            }
             if (args[0] == "read-again") desk = desk with { In = new StringReader(Meanwhile(ency, args, Console.In.ReadToEnd())) };
             return ency.Run(args, desk);
         }
@@ -320,21 +325,45 @@ public sealed class LiveWriteToolsTests : IDisposable
         Assert.Contains("Not checked for this operation: material, kind of machining, depth of cut, width of cut, coolant, limits of the machine and the holder", window);
     }
 
+    private Task<string> ApplyReviewed(bool acceptUnverified = false, bool previewOnly = false) =>
+        _tools.ApplyOperationCutting(Cutter, 2, "maximum", "rpm", "mm/min", _pid, FakeEncy.ProjectPath, FakeEncy.Slot, "metric",
+            new CuttingPass("P steel", "Slot milling", ApMm: 5, MachineMaxRpm: 4500, MachineMaxFeedMmMin: 9000), "k1",
+            previewOnly: previewOnly, acceptUnverified: acceptUnverified);
+
+    private const string Reviewed = """
+        {"article":"MC326-12","maker":"Walter","items":[{"key":"k1","condition":2,"kind":"article","material":"P steel","operation":"Slot milling",
+         "status":"partial","checks":[{"field":"material","status":"verified"},{"field":"operation","status":"verified"},
+         {"field":"apMm","status":"unknown"},{"field":"rpm","status":"limited"},{"field":"feedMmMin","status":"verified"}],
+         "fixedPairs":[{"boundary":"maximum","rpm":4500,"feedMmMin":700}]}]}
+        """;
+
+    /** The site says in a sentence where the upper limit comes from, or that there is nothing to compare with. An older one leaves it out. */
+    [Fact]
+    public async Task AReviewedSpeedComesWithWhereItsLimitIsFrom()
+    {
+        const string checkedOnly = "Only supplied or published positive limits were checked.", nothing = "No speeds and feeds are published for this tool.";
+        Environment.SetEnvironmentVariable(Answer, "yes");
+        var review = ((SiteWithFiles)_site).Review = JsonNode.Parse(Reviewed)!.AsObject();
+        Assert.Null(JsonNode.Parse(await ApplyReviewed(previewOnly: true))!["limitSource"]);
+        review["limitSource"] = checkedOnly;
+        Assert.Equal(checkedOnly, (string?)JsonNode.Parse(await ApplyReviewed(previewOnly: true))!["limitSource"]);
+        var applied = JsonNode.Parse(await ApplyReviewed(acceptUnverified: true))!;
+        Assert.Equal(("applied", checkedOnly), ((string?)applied["status"], (string?)applied["limitSource"]));
+
+        review["items"] = new JsonArray();
+        review["limitSource"] = nothing;
+        Assert.Equal("ERROR: the requested condition has changed or conflicts with this pass. " + nothing, await ApplyReviewed());
+        review.Remove("limitSource");
+        Assert.Equal("ERROR: the requested condition has changed or conflicts with this pass.", await ApplyReviewed());
+    }
+
     [Fact]
     public async Task AcceptingTheUnverifiedLeavesTheWindowAndWhatItNames()
     {
         Environment.SetEnvironmentVariable(Answer, "no");
-        ((SiteWithFiles)_site).Review = JsonNode.Parse("""
-            {"article":"MC326-12","maker":"Walter","items":[{"key":"k1","condition":2,"kind":"article","material":"P steel","operation":"Slot milling",
-             "status":"partial","checks":[{"field":"material","status":"verified"},{"field":"operation","status":"verified"},
-             {"field":"apMm","status":"unknown"},{"field":"rpm","status":"limited"},{"field":"feedMmMin","status":"verified"}],
-             "fixedPairs":[{"boundary":"maximum","rpm":4500,"feedMmMin":700}]}]}
-            """)!.AsObject();
-        Task<string> Apply(bool acceptUnverified) => _tools.ApplyOperationCutting(Cutter, 2, "maximum", "rpm", "mm/min", _pid, FakeEncy.ProjectPath,
-            FakeEncy.Slot, "metric", new CuttingPass("P steel", "Slot milling", ApMm: 5, MachineMaxRpm: 4500, MachineMaxFeedMmMin: 9000), "k1",
-            acceptUnverified: acceptUnverified);
-        Assert.StartsWith("ERROR: confirm the unverified", await Apply(false));
-        Assert.Contains("declined", await Apply(true));
+        ((SiteWithFiles)_site).Review = JsonNode.Parse(Reviewed)!.AsObject();
+        Assert.StartsWith("ERROR: confirm the unverified", await ApplyReviewed());
+        Assert.Contains("declined", await ApplyReviewed(acceptUnverified: true));
         var worked = Worked();
         string window = (string)worked["window"]!;
         Assert.Contains("New: 4500 rpm · 700 mm/min", window);
