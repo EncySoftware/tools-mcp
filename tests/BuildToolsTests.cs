@@ -32,6 +32,8 @@ public class BuildToolsTests : IDisposable
     [InlineData(1, "Special arbor 22: no connection published", "1 part is not in the file: Special arbor 22: no connection published.")]
     [InlineData(2, "Special arbor 22: no bore; Fräser 12: no shank.", "2 parts are not in the file: Special arbor 22: no bore; Fräser 12: no shank.")]
     [InlineData(5, "Special arbor 22: no bore; Fräser 12: no shank", "5 parts are not in the file: Special arbor 22: no bore; Fräser 12: no shank; …")]
+    [InlineData(3, "Drill 12; long: no shank; Fräser 12: no shank", "3 parts are not in the file: Drill 12; long: no shank; Fräser 12: no shank; …")]
+    [InlineData(2, "Drill 12; long: no shank; Fräser 12: no shank", "2 parts are not in the file: Drill 12; long: no shank; Fräser 12: no shank.")]
     [InlineData(5, null, "5 parts are not in the file.")]
     public async Task AKitNamesThePartsThatAreNotInIt(int count, string? why, string said)
     {

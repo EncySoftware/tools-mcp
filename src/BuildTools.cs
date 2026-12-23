@@ -88,7 +88,8 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
         string said = $"{count} {(more ? "more " : "")}{(count == 1 ? "part is" : "parts are")} not in the file";
         string why = left.Why?.Trim().TrimEnd('.') ?? "";
         if (why.Length == 0) return said + ". ";
-        return $"{said}: {why}" + (left.Why!.Length >= LeftOut.LongestWhy ? "… " : why.Split("; ").Length < count ? "; … " : ". ");
+        int named = why.Split("; ").Count(part => part.Contains(": ")); // each is "name: reason", and a name can have a "; " of its own
+        return $"{said}: {why}" + (left.Why!.Length >= LeftOut.LongestWhy ? "… " : named < count ? "; … " : ". ");
     }
 
     internal const string GtcHint = "Import in ENCY advanced tools mode with Equipment → Load GTC, or use local import_project_gtc.";
