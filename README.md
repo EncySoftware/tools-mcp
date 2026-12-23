@@ -101,8 +101,8 @@ catalogue extension lists the account's libraries.
 | `save_component_file` | Saves the supplier's STEP model, drawing or photo, named after the component. |
 | `export_library` | Saves a library as one `.mKit`. Says how many of its parts are gone from the catalogue, and which others are not in the file and why. |
 | `export_shelf_gtc` | The catalogue parts of a shelf's saved assemblies as one GTC package, with what was left out and why. |
-| `export_tool_list` | Saves the library's ENCY tool list as a `.tom` file and reports how many assemblies were exported or omitted. |
-| `export_assembly` | Saves one saved assembly as an ENCY `.sc12tool` file. |
+| `export_tool_list` | Saves the library's ENCY tool list as a `.tom` file, in mm or with `units` in inches as the project it is opened in has them, and reports how many assemblies were exported or omitted. |
+| `export_assembly` | Saves one saved assembly as an ENCY `.sc12tool` file, in mm or inches like the tool list. |
 
 ### Look into the open ENCY project
 
@@ -154,7 +154,7 @@ None of them saves the project: save it in ENCY to keep the changes.
 | `install_shelf_in_project` | Install a saved shelf directly, returning magazine positions and the actual adapters from cutter to machine. Needs the sign-in. |
 | `import_project_gtc` | Import a GTC zip (absolute path) into the indicated open project. Pass the PID and project path from `list_project_tools`. Reports the created library, actual slots and skipped tools. |
 | `assign_installed_operation_tool` | Assign an existing project tool or magazine node, without importing it again. Rechecks the project, operation, tool identity and that the tool still has the size asked for. |
-| `assign_operation_drill` | Import the chosen drill or saved assembly and assign it to the selected drilling operation. Pass its IDs from the search and operation readout. ENCY also overwrites the operation's speed, feed and coolant, and replaces the tool in every operation where the project already has it: the window and the reply say so. Not for a project with a machine kit. Needs the sign-in. |
+| `assign_operation_drill` | Import the chosen drill or saved assembly and assign it to the selected drilling operation. Pass its IDs from the search and operation readout. ENCY also overwrites the operation's speed, feed and coolant, and replaces the tool in every operation where the project already has it: the window and the reply say so. The tool file is asked in the units of the project. Not for a project with a machine kit. Needs the sign-in. |
 | `assign_operation_mill` | The same for an end mill or saved assembly and the selected milling operation. Needs the sign-in. |
 | `apply_operation_cutting` | Apply a speed and feed from a numbered article condition to a specific operation in the open project. Select the endpoint, units and project measurement system. The preview (`previewOnly=true`) always runs. Needs the sign-in. |
 | `apply_project_tool_changes` | Assign the replacements of a preview, all in one go; it is listed only with the setting above. One window shows every before/after pair. Each assignment is checked again before it is made. The first failure stops the rest; changes already made stay in the open project. Where ENCY overwrites the speed, feed and coolant of an operation, the reply gives the old ones and the new ones; if the old ones cannot be read, nobody is asked and nothing is changed. |
