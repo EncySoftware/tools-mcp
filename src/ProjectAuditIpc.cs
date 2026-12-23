@@ -46,7 +46,7 @@ internal static partial class EncyIpc
             if (IsEncyDefault(raw, d)) {
                 // ENCY does not tell on which step of a hole the operation works: a step of another diameter leaves this one
                 // unproven, and the floor read with it
-                bool alone = sizes.All(size => Math.Abs(size - d) < 1e-5);
+                bool alone = sizes.All(size => HoleSelections.SameDiameter(size, d));
                 if (!alone) shape = null;
                 started.Add((holes.Count, raw, d, alone && sizes.Count > 0));
             }
@@ -61,9 +61,18 @@ internal static partial class EncyIpc
         // drilling takes its size from the tool, so a hole taken from a face or a point keeps the diameter ENCY started it with:
         // such a size counts only where the model shows a hole of it, with no step of another, in every place that has it
         foreach (var (index, raw, mm, _) in started)
-            if (started.Any(other => !other.Shown && Math.Abs(other.Mm - mm) < 1e-5))
+            if (started.Any(other => !other.Shown && HoleSelections.SameDiameter(other.Mm, mm)))
                 holes[index] = holes[index] with { DiameterMm = null, DiameterNote =
                     $"ENCY has {raw.ToString("0.####", CultureInfo.InvariantCulture)} {(scale == 1 ? "mm" : "in")} here, which may be only its default" };
+        // places of one hole give one number, the first one's: they are not two sizes to ask about or to plan for
+        var diameters = new List<double>();
+        for (int i = 0; i < holes.Count; i++)
+        {
+            if (holes[i].DiameterMm is not double mm) continue;
+            int first = diameters.FindIndex(other => HoleSelections.SameDiameter(other, mm));
+            if (first < 0) diameters.Add(mm);
+            else holes[i] = holes[i] with { DiameterMm = diameters[first] };
+        }
         return holes;
     }
 

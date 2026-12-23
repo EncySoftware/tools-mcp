@@ -147,6 +147,34 @@ public sealed class DefaultHoleDiameterTests : IDisposable
         Assert.Equal((null, Note, null), (group.DiameterMm, group.DiameterNote, group.Bottom));
     }
 
+    /** However ENCY rounds them, a step of another size leaves the default unproven, also one that is 0.02 mm off. */
+    [Theory]
+    [InlineData("imperial", 0.3937 * 25.4, 0.21654 * 25.4)]
+    [InlineData("imperial", 0.3937 * 25.4, 0.39449 * 25.4)]
+    [InlineData("metric", 10, 10.02)]
+    public void AStepOfAnotherSizeIsNoProofHoweverEncyRoundsIt(string units, double one, double other)
+    {
+        _ency.Units = units;
+        _ency.Operations[1].Job.Add(new FakeHole(_ency, "Hole", 10, 0, -20) { Steps = [one, other] });
+        var group = Assert.Single(Row(Audit()).Review.HoleGroups!);
+        Assert.Null(group.DiameterMm);
+        Assert.NotNull(group.DiameterNote);
+    }
+
+    /** An inch project: ENCY gives the hole of the model as 0.3937, and the operation's 10 mm are 0.3937008. */
+    [Fact]
+    public void TheSelectedOperationHasTheHoleThatEncyRoundedInTheModel()
+    {
+        _ency.Units = "imperial";
+        _ency.Operations[1].Job.Add(new FakeHole(_ency, "Hole", 10, 0, -20) { InModel = 0.3937 * 25.4 });
+        using var reply = new StringWriter();
+        EncyIpc.ReadSelectedOperation(["drill-context", "7", "auto"], 7, _ency.Project("drill-context"), AssemblyLoadContext.Default,
+            FakeEncy.ProjectPath, reply);
+        var hole = Assert.Single(JsonNode.Parse(reply.ToString())!["holes"]!.AsArray())!;
+        Assert.Equal((10d, (string?)null, "cylinder"), ((double?)hole["diameterMm"], (string?)hole["diameterNote"], (string?)hole["bottom"]));
+        Assert.Equal(10d, (double?)Assert.Single(hole["recognized"]![0]!["steps"]!.AsArray())!["diameterMm"]);
+    }
+
     [Theory]
     [InlineData(10, 10)]
     [InlineData(8, 14)]

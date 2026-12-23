@@ -42,6 +42,43 @@ public sealed class ProjectGeometryTests
         Assert.Equal(new HoleStage("Hole M8", 6.8, 20, -17.5, 2.5, true, false, 118, new(0.7, 90), new(8, 15, -12.5, 2.5), null), threaded);
     }
 
+    /**
+     * ENCY rounds the diameter of a hole it has recognised to the project's digits, 3 in millimetres, 5 in inches and 4 where a
+     * person has set it so. The operation's own comes with all of them, and it counts; the model's is written to 0.001 mm.
+     */
+    [Theory]
+    [InlineData("imperial", 10, 0.3937, 10)]
+    [InlineData("imperial", 0.3937 * 25.4, 0.3937, 10)]
+    [InlineData("imperial", 5.5, 0.21654, 5.5)]
+    [InlineData("imperial", 5.5, 0.2166, 5.502)]
+    [InlineData("metric", 9.525, 9.524, 9.524)]
+    [InlineData("metric", 9.525, 9.526, 9.526)]
+    [InlineData("metric", 8.334375, 8.334, 8.334)]
+    public void AHoleEncyRoundedInTheModelIsStillTheOperationsHole(string units, double own, double inModel, double written)
+    {
+        _ency.Units = units;
+        _ency.Operations[1].Job.Add(new FakeHole(_ency, "Hole", own, 0, -20) { InModel = inModel * (units == "imperial" ? 25.4 : 1) });
+        var row = Audited(FakeEncy.Holes);
+        var hole = Assert.Single(row.Review.HoleGroups!);
+        Assert.Equal("cylinder", hole.Bottom);
+        Assert.Equal(own, hole.DiameterMm!.Value, 6);
+        Assert.Equal(written, Assert.Single(Assert.Single(row.RecognizedHoles!).Steps).DiameterMm);
+    }
+
+    /** Two places of an operation have one hole where their diameters are no further apart than that rounding. */
+    [Theory]
+    [InlineData("imperial", 10, 0.3937 * 25.4, 1)]
+    [InlineData("metric", 5.5, 5.502, 1)]
+    [InlineData("metric", 5.5, 5.51, 2)]
+    public void TwoPlacesAreOneHoleOnlyWithinWhatEncyRounds(string units, double one, double other, int holes)
+    {
+        _ency.Units = units;
+        _ency.Operations[1].Job.AddRange([new FakeHole(_ency, "A", one, 0, -20), new FakeHole(_ency, "B", other, 0, -20)]);
+        var groups = Audited(FakeEncy.Holes).Review.HoleGroups!;
+        Assert.Equal(holes, groups.Length);
+        Assert.Equal(one, groups[0].DiameterMm!.Value, 6);
+    }
+
     /** The depth is the difference of two levels, and 3.1 to -17.3 are 20.400000000000002 to a computer. The site calls a drill of 20.4 mm too short for that. */
     [Theory]
     [InlineData("metric")]

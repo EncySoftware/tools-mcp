@@ -41,9 +41,12 @@ public sealed class FakeHole(FakeEncy ency, string name, double diameter, double
     public bool Shown { get; init; } = true;
     /** The diameters of the steps of the compound hole the model has here; none for a plain hole. NaN is a step ENCY cannot read. */
     public double[] Steps { get; init; } = [];
+    /** The diameter in mm of the hole the model shows here, where ENCY's rounding makes it another than the operation's. */
+    public double? InModel { get; init; }
     /** What ENCY recognises in the model at this item. */
-    public FakeShape Recognized => Steps.Length == 0 ? this : new FakeCompoundHole(_project, _node, _top, _bottom,
-        Steps.Select(step => new FakeHole(_project, _node, step, _top, _bottom)).ToArray());
+    public FakeShape Recognized => Steps.Length > 0 ? new FakeCompoundHole(_project, _node, _top, _bottom,
+        Steps.Select(step => new FakeHole(_project, _node, step, _top, _bottom)).ToArray())
+        : InModel is { } rounded ? new FakeHole(_project, _node, rounded, _top, _bottom) : this;
 #pragma warning disable IDE1006
     public override TCamApiFeatureType get_FeatureType() => TCamApiFeatureType.caftHole;
     public double get_Diameter() => double.IsNaN(diameter) ? throw new InvalidOperationException("No answer.") : In(diameter);

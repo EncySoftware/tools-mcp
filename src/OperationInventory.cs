@@ -54,7 +54,7 @@ internal static partial class EncyIpc
                         // the caller reads in them whether the model has this diameter here, and no other
                         double size=Mm("Diameter");
                         sizes?.Add(size);
-                        if(Math.Abs(size-diameter)<1e-5) found.Add(new Shape(shape.Count("get_IsBlind")!=0?"blind":"through",height));
+                        if(HoleSelections.SameDiameter(size,diameter)) found.Add(new Shape(shape.Count("get_IsBlind")!=0?"blind":"through",height));
                     }
                 }
                 for(int i=0;i<feature.Count("get_SubFeatureCount");i++)Visit(feature.Object("get_SubFeature",i),level+1);

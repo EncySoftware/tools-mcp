@@ -13,6 +13,12 @@ internal sealed record RecognizedHole(string AssignedNode,string FeatureId,strin
 
 internal static class HoleSelections
 {
+    /// <summary>
+    /// ENCY rounds the diameter of a hole it recognises to its project's digits: 3 in millimetres, 5 in inches and 4 where a
+    /// person has set it so. Two diameters that differ by no more than 0.003 mm are one hole's.
+    /// </summary>
+    internal static bool SameDiameter(double mm, double other) => Math.Abs(mm - other) <= 0.003 + 1e-9;
+
     internal static List<RecognizedHole> Combine(IEnumerable<RecognizedHole> reads){
         var holes=reads.DistinctBy(h=>h.FeatureId).ToList();
         var inCompound=holes.Where(h=>h.Kind=="compoundHole").SelectMany(h=>h.Steps)
@@ -65,7 +71,8 @@ internal static partial class EncyIpc
                     return double.IsFinite(value)?value:null;
                 }catch(Exception e) when(ReadError(e)){return null;}
             }
-            var d=Value(hole,"Diameter",scale);var height=Value(hole,"Height",scale);
+            // a diameter ENCY has rounded has fewer than the seven digits of its interface, so it is only converted
+            var d=Value(hole,"Diameter")*scale;var height=Value(hole,"Height",scale);
             if(d is not >0 || height is not >0)return null;
             double? chamfer=Value(hole,"ChamferSize",scale), thread=Value(hole,"ThreadOD",scale);
             var angle=Value(hole,"ChamferAngle");var tip=Value(hole,"TipAngle");var threadHeight=Value(hole,"ThreadHeight",scale);
@@ -85,7 +92,9 @@ internal static partial class EncyIpc
                 thread is >0?new(thread.Value,threadHeight is >0?threadHeight:null,Value(hole,"ThreadZMin",scale),Value(hole,"ThreadZMax",scale)):null,
                 frame);
         }
-        bool MatchesDiameter(HoleStage step) => !(diameter>0) || Math.Abs(step.DiameterMm-diameter)<1e-5;
+        bool MatchesDiameter(HoleStage step) => !(diameter>0) || HoleSelections.SameDiameter(step.DiameterMm,diameter);
+        // the model's diameter is shown to 0.001 mm: 5.5, and not the 5.500116 that ENCY's 0.21654 in are
+        static HoleStage Shown(HoleStage step) => step with { DiameterMm=Math.Round(step.DiameterMm,3) };
         bool Visit(Handle f,int level,List<HoleStage>? group) {
             if(level>8 || --budget<0)throw new InvalidDataException("Hole feature tree is too large to verify.");
             if(f.Count("get_IsValid")==0)return false;
@@ -97,7 +106,7 @@ internal static partial class EncyIpc
                 if(stages.Any(MatchesDiameter)) {
                     var ordered=stages.DistinctBy(s=>s.FeatureId).ToList();
                     foreach(var s in ordered)compoundChildren.Add(s.FeatureId);
-                    result.Add(new(path,f.Text("get_Id"),"compoundHole",ordered,complete));
+                    result.Add(new(path,f.Text("get_Id"),"compoundHole",ordered.Select(Shown).ToList(),complete));
                 }
                 return group==null && complete;
             }else if(type=="caftHole"){
@@ -111,7 +120,7 @@ internal static partial class EncyIpc
         for(int i=0,n=list.Count("get_Count");i<n;i++)Visit(list.Object("get_Feature",i),0,null);
         foreach(var s in simple.DistinctBy(s=>s.FeatureId))
             if(!compoundChildren.Contains(s.FeatureId)&&MatchesDiameter(s))
-                result.Add(new(path,s.FeatureId,"hole",[s],true));
+                result.Add(new(path,s.FeatureId,"hole",[Shown(s)],true));
         return result.DistinctBy(r=>r.FeatureId).ToList();
     }
 }
