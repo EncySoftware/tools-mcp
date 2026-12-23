@@ -567,6 +567,7 @@ public class AdvancedCatalogueRegressionTests
         Assert.Contains("Unmatched: 50 16 754,50 16 754 S", reply);
         string described = typeof(AdvancedTools).GetMethod(nameof(AdvancedTools.BulkLookupArticles))!.GetParameters()[0]
             .GetCustomAttribute<DescriptionAttribute>()!.Description;
+        Assert.Contains("Send one article to an entry, and leave out quantities, prices and descriptions.", described);
         Assert.Contains("A single string with commas is looked up as one article first", described);
         Assert.EndsWith("In an array of several entries, each entry is one article.", described);
     }

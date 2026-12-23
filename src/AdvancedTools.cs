@@ -144,7 +144,8 @@ public partial class AdvancedTools(IToolsApi api, TokenProvider tokens)
         "was looked for and not found. A call looks for 45 seconds at most: the articles it did not get to are named " +
         "apart, for another call with these only.")]
     public Task<string> BulkLookupArticles(
-        [Description("Article numbers of up to 120 characters each. Accepts an array or a comma/newline/semicolon-separated list. " +
+        [Description("Article numbers of up to 120 characters each. Send one article to an entry, and leave out quantities, prices and descriptions. " +
+            "Accepts an array or a comma/newline/semicolon-separated list. " +
             "A single string with commas is looked up as one article first, and read as a list where the catalogue has none of that name. " +
             "In a list, an article with a comma of its own goes in double quotes. In an array of several entries, each entry is one article.")]
         string[] articles, CancellationToken cancellationToken = default) => BulkLookup(articles, Clock.GetUtcNow() + LookupLimit, cancellationToken);
