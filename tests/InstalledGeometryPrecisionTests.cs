@@ -55,6 +55,7 @@ public class InstalledGeometryPrecisionTests
     [InlineData(7.619, 3.81, 30.48, "exceedsWidth")]
     [InlineData(7.62, 3.809, 30.48, "exceedsCornerDiameter")]
     [InlineData(7.62, 3.81, 30.481, "insufficientReach")]
+    [InlineData(7.62, 3.81, 30.4801, "insufficientReach")] // no seventh digit is needed to tell these apart
     public void ARealMismatchRemainsAnError(double width, double radius, double depth, string reason)
     {
         var slot = Slot with { Width = width, InnerRadius = radius, Depth = depth };

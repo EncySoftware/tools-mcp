@@ -63,8 +63,8 @@ public class CuttingSettingTests
     }
 
     [Theory]
-    [InlineData(0.99999)]
-    [InlineData(1.00001)]
+    [InlineData(0.999998)] // 4999.99, which seven digits can tell from 5000
+    [InlineData(1.000002)]
     public void AValueThatEncyHasChangedWasNotRetained(double change)
     {
         var values = new Dictionary<string, double>();

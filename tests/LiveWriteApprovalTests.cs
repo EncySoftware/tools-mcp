@@ -19,7 +19,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     private readonly string _folder = Directory.CreateTempSubdirectory("tools-mcp-writes").FullName;
     private readonly FakeEncy _ency = new();
     private ApprovalText? _window;
-    private string _toolName = "Walter MC326 12", _units = "metric";
+    private string _toolName = "Walter MC326 12", _units = "metric", _rpm = "5000", _feed = "800";
 
     public LiveWriteApprovalTests()
     {
@@ -45,7 +45,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
         return name switch
         {
             "import" => (["import", "7", path, FakeEncy.Package(_folder, "MC326-12", "DC150-06"), ""], ""),
-            "cutting" => (["cutting", "7", path, FakeEncy.Slot, _units, "rpm", "5000", "mm/min", "800"],
+            "cutting" => (["cutting", "7", path, FakeEncy.Slot, _units, "rpm", _rpm, "mm/min", _feed],
                 JsonSerializer.Serialize(new CuttingSource("Walter", "MC326-12", 3, "P steel", "Slot milling", null, "maximum", null, null,
                     ["material", "limits"]), AuditOutput.Json)),
             "machine-assign" => (["machine-assign", "7", _units, "slot", "12", "20", "0", "", path, FakeEncy.Slot, "42", "guid-42"], ""),
@@ -427,6 +427,21 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal(31.49606, (double)_ency.Operations[0].Used["ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut"]);
         // those are 799.999924 mm/min, which nobody has asked for
         Assert.Equal(800, (double?)reply["actual"]!["feed"]!["value"]);
+        Assert.Contains("Speed, feed and coolant now: 5000 rpm · 800 mm/min (31.4961 in/min)", Window("mill-assign"));
+    }
+
+    /** 200 m/min on a cutter of 10 mm are 6366.19772 rpm. ENCY's interface makes 6366.198 of them, and those are what was asked for. */
+    [Theory]
+    [InlineData("metric")]
+    [InlineData("imperial")]
+    public void ASpeedThatIsNoRoundNumberIsWrittenOnce(string units)
+    {
+        _units = _ency.Units = units;
+        (_rpm, _feed) = ("6366.19772", "1273.239544");
+        Assert.Equal("applied", (string?)JsonNode.Parse(Run("cutting", () => true))!["status"]);
+        int written = _ency.Writes.Count;
+        Assert.Equal("unchanged", (string?)JsonNode.Parse(Run("cutting", () => true))!["status"]);
+        Assert.Equal(written, _ency.Writes.Count);
     }
 
     /** 10 mm are 0.3937008 in for ENCY's interface, and those are more than 10 mm again. */
@@ -438,7 +453,9 @@ public sealed class LiveWriteApprovalTests : IDisposable
         var plan = new ToolPlanRequest(FakeEncy.ProjectPath, "imperial", [new(FakeEncy.Slot, "44", "guid-44", "slot", 10, 30, NoInsideCorner: true)]);
         using var preview = new StringWriter();
         _ency.Run(["tool-plan", "7", "preview"], Desk(new StringReader(JsonSerializer.Serialize(plan, AuditOutput.Json)), preview));
-        Assert.Equal("ready", (string?)JsonNode.Parse(preview.ToString())!["status"]);
+        var found = JsonNode.Parse(preview.ToString())!;
+        Assert.Equal("ready", (string?)found["status"]);
+        Assert.Equal((10, 30), ((double)found["rows"]![0]!["after"]!["diameterMm"]!, (double)found["rows"]![0]!["after"]!["reachMm"]!));
 
         using var server = new ServerLine("", LiveBatchWorker.Proceed);
         using var reply = new StringWriter();
@@ -783,10 +800,18 @@ public sealed class LiveWriteApprovalTests : IDisposable
         const string now = " They are now 200 rpm · 200 mm/min · coolant 1 (Flood).";
         Assert.Equal(OldSpeeds(command) + now, (string?)ReadAgain(command)["detail"]);
         _ency.Operations[0].ToolId = "41";
-        _ency.Operations[0].Set("ConditionsSection.Spindle.Speed.RPM", 5000d);
+        _ency.Operations[0].Set(Rpm, 5000d);
         _ency.OnWrite = _ => { _ency.OnWrite = null; _ency.Operations[0].ToolId = "42"; throw new InvalidOperationException("ENCY reported an error."); };
         Assert.Equal("ENCY reported an error. The operation's speed, feed and coolant were 5000 rpm · 200 mm/min · coolant 1 (Flood). "
             + "They are now 5000 rpm · 200 mm/min · coolant 1 (Flood).", (string?)Outcome(command)["detail"]);
+    }
+
+    /** The tool is in the operation. That its speeds cannot be read is no reason to call that failed. */
+    [Fact]
+    public void SpeedsThatCannotBeReadAfterAnAssignmentAreSaidToBeSo()
+    {
+        _ency.Tools[1].Speeds[Rpm] = "none";
+        Assert.Contains("T#5 End mill 12 new. " + OldSpeeds("machine-assign") + " What they are now could not be read. apply_operation_cutting", Run("machine-assign", () => true));
     }
 
     /** The second worker may wait for ENCY first. What is left has to be enough for reading the project. */
@@ -822,7 +847,8 @@ public sealed class LiveWriteApprovalTests : IDisposable
         if (what == "corrector") _ency.Tools[^1].LengthCorrector = 31;
         var outcome = ReadAgain("mill-assign");
         Assert.Equal("applied", (string?)outcome["status"]);
-        Assert.Contains("speed, feed and coolant were 200 rpm · 200 mm/min · coolant 1 (Flood). They are now 200 rpm", (string?)outcome["detail"]);
+        Assert.StartsWith("The operation's speed, feed and coolant were 200 rpm · 200 mm/min · coolant 1 (Flood). "
+            + "They are now 200 rpm · 200 mm/min · coolant 1 (Flood), which ENCY keeps with this tool.", (string?)outcome["detail"]);
         Assert.Contains($"also in Side finishing [{FakeEncy.Side}]", (string?)outcome["detail"]);
     }
 
@@ -898,6 +924,20 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains(why, (string?)outcome["detail"] ?? "");
     }
 
+    /** ENCY refuses to take them over, and to have the old ones back. One that tells no units does not put its own there either. */
+    [Fact]
+    public void SpeedsThatCouldNotBeSetBackAreLeftOpen()
+    {
+        _ency.Units = null;
+        bool refuses = false;
+        _ency.OnWrite = call => { if (refuses |= call == "LoadFromXmlProp") throw new InvalidOperationException("ENCY reported an error."); };
+        var outcome = Outcome("cutting");
+        Assert.Equal("stateUnknown", (string?)outcome["status"]);
+        Assert.StartsWith("Check the operation: restoring its original values failed.", (string?)outcome["detail"]);
+        Assert.Contains("The operation's speed and feed were 3000 rpm", (string?)outcome["detail"]);
+        Assert.EndsWith("may not have taken them over. Repeat the request: it asks again if ENCY has not.", (string?)outcome["detail"]);
+    }
+
     /** The speeds that stand in the operation's properties since a change that was cut short. ENCY has not taken them over. */
     [Theory]
     [InlineData(5000, 800)] // those of the request
@@ -915,7 +955,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     [Fact]
     public void AnEncyThatDoesNotTellWhatItWorksWithIsNotAnsweredFor()
     {
-        _ency.Operations[0].Set("ConditionsSection.Spindle.Speed.RPM", 5000d);
+        _ency.Operations[0].Set(Rpm, 5000d);
         _ency.Operations[0].Set("ConditionsSection.Feeds.WorkFeed.Value.ValuePerMinut", 800d);
         var reply = JsonNode.Parse(Run("cutting", () => true))!;
         Assert.Equal(("unchanged", "The project already has it. Nothing was written."), ((string?)reply["status"], (string?)reply["detail"]));
