@@ -111,6 +111,18 @@ public class UnheardRepliesTests
         Assert.Equal("made", await calls.Made("import_project_gtc"));
     }
 
+    /** A simulation writes nothing into the project: neither a note that waits nor one just given holds it back. */
+    [Fact]
+    public async Task ASimulationIsNotHeldByANote()
+    {
+        await using var server = McpServer.Create(new StreamServerTransport(Stream.Null, Stream.Null), new McpServerOptions());
+        var calls = new Calls(server);
+        await calls.Cancelled("import_project_gtc");
+
+        Assert.Equal("NOTE, made", await calls.Made("simulate_project_tool_assemblies"));
+        Assert.Equal("made", await calls.Made("simulate_project_tool_assemblies"));
+    }
+
     private static string Said(CallToolResult result) => string.Join('\n', result.Content.OfType<TextContentBlock>().Select(t => t.Text));
 
     /** Calls through the filter, as the server makes them. A call that reaches its tool replies "made". */

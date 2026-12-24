@@ -288,6 +288,9 @@ public class SetupCommandTests : IDisposable
     [InlineData("[mcp_servers]\nmy-ency-tools = { command = \"x\", tool_timeout_sec = 5 }\nency-tools = { command = \"tools-mcp\" }\n", "utf-8")]
     [InlineData("[mcp_servers]\nother = { command = \"C:/ency-tools/x\", tool_timeout_sec = 5 }\nency-tools = { command = \"tools-mcp\" }\n", "utf-8")]
     [InlineData("mcp_servers.ency-tools.command = \"tools-mcp\"\n", "utf-8")]
+    // the servers under a quoted name: ours is still seen, and no second table is added
+    [InlineData("\"mcp_servers\".ency-tools.command = \"tools-mcp\"\n", "utf-8")]
+    [InlineData("['mcp_servers']\nency-tools = { command = \"tools-mcp\" }\n", "utf-8")]
     [InlineData("note = \"\"\"\n[mcp_servers.ency-tools]\n\"\"\"\n", "utf-8")]
     [InlineData("[mcp_servers.ency-tools]\nargs = [\n", "utf-8")]
     [InlineData("# caf\u00e9\n[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\n", "latin1")]
@@ -437,6 +440,20 @@ public class SetupCommandTests : IDisposable
     {
         Directory.CreateDirectory(CodexHome);
         const string mine = "note = \"\"\"a \"quoted\"\"\"\"\nother = ''''b''''\n[mcp_servers.figma]\ncommand = \"figma-mcp\"\n";
+        File.WriteAllText(CodexConfig, mine);
+
+        var (_, output) = await Run();
+
+        Assert.Equal(mine + "\n[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\ntool_timeout_sec = 1860\n", File.ReadAllText(CodexConfig));
+        Assert.Contains("Codex: ency-tools added", output);
+    }
+
+    /** A quote or a bracket in a comment opens nothing: such a file takes the table as any other does. */
+    [Fact]
+    public async Task ACommentKeepsNoTableOut()
+    {
+        Directory.CreateDirectory(CodexHome);
+        const string mine = "# don't remove [this\nmodel = \"gpt-5\" # ] nor { \"this\n";
         File.WriteAllText(CodexConfig, mine);
 
         var (_, output) = await Run();

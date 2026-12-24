@@ -671,6 +671,17 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Contains($"Use operationUnits {to}.", (string?)outcome["detail"]);
     }
 
+    /** A plan of several operations is stale as a whole, says the first operation why, and skips the rest. */
+    [Fact]
+    public void APlanStoppedForTheUnitsSaysSoOfEveryOperation()
+    {
+        _planned = [FakeEncy.Slot, FakeEncy.Side];
+        var reply = JsonNode.Parse(Run("tool-plan", () => { _ency.Units = "imperial"; return true; }))!;
+        Assert.Empty(_ency.Writes);
+        Assert.Equal("stalePreview", (string?)reply["status"]);
+        Assert.Equal(["stale", "skipped"], reply["outcomes"]!.AsArray().Select(o => (string?)o!["status"]));
+    }
+
     /** An ENCY that named the units before the window and names none after the yes: nothing is written, and the reply says why. */
     [Theory]
     [InlineData("cutting")]
