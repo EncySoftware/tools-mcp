@@ -302,17 +302,26 @@ public class SetupCommandTests : IDisposable
     }
 
     /**
-     * What gives way to the program takes its args and folder with it, not its env: writing into the open project may be
-     * switched on there. An address has nothing to keep.
+     * Another command gives way to the program, and takes only its args and folder with it: the rest is the person's, the env
+     * where writing into the open project may be switched on, what they switched off. An address has nothing to keep.
      */
     [Theory]
-    [InlineData("""{"command":"D:/tools/tools-mcp.exe","args":["--x"],"cwd":"D:/tools","env":{"TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES":"1"}}""",
-        """{"command":"tools-mcp","env":{"TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES":"1"}}""",
-        """{"command":"tools-mcp","env":{"TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES":"1"},"toolTimeoutMs":1860000}""")]
-    [InlineData("""{"url":"https://old.example/mcp","headers":{"Authorization":"x"}}""",
+    [InlineData("""
+        {"command":"D:/tools/tools-mcp.exe","args":["--x"],"cwd":"D:/tools","env":{"TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES":"1"},
+         "envFile":"D:/tools/.env","disabledTools":["build_kit"],"enabled":false}
+        """,
+        """
+        {"command":"tools-mcp","env":{"TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES":"1"},
+         "envFile":"D:/tools/.env","disabledTools":["build_kit"],"enabled":false}
+        """,
+        """
+        {"command":"tools-mcp","env":{"TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES":"1"},
+         "envFile":"D:/tools/.env","disabledTools":["build_kit"],"enabled":false,"toolTimeoutMs":1860000}
+        """)]
+    [InlineData("""{"url":"https://old.example/mcp","headers":{"Authorization":"x"},"env":{"A":"1"},"toolTimeoutMs":5}""",
         """{"command":"tools-mcp"}""",
         """{"command":"tools-mcp","toolTimeoutMs":1860000}""")]
-    public async Task TheEnvOfAnotherCommandStays(string old, string cursor, string kimi)
+    public async Task AnotherCommandLeavesWhatThePersonSet(string old, string cursor, string kimi)
     {
         Directory.CreateDirectory(KimiHome);
         string mine = $$"""{"mcpServers":{"ency-tools":{{old}} } }""";
@@ -426,10 +435,11 @@ public class SetupCommandTests : IDisposable
         Assert.True(loggedIn);
     }
 
-    /** The person hears what to put in by hand, the time included: for a new entry and for one that only lacked it. */
+    /** The person hears what the entry has to be, whatever stands there now: nothing, ours without the time, an address. */
     [Theory]
     [InlineData("{}")]
     [InlineData("""{"mcpServers":{"ency-tools":{"command":"tools-mcp"}}}""")]
+    [InlineData("""{"mcpServers":{"ency-tools":{"url":"https://old.example/mcp"}}}""")]
     public async Task AKimiFileThatCannotBeWrittenIsNamedAndTheRestGoesOn(string mine)
     {
         Directory.CreateDirectory(KimiHome);
@@ -441,9 +451,109 @@ public class SetupCommandTests : IDisposable
 
             Assert.Equal(0, code);
             Assert.Contains("Kimi: could not write " + KimiFile, output);
-            Assert.Contains("\"toolTimeoutMs\": 1860000 in its entry", output);
+            Assert.Contains("""make its ency-tools entry {"command": "tools-mcp", "toolTimeoutMs": 1860000} by hand""", output);
         }
         finally { File.SetAttributes(KimiFile, FileAttributes.Normal); }
+    }
+
+    /** A Cursor file that cannot be written, or read, costs Cursor its server and not the other editors theirs. */
+    [Theory]
+    [InlineData("{}", true)]
+    [InlineData("{ not json", false)]
+    public async Task ACursorFileThatCannotBeTakenDoesNotStopTheOthers(string mine, bool readOnly)
+    {
+        Directory.CreateDirectory(CodexHome);
+        Directory.CreateDirectory(KimiHome);
+        File.WriteAllText(CursorConfig, mine);
+        if (readOnly) File.SetAttributes(CursorConfig, FileAttributes.ReadOnly);
+        var proc = new FakeProcessRunner().On("claude --version", stdout: "1.0.0").On("claude mcp add");
+        bool loggedIn = false;
+        try
+        {
+            var (code, output) = await Run(proc, hasLogin: false, onLogin: () => loggedIn = true);
+
+            Assert.Equal(1, code);
+            Assert.Equal(mine, File.ReadAllText(CursorConfig));
+            Assert.Contains(readOnly ? "Cursor: could not write " + CursorConfig : $"Cursor: {CursorConfig} is not valid JSON", output);
+            if (readOnly) Assert.Contains("""make its ency-tools entry {"command": "tools-mcp"} by hand""", output);
+            Assert.Contains("claude mcp add --scope user ency-tools -- tools-mcp", proc.Calls);
+            Assert.True(File.Exists(CodexConfig));
+            Assert.Equal("tools-mcp", Server(File.ReadAllText(KimiFile), "ency-tools"));
+            Assert.True(loggedIn);
+        }
+        finally { File.SetAttributes(CursorConfig, FileAttributes.Normal); }
+    }
+
+    /**
+     * Written back as UTF-8, the letters of another code page would come out as replacement marks: such a file is left as it
+     * is, one that begins with the mark of UTF-8 too.
+     */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileThatIsNotUtf8IsLeftAlone(bool mark)
+    {
+        Directory.CreateDirectory(KimiHome);
+        byte[] Bytes(string json) => [.. mark ? Encoding.UTF8.GetPreamble() : [], .. Encoding.Latin1.GetBytes(json)];
+        byte[] cursor = Bytes("""{"mcpServers":{"notes":{"command":"café"}}}""");
+        byte[] kimi = Bytes("""{"mcpServers":{"ency-tools":{"command":"tools-mcp"},"notes":{"command":"café"}}}""");
+        File.WriteAllBytes(CursorConfig, cursor);
+        File.WriteAllBytes(KimiFile, kimi);
+
+        var (code, output) = await Run();
+
+        Assert.Equal(cursor, File.ReadAllBytes(CursorConfig));
+        Assert.Equal(kimi, File.ReadAllBytes(KimiFile));
+        Assert.Contains($"Cursor: {CursorConfig} is not UTF-8", output);
+        Assert.Contains($"Kimi: {KimiFile} is not UTF-8", output);
+        Assert.Equal(1, code);
+    }
+
+    /** A file that begins with the mark of UTF-8, as Windows editors may leave it, is read like any other. */
+    [Fact]
+    public async Task AMarkOfUtf8IsNoObstacle()
+    {
+        Directory.CreateDirectory(KimiHome);
+        File.WriteAllText(KimiFile, """{"mcpServers":{"notes":{"command":"café"}}}""", new UTF8Encoding(true));
+
+        var (code, _) = await Run();
+
+        Assert.Equal(0, code);
+        Assert.Equal("café", Server(File.ReadAllText(KimiFile), "notes"));
+        Assert.Equal("tools-mcp", Server(File.ReadAllText(KimiFile), "ency-tools"));
+    }
+
+    /** A list or a text where the servers, or our entry, should be is the person's: it is not written over. */
+    [Theory]
+    [InlineData("""{"mcpServers":[{"name":"notes"}]}""", "mcpServers")]
+    [InlineData("""{"mcpServers":{"ency-tools":"tools-mcp --verbose"}}""", "ency-tools")]
+    public async Task WhatIsNotAnObjectIsNotWrittenOver(string mine, string what)
+    {
+        Directory.CreateDirectory(KimiHome);
+        File.WriteAllText(CursorConfig, mine);
+        File.WriteAllText(KimiFile, mine);
+
+        var (code, output) = await Run();
+
+        Assert.Equal(mine, File.ReadAllText(CursorConfig));
+        Assert.Equal(mine, File.ReadAllText(KimiFile));
+        Assert.Contains($"Cursor: {what} in {CursorConfig} is not an object", output);
+        Assert.Contains($"Kimi: {what} in {KimiFile} is not an object", output);
+        Assert.Equal(1, code);
+    }
+
+    /** A null holds nothing of the person's: our entry goes there. */
+    [Theory]
+    [InlineData("""{"mcpServers":null}""")]
+    [InlineData("""{"mcpServers":{"ency-tools":null}}""")]
+    public async Task ANullIsNothingToKeep(string mine)
+    {
+        File.WriteAllText(CursorConfig, mine);
+
+        var (code, _) = await Run();
+
+        Assert.Equal(0, code);
+        Assert.Equal("tools-mcp", Server(File.ReadAllText(CursorConfig), "ency-tools"));
     }
 
     [Fact]

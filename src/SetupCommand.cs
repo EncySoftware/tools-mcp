@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -25,16 +26,8 @@ public static class SetupCommand
                                      Func<bool> hasLogin, Func<Task<int>> login,
                                      bool noLogin, Action<string> write)
     {
-        // ---- Cursor
-        try
-        {
-            write("Cursor: " + AddToJson(cursorConfigPath));
-        }
-        catch (Exception e) when (e is JsonException or ArgumentException)
-        {
-            write(NotJson(cursorConfigPath, e));
-            return 1;
-        }
+        // ---- Cursor: where its file cannot be taken, the other editors are set up all the same
+        bool cursor = SetUpJson("Cursor", cursorConfigPath, kimi: false, write);
 
         // ---- Claude Code (optional; its CLI owns its own config)
         var version = await proc.Run("claude", "--version");
@@ -74,23 +67,7 @@ public static class SetupCommand
         }
 
         // ---- Kimi (optional): only when it is on the machine
-        if (Directory.Exists(kimiHome))
-        {
-            string kimiConfig = KimiConfig.ConfigPath(kimiHome);
-            try
-            {
-                write("Kimi: " + AddToJson(kimiConfig, kimi: true));
-            }
-            catch (Exception e) when (e is JsonException or ArgumentException)
-            {
-                write("Kimi: " + NotJson(kimiConfig, e));
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                write($"Kimi: could not write {kimiConfig} ({e.Message}) - add {ServerName} with the command {Command} to it by hand "
-                      + $"where it is not there yet, and {KimiConfig.ToolTimeout} in its entry");
-            }
-        }
+        if (Directory.Exists(kimiHome)) SetUpJson("Kimi", KimiConfig.ConfigPath(kimiHome), kimi: true, write);
 
         // ---- sign-in: setup is the one moment the person is at a terminal
         if (!noLogin && !hasLogin())
@@ -104,7 +81,7 @@ public static class SetupCommand
 
         write("");
         write("Done - restart your editor so it picks the server up, then ask it to find a tool.");
-        return 0;
+        return cursor ? 0 : 1;
     }
 
     /** What the other entries hold stays readable: `&` in an address and Cyrillic in a path are not turned into codes. */
@@ -113,20 +90,61 @@ public static class SetupCommand
         WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    /** Written back as UTF-8, the letters of another code page would be lost: such a file is not read at all. */
+    private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
+
     /**
-     * Merges the server into an `mcp.json`, the file of Cursor and of Kimi, and says what was done. Kimi's entry also names the
-     * time a call may take ({@link KimiConfig}; Cursor has no such setting): ours gets it where it has none, a value that is
-     * there stays.
+     * Sets the server up in an `mcp.json`, the file of Cursor and of Kimi, and says what was done there, or why nothing was:
+     * false then. What setup cannot keep as it is, it leaves alone.
      */
-    private static string AddToJson(string path, bool kimi = false)
+    private static bool SetUpJson(string client, string path, bool kimi, Action<string> write)
+    {
+        try
+        {
+            write($"{client}: {AddToJson(path, kimi)}");
+            return true;
+        }
+        catch (DecoderFallbackException) // an ArgumentException too, so ahead of those
+        {
+            write($"{client}: {path} is not UTF-8. Save it as UTF-8 and run setup again - it was left untouched.");
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException)
+        {
+            write($"{client}: {path} is not valid JSON ({e.Message}). Fix or delete it and run setup again - it was left untouched.");
+        }
+        catch (InvalidDataException e)
+        {
+            write($"{client}: {e.Message}. Fix or remove it and run setup again - the file was left untouched.");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            string entry = $"\"command\": \"{Command}\"" + (kimi ? ", " + KimiConfig.ToolTimeout : "");
+            write($"{client}: could not write {path} ({e.Message}) - make its {ServerName} entry {{{entry}}} by hand, "
+                  + "keeping your \"env\" if it has one");
+        }
+        return false;
+    }
+
+    /**
+     * Merges the server into the file and says what was done. Another command under our name, or an address, gives way to the
+     * program. Kimi's entry also names the time a call may take ({@link KimiConfig}; Cursor has no such setting): ours gets it
+     * where it has none, a value that is there stays.
+     */
+    private static string AddToJson(string path, bool kimi)
     {
         var root = File.Exists(path)
-            ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? throw new JsonException("not a JSON object")
+            ? JsonNode.Parse(StrictUtf8.GetString(File.ReadAllBytes(path)).TrimStart('\uFEFF')) as JsonObject
+              ?? throw new JsonException("not a JSON object")
             : new JsonObject();
         if (root["mcpServers"] is not JsonObject servers)
+        {
+            if (root["mcpServers"] != null) throw new InvalidDataException($"mcpServers in {path} is not an object");
             root["mcpServers"] = servers = new JsonObject();
+        }
 
         var before = servers[ServerName] as JsonObject;
+        if (before == null && servers[ServerName] != null) throw new InvalidDataException($"{ServerName} in {path} is not an object");
+
         string done;
         if (before?["command"]?.ToString() == Command)
         {
@@ -137,15 +155,16 @@ public static class SetupCommand
         }
         else
         {
-            var entry = new JsonObject { ["command"] = Command };
-            // Beside another command of ours what the person set stays: the env, where writes may be switched on, and in Kimi
-            // the time they chose. args and cwd were that command's.
-            if (before?["command"] != null)
-                foreach (string key in kimi ? new[] { "env", KimiConfig.TimeoutKey } : new[] { "env" })
-                    if (before.ContainsKey(key)) entry[key] = before[key]?.DeepClone();
+            string? was = (before?["url"] ?? before?["command"])?.ToString();
+            // What the person set beside another command stays: the env, where writes may be switched on, what they switched
+            // off. Only args and cwd were that command's. An entry for an address has nothing to keep.
+            var entry = before;
+            if (entry == null || entry["url"] != null) servers[ServerName] = entry = new JsonObject();
+            entry.Remove("args");
+            entry.Remove("cwd");
+            entry["command"] = Command;
             if (kimi && !entry.ContainsKey(KimiConfig.TimeoutKey)) entry[KimiConfig.TimeoutKey] = KimiConfig.TimeoutMs;
-            servers[ServerName] = entry;
-            done = (before?["url"] ?? before?["command"]) is { } was
+            done = was != null
                 ? $"{ServerName} in {path} now starts {Command} instead of {was}"
                 : $"{ServerName} added to {path}";
         }
@@ -154,7 +173,4 @@ public static class SetupCommand
         File.WriteAllText(path, root.ToJsonString(Readable));
         return done;
     }
-
-    private static string NotJson(string path, Exception e) =>
-        $"{path} is not valid JSON ({e.Message}). Fix or delete it and run setup again - it was left untouched.";
 }
