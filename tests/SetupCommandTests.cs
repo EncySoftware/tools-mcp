@@ -85,18 +85,50 @@ public class SetupCommandTests : IDisposable
         Assert.Equal("Not set up: Cursor - see above.", Last(output));
     }
 
-    /** Claude Code's CLI refuses to add a server it has: the server is set up, so the line says so and the last one is Done. */
-    [Fact]
-    public async Task AClaudeCodeThatHasTheServerAlreadyIsSetUp()
+    /** How `claude mcp get` shows a server, with the lines that say what it is in the middle. */
+    private static FakeProcessRunner ClaudeThatHasTheServer(string lines) => new FakeProcessRunner()
+        .On("claude --version", stdout: "2.0.0")
+        .On("claude mcp add", exit: 1, stderr: "MCP server ency-tools already exists in user config\n")
+        .On("claude mcp get ency-tools", stdout: "ency-tools:\n  Scope: User config (available in all your projects)\n"
+            + "  Status: \u2714 Connected\n" + lines + "\nTo remove this server, run: claude mcp remove ency-tools -s user\n");
+
+    /** Claude Code's CLI refuses to add a server it has: where that one is this program, it is set up and the last line is Done. */
+    [Theory]
+    [InlineData("tools-mcp")]
+    [InlineData("C:\\Users\\anna\\.dotnet\\tools\\tools-mcp.exe")]
+    [InlineData("/home/anna/.dotnet/tools/tools-mcp")]
+    public async Task AClaudeCodeThatHasTheServerAlreadyIsSetUp(string command)
     {
-        var proc = new FakeProcessRunner().On("claude --version", stdout: "2.0.0")
-            .On("claude mcp add", exit: 1, stderr: "MCP server ency-tools already exists in user config\n");
+        var proc = ClaudeThatHasTheServer($"  Type: stdio\r\n  Command: {command}\r\n");
 
         var (_, output) = await Run(proc);
 
         Assert.Contains("Claude Code: ency-tools is already registered", output);
         Assert.DoesNotContain("could not register", output);
         Assert.StartsWith("Done - ", Last(output));
+    }
+
+    /**
+     * The name can be taken by something else, the hosted server's address say: what is there is said and left as it is, and
+     * the last line does not call Claude Code set up. So too where the listing says nothing that can be read.
+     */
+    [Theory]
+    [InlineData("  Type: http\n  URL: https://tools.encycam.com/mcp\n", "is for the address https://tools.encycam.com/mcp")]
+    [InlineData("  Type: http\n  URL: https://example.com/tools-mcp\n", "is for the address https://example.com/tools-mcp")]
+    [InlineData("  Type: stdio\n  Command: node\n  Args: old-server.js --port 1\n", "starts node old-server.js --port 1")]
+    [InlineData("", "what it starts could not be read")]
+    public async Task AClaudeCodeEntryThatIsNotThisProgramIsLeftAndSaid(string lines, string said)
+    {
+        var proc = ClaudeThatHasTheServer(lines);
+
+        var (_, output) = await Run(proc);
+
+        Assert.Contains("Claude Code: ency-tools is registered already", output);
+        Assert.Contains(said, output);
+        Assert.Contains("it was left as it is", output);
+        Assert.StartsWith("Set up: Cursor. Not set up: Claude Code - see above.", Last(output));
+        Assert.Equal(["claude --version", "claude mcp add --scope user ency-tools -- tools-mcp", "claude mcp get ency-tools"],
+            proc.Calls.Where(c => c.StartsWith("claude ")));
     }
 
     /** Somebody else's MCP servers must survive — this file is shared by every tool the author uses. */

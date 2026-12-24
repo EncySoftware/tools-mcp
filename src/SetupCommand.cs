@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace ToolsMcp;
 
@@ -41,13 +42,13 @@ public static class SetupCommand
             // --scope user: without it Claude Code remembers the server only for the folder setup ran in
             // (found in dmc-mcp, 2026-09-16).
             var add = await proc.Run("claude", $"mcp add --scope user {ServerName} -- {Command}");
-            // its CLI will not add a name it has already, which is no failure: the server is there
-            bool there = !add.Ok && (add.StdErr + add.StdOut).Contains($"{ServerName} already exists");
-            write(add.Ok ? $"Claude Code: {ServerName} registered"
-                : there ? $"Claude Code: {ServerName} is already registered"
-                : $"Claude Code: could not register ({add.StdErr.Trim()}) - add it manually with "
-                  + $"`claude mcp add --scope user {ServerName} -- {Command}`");
-            Count("Claude Code", add.Ok || there);
+            // its CLI will not add a name it has already: whose entry that is, only the CLI can say
+            var (said, ok) = add.Ok ? ($"{ServerName} registered", true)
+                : (add.StdErr + add.StdOut).Contains($"{ServerName} already exists") ? await AlreadyInClaude(proc)
+                : ($"could not register ({add.StdErr.Trim()}) - add it manually with "
+                   + $"`claude mcp add --scope user {ServerName} -- {Command}`", false);
+            write($"Claude Code: {said}");
+            Count("Claude Code", ok);
         }
 
         // ---- Codex (optional): only when it is on the machine - its folder, or its CLI on PATH
@@ -95,6 +96,27 @@ public static class SetupCommand
         write("");
         write(LastLine(done, failed));
         return cursor ? 0 : 1;
+    }
+
+    /**
+     * The entry Claude Code has under our name already is the person's and stays as it is: what to say of it, and whether it
+     * is this program. `claude mcp get` shows it with a "Command:" or a "URL:" line.
+     */
+    private static async Task<(string Said, bool Ours)> AlreadyInClaude(IProcessRunner proc)
+    {
+        var got = await proc.Run("claude", $"mcp get {ServerName}");
+        string Line(string key) => Regex.Match(got.StdOut, $@"(?m)^[ \t]*{key}:[ \t]*(\S.*?)\s*$").Groups[1].Value;
+        string command = Line("Command"), address = Line("URL");
+        // by name or by path, as the person or another installer wrote it
+        if (Path.GetFileNameWithoutExtension(command.Replace('\\', '/')).Equals(Command, StringComparison.OrdinalIgnoreCase))
+            return ($"{ServerName} is already registered", true);
+        if (command == "" && address == "")
+            return ($"{ServerName} is registered already, but what it starts could not be read - it was left as it is. "
+                    + $"`claude mcp get {ServerName}` shows it.", false);
+        string starts = $"{command} {Line("Args")}".TrimEnd();
+        string what = command == "" ? $"is for the address {address}" : $"starts {starts}";
+        return ($"{ServerName} is registered already and {what}, not the {Command} program - it was left as it is. To register "
+                + $"the program instead, remove that entry with `claude mcp remove {ServerName} -s user` and run setup again.", false);
     }
 
     /** "Done" where nothing failed. Else what was set up and what was not, by the names used above. */
