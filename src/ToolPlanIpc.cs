@@ -104,9 +104,17 @@ internal static partial class EncyIpc
                 // This preview has released its ENCY mutex. No owner HWND, setter or write lock exists during the wait.
                 var rows = report.Rows.Select(r => ProjectToolChangePlan.Planned(r,
                     desk.Words.ToolChange(r.OperationName,r.Change.OperationId,r.Before,r.After))).ToList();
+                var shown = report;
+                // The units can have been changed while the window was open, and every size of the plan rests on them.
+                NativePlanReport? Moved() {
+                    string? now = OwnUnits(project,first);
+                    string? why = own != null && now == null ? ApprovedWrites.UnitsNotSaid : OtherUnits(request.OperationUnits,now);
+                    return why == null ? null : shown with {Status="stalePreview", Detail="Nothing was written. Preview the changes again.",
+                        Outcomes=rows.Select((r,i) => r.Outcome(i == 0 ? "stale" : "skipped", i == 0 ? why : null)).ToList()};
+                }
                 report = Approved(desk,pid,path,rows,desk.Words.SideEffects(report.Rows.Select(r => r.After?.Source),
                     report.Rows.Any(r => InstalledToolType.IsKitMill(r.Change.Mode, r.After?.Source))),own==null ? request.OperationUnits : null) is { } ended
-                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,report:desk.Report,ended:ended,speeds:xml => Speeds(xml,own)).WithAdvice()
+                    ? RunToolPlan(app,project,runtime,pid,path,"apply",request,approvedPreview:report.PreviewId,report:desk.Report,ended:ended,speeds:xml => Speeds(xml,own),refused:Moved).WithAdvice()
                     : report with {Status="declined", Outcomes=rows.Select(r => r.Outcome("notApplied")).ToList(), Detail=ApprovedWrites.Declined};
             }
         }
@@ -129,13 +137,16 @@ internal static partial class EncyIpc
     }
 
     /// <param name="speeds">Reads the speeds of an operation, where the reply is to name them.</param>
+    /// <param name="refused">Asked under the lock, before anything is read or written: the reply where nothing is to be done.</param>
     private static NativePlanReport RunToolPlan(Handle app,Handle project,AssemblyLoadContext runtime,int pid,string path,
         string command,ToolPlanRequest request,bool isolatedCopy=false,string? approvedPreview=null,
-        Action<ChangeOutcome>? report=null,Func<bool>? ended=null,Func<Handle,OperationSpeeds>? speeds=null)
+        Action<ChangeOutcome>? report=null,Func<bool>? ended=null,Func<Handle,OperationSpeeds>? speeds=null,
+        Func<NativePlanReport?>? refused=null)
     {
         if (ProjectToolChangePlan.Validate(request) is string invalid) throw new ArgumentException(invalid);
         using (new SoleWriter(pid)) {
             CheckProject();
+            if (refused?.Invoke() is { } instead) return instead;
             var tech=project.Object("GetTechnologist");
             var assemblyType = project.Type.GetMethod("get_MachineTools") == null ? null :
                 runtime.LoadFromAssemblyName(new AssemblyName("CAMIPC.ToolAssemblies")).GetType("CAMIPC.ToolAssemblies.ICamIpcTechOperationWithToolAssembly");

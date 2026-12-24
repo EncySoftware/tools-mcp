@@ -65,7 +65,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     /** A plan as the agent sends it once it has seen the preview. */
     private ToolPlanRequest Confirmed(params string[] operations)
     {
-        var request = new ToolPlanRequest(FakeEncy.ProjectPath, "metric", operations.Select(id => _change with { OperationId = id }).ToArray());
+        var request = new ToolPlanRequest(FakeEncy.ProjectPath, _units, operations.Select(id => _change with { OperationId = id }).ToArray());
         using var output = new StringWriter();
         _ency.Run(["tool-plan", "7", "preview"], Desk(new StringReader(JsonSerializer.Serialize(request, AuditOutput.Json)), output));
         var preview = JsonNode.Parse(output.ToString())!;
@@ -367,7 +367,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
         List<string>? before = null;
         var reply = JsonNode.Parse(Run("tool-plan", () => { before = [.. _ency.Exported]; return true; }))!;
         Assert.Equal(_planned, before);
-        Assert.Equal(_planned, _ency.Exported);
+        Assert.Equal([.. _planned, FakeEncy.Slot], _ency.Exported); // after the yes the units are asked once more
         Assert.Equal(["were 3000 rpm", "were 6000 rpm"],
             reply["outcomes"]!.AsArray().Select(o => Regex.Match((string?)o!["detail"] ?? "", @"were \d+ rpm").Value));
     }
@@ -633,11 +633,11 @@ public sealed class LiveWriteApprovalTests : IDisposable
         Assert.Equal("44", _ency.Operations[0].ToolId);
     }
 
-    /** ENCY writes a file for its answer and turns to that operation meanwhile. A single change asks once more after the yes. */
+    /** ENCY writes a file for its answer and turns to that operation meanwhile. Every change asks once more after the yes. */
     [Theory]
     [InlineData("cutting", FakeEncy.Slot, 2)]
     [InlineData("machine-assign", FakeEncy.Slot, 2)]
-    [InlineData("tool-plan", FakeEncy.Slot, 1)]
+    [InlineData("tool-plan", FakeEncy.Slot, 2)]
     [InlineData("mill-assign", FakeEncy.Slot, 2)]
     [InlineData("drill-assign", FakeEncy.Holes, 2)]
     public void EncyIsAskedForTheUnitsOnceBeforeThePerson(string command, string operation, int times)
@@ -659,6 +659,8 @@ public sealed class LiveWriteApprovalTests : IDisposable
     [InlineData("machine-assign", "imperial", "metric")]
     [InlineData("mill-assign", "metric", "imperial")]
     [InlineData("drill-assign", "metric", "imperial")]
+    [InlineData("tool-plan", "metric", "imperial")]
+    [InlineData("tool-plan", "imperial", "metric")]
     public void UnitsChangedWhileTheWindowWasOpenStopTheWrite(string command, string from, string to)
     {
         WorkIn(from);
@@ -675,6 +677,7 @@ public sealed class LiveWriteApprovalTests : IDisposable
     [InlineData("machine-assign")]
     [InlineData("mill-assign")]
     [InlineData("drill-assign")]
+    [InlineData("tool-plan")]
     public void UnitsThatEncyNamesNoMoreAfterTheYesStopTheWrite(string command)
     {
         string said = Run(command, () => { _ency.Units = null; return true; });
@@ -689,6 +692,8 @@ public sealed class LiveWriteApprovalTests : IDisposable
     [InlineData("cutting", "imperial")]
     [InlineData("machine-assign", "metric")]
     [InlineData("machine-assign", "imperial")]
+    [InlineData("tool-plan", "metric")]
+    [InlineData("tool-plan", "imperial")]
     public void WhereTheUnitsStayTheChangeIsWrittenOnce(string command, string units)
     {
         WorkIn(units);
