@@ -1,7 +1,7 @@
 # tools-mcp
 
 An MCP server for [tools.encycam.com](https://tools.encycam.com), the cutting-tool catalogue for ENCY CAM. It works
-from Cursor, Claude Code or Codex.
+from Cursor, Claude Code, Codex or Kimi.
 
 A signed-in person tells their own agent what they need. The agent finds the tools on the site with that
 person's account, checks what fits what, and puts the tools into a library in the person's account. ENCY opens
@@ -174,7 +174,7 @@ None of them saves the project: save it in ENCY to keep the changes.
   with a custom tool.
 - *"Which of my libraries have items that are gone from the catalogue?"* `list_libraries` and `show_library`.
 
-## Install (Cursor, Claude Code, Codex)
+## Install (Cursor, Claude Code, Codex, Kimi)
 
 It needs the .NET 8 SDK or newer. The tool rolls forward to a newer runtime when 8 is not installed.
 
@@ -190,7 +190,8 @@ During NuGet indexing you can also install the `.nupkg` attached to the
 `dotnet tool install -g EncySoftware.ToolsMcp --add-source <folder with the .nupkg>`.
 
 `setup` does four things, then you restart the editor:
-- writes the `ency-tools` server into `~/.cursor/mcp.json`, merging it with your other servers;
+- writes the `ency-tools` server into `~/.cursor/mcp.json`, and into `~/.kimi-code/mcp.json` when Kimi is on the machine,
+  merging it with your other servers;
 - registers it in Claude Code for your user, when Claude Code's CLI is installed;
 - adds it to Codex's `config.toml`, when Codex is on the machine, with `tool_timeout_sec = 1860` (see
   [Change the open ENCY project](#change-the-open-ency-project));
@@ -207,9 +208,10 @@ During NuGet indexing you can also install the `.nupkg` attached to the
 **Something not working?** Run `tools-mcp doctor`. It prints one line per check:
 - the sign-in;
 - whether tools.encycam.com accepts the token, and whose it is;
-- whether the server is registered in Cursor, Claude Code and Codex.
+- whether the server is registered in Cursor, Claude Code, Codex and Kimi.
 
-**By hand instead of `setup`.** Run `tools-mcp login`, then put this in `~/.cursor/mcp.json`:
+**By hand instead of `setup`.** Run `tools-mcp login`, then put this in `~/.cursor/mcp.json`, for Kimi in
+`~/.kimi-code/mcp.json`:
 
 ```json
 { "mcpServers": { "ency-tools": { "command": "tools-mcp" } } }

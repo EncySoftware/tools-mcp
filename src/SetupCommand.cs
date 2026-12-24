@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -10,6 +11,7 @@ namespace ToolsMcp;
  * Cursor's config is shared with every other MCP server the person uses, so the file is merged, never rewritten.
  * Claude Code is registered through its own CLI when that CLI is present, and Codex through its config.toml when
  * Codex is on the machine ({@link CodexConfig}). The same as dmc-mcp's setup, which these were taken from.
+ * Kimi has a file like Cursor's and is added to it when Kimi is on the machine ({@link KimiConfig}).
  */
 public static class SetupCommand
 {
@@ -19,48 +21,19 @@ public static class SetupCommand
     public static string DefaultCursorConfigPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cursor", "mcp.json");
 
-    public static async Task<int> Run(string cursorConfigPath, string codexHome, IProcessRunner proc,
+    public static async Task<int> Run(string cursorConfigPath, string codexHome, string kimiHome, IProcessRunner proc,
                                      Func<bool> hasLogin, Func<Task<int>> login,
                                      bool noLogin, Action<string> write)
     {
         // ---- Cursor
-        JsonObject root;
-        if (File.Exists(cursorConfigPath))
+        try
         {
-            try
-            {
-                root = JsonNode.Parse(File.ReadAllText(cursorConfigPath)) as JsonObject
-                       ?? throw new JsonException("not a JSON object");
-            }
-            catch (JsonException e)
-            {
-                write($"{cursorConfigPath} is not valid JSON ({e.Message}). Fix or delete it and run setup again - "
-                      + "it was left untouched.");
-                return 1;
-            }
+            write("Cursor: " + AddToJson(cursorConfigPath));
         }
-        else
+        catch (Exception e) when (e is JsonException or ArgumentException)
         {
-            root = new JsonObject();
-        }
-
-        if (root["mcpServers"] is not JsonObject servers)
-        {
-            servers = new JsonObject();
-            root["mcpServers"] = servers;
-        }
-
-        bool already = servers[ServerName] is JsonObject cur && (string?)cur["command"] == Command;
-        if (already)
-        {
-            write($"Cursor: {ServerName} is already configured in {cursorConfigPath}");
-        }
-        else
-        {
-            servers[ServerName] = new JsonObject { ["command"] = Command };
-            Directory.CreateDirectory(Path.GetDirectoryName(cursorConfigPath)!);
-            File.WriteAllText(cursorConfigPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-            write($"Cursor: {ServerName} added to {cursorConfigPath}");
+            write(NotJson(cursorConfigPath, e));
+            return 1;
         }
 
         // ---- Claude Code (optional; its CLI owns its own config)
@@ -100,6 +73,24 @@ public static class SetupCommand
             }
         }
 
+        // ---- Kimi (optional): only when it is on the machine
+        if (Directory.Exists(kimiHome))
+        {
+            string kimiConfig = KimiConfig.ConfigPath(kimiHome);
+            try
+            {
+                write("Kimi: " + AddToJson(kimiConfig));
+            }
+            catch (Exception e) when (e is JsonException or ArgumentException)
+            {
+                write("Kimi: " + NotJson(kimiConfig, e));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                write($"Kimi: could not write {kimiConfig} ({e.Message}) - add {ServerName} with the command {Command} to it by hand");
+            }
+        }
+
         // ---- sign-in: setup is the one moment the person is at a terminal
         if (!noLogin && !hasLogin())
         {
@@ -114,4 +105,33 @@ public static class SetupCommand
         write("Done - restart your editor so it picks the server up, then ask it to find a tool.");
         return 0;
     }
+
+    /** What the other entries hold stays readable: `&` in an address and Cyrillic in a path are not turned into codes. */
+    private static readonly JsonSerializerOptions Readable = new()
+    {
+        WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    /** Merges the server into an `mcp.json`, the file of Cursor and of Kimi, and says what was done. */
+    private static string AddToJson(string path)
+    {
+        var root = File.Exists(path)
+            ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? throw new JsonException("not a JSON object")
+            : new JsonObject();
+        if (root["mcpServers"] is not JsonObject servers)
+            root["mcpServers"] = servers = new JsonObject();
+
+        var before = servers[ServerName] as JsonObject;
+        if (before?["command"]?.ToString() == Command) return $"{ServerName} is already configured in {path}";
+
+        servers[ServerName] = new JsonObject { ["command"] = Command };
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, root.ToJsonString(Readable));
+        return (before?["url"] ?? before?["command"]) is { } was
+            ? $"{ServerName} in {path} now starts {Command} instead of {was}"
+            : $"{ServerName} added to {path}";
+    }
+
+    private static string NotJson(string path, Exception e) =>
+        $"{path} is not valid JSON ({e.Message}). Fix or delete it and run setup again - it was left untouched.";
 }

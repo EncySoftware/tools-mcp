@@ -14,12 +14,12 @@
     <PackageId>EncySoftware.ToolsMcp</PackageId>
     <Version>0.14.0</Version>
     <Authors>EncySoftware</Authors>
-    <Description>MCP server for Cursor, Claude Code and Codex: find cutting tools on tools.encycam.com, build kits and fill your ENCY tool libraries</Description>
+    <Description>MCP server for Cursor, Claude Code, Codex and Kimi: find cutting tools on tools.encycam.com, build kits and fill your ENCY tool libraries</Description>
     <PackageProjectUrl>https://github.com/EncySoftware/tools-mcp</PackageProjectUrl>
     <RepositoryUrl>https://github.com/EncySoftware/tools-mcp</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
-    <PackageTags>ency;encycam;cam;cutting-tools;tool-library;mcp;model-context-protocol;dotnet-tool;cursor;claude-code;codex</PackageTags>
+    <PackageTags>ency;encycam;cam;cutting-tools;tool-library;mcp;model-context-protocol;dotnet-tool;cursor;claude-code;codex;kimi</PackageTags>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="ToolsMcp.Tests" />

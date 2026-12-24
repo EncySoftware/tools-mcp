@@ -18,7 +18,7 @@ if (args.Length > 0 && args[0].Equals("setup", StringComparison.OrdinalIgnoreCas
 {
     if (await VersionCheck.Hint() is { } hint) Console.WriteLine(hint);
     var tokenProvider = new TokenProvider();
-    return await SetupCommand.Run(SetupCommand.DefaultCursorConfigPath, CodexConfig.DefaultHome, new ProcessRunner(),
+    return await SetupCommand.Run(SetupCommand.DefaultCursorConfigPath, CodexConfig.DefaultHome, KimiConfig.DefaultHome, new ProcessRunner(),
         () => File.Exists(TokenProvider.AuthFilePath), tokenProvider.LoginBrowser,
         args.Contains("--no-login", StringComparer.OrdinalIgnoreCase), Console.WriteLine);
 }
@@ -28,7 +28,7 @@ if (args.Length > 0 && args[0].Equals("doctor", StringComparison.OrdinalIgnoreCa
 {
     if (await VersionCheck.Hint() is { } hint) Console.WriteLine(hint);
     return await Doctor.Run(new ToolsApi(), new TokenProvider(), new ProcessRunner(),
-        SetupCommand.DefaultCursorConfigPath, CodexConfig.DefaultHome, Console.WriteLine);
+        SetupCommand.DefaultCursorConfigPath, CodexConfig.DefaultHome, KimiConfig.DefaultHome, Console.WriteLine);
 }
 
 // `tools-mcp serve`: the same tools over HTTP for an agent that cannot start a process (Hermes), each call as the
