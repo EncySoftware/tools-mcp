@@ -58,7 +58,7 @@ public static class SetupCommand
             try
             {
                 string there = $"Codex: {ServerName} is already configured in {codexConfig}";
-                var change = CodexConfig.Ensure(codexHome, ServerName, Command);
+                var change = CodexConfig.Ensure(codexHome, ServerName, Command, out int line);
                 write(change switch
                 {
                     CodexConfig.Change.Added => $"Codex: {ServerName} added to {codexConfig}",
@@ -70,9 +70,14 @@ public static class SetupCommand
                         + "table yourself, as by default Codex gives a call 60 seconds, too short to approve a change in the window that asks you",
                     CodexConfig.Change.ByHand => $"Codex: {codexConfig} was left as it is, it cannot take a table of its own for "
                         + $"{ServerName} - add {ServerName} = {{ command = \"{Command}\", {CodexConfig.ToolTimeout} }} to its mcp_servers yourself",
+                    CodexConfig.Change.Broken => $"Codex: {codexConfig} is not valid TOML (a string or bracket on line {line} has no "
+                        + "match) - it was left as it is. Fix it and run setup again.",
+                    CodexConfig.Change.NotUtf8 => $"Codex: {codexConfig} is not UTF-8, which Codex cannot read - it was left as it is. "
+                        + $"Save it as UTF-8, then run setup again or add [mcp_servers.{ServerName}] with command = \"{Command}\" and "
+                        + $"{CodexConfig.ToolTimeout} yourself.",
                     _ => there,
                 });
-                Count("Codex", change != CodexConfig.Change.ByHand);
+                Count("Codex", change is not (CodexConfig.Change.ByHand or CodexConfig.Change.Broken or CodexConfig.Change.NotUtf8));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -178,8 +183,11 @@ public static class SetupCommand
      */
     private static string AddToJson(string path, bool kimi)
     {
-        var root = File.Exists(path)
-            ? JsonNode.Parse(StrictUtf8.GetString(File.ReadAllBytes(path)).TrimStart('\uFEFF')) as JsonObject
+        byte[]? read = File.Exists(path) ? File.ReadAllBytes(path) : null;
+        // the mark of UTF-8 that a file begins with stays in what is written back
+        bool mark = read != null && read.AsSpan().StartsWith(Encoding.UTF8.Preamble);
+        var root = read != null
+            ? JsonNode.Parse(StrictUtf8.GetString(read).TrimStart('\uFEFF')) as JsonObject
               ?? throw new JsonException("not a JSON object")
             : new JsonObject();
         if (root["mcpServers"] is not JsonObject servers)
@@ -194,7 +202,7 @@ public static class SetupCommand
         void Save()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, root.ToJsonString(Readable));
+            File.WriteAllText(path, root.ToJsonString(Readable), new UTF8Encoding(mark));
         }
 
         if (before?["command"]?.ToString() == Command)

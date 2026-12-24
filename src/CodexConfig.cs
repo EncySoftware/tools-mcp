@@ -8,7 +8,7 @@ namespace ToolsMcp;
  * `$CODEX_HOME/config.toml`, `~/.codex/config.toml` by default. It is the author's file and holds
  * their own settings, so ours is appended as one table and the rest is never rewritten; a server
  * already there under our name, in any TOML spelling, gets no more than the time a call may take.
- * A file that no table can be added to is left as it is.
+ * A file that no table can be added to is left as it is, and so is one that is no TOML or not UTF-8.
  *
  * <p>Asked for 2026-10-02: Codex could not add the server itself — its sandbox would not let it
  * open its own config.toml — and `setup` only knew Cursor and Claude Code.
@@ -28,7 +28,7 @@ public static class CodexConfig
      */
     internal static string ToolTimeout => $"tool_timeout_sec = {(int)LiveBatchWorker.ClientLimit.TotalSeconds}";
 
-    public enum Change { Added, None, TimeoutAdded, TimeoutToAdd, TimeoutNotWritten, ByHand }
+    public enum Change { Added, None, TimeoutAdded, TimeoutToAdd, TimeoutNotWritten, ByHand, Broken, NotUtf8 }
 
     /** The table of the servers, however its name is written. */
     private const string Servers = @"(?:""mcp_servers""|'mcp_servers'|mcp_servers)";
@@ -44,29 +44,49 @@ public static class CodexConfig
         if (Regex.IsMatch(toml, $@"(?m)^[ \t]*{Servers}[ \t]*\.[ \t]*(""{n}""|'{n}'|{n})[ \t]*[.=]")) return true;
         var table = Regex.Match(toml, $@"(?ms)^[ \t]*\[[ \t]*{Servers}[ \t]*\][^\n]*\n(.*?)(?=^[ \t]*\[|\z)");
         if (table.Success && Regex.IsMatch(table.Groups[1].Value, $@"(?m)^[ \t]*(""{n}""|'{n}'|{n})[ \t]*[.=]")) return true;
-        return OwnLines(toml) is { } lines && ServersValue(toml, lines) is int at && Entries(toml, at).Any(e => e.Key[0] == name);
+        return OwnLines(toml, out _) is { } lines && ServersValue(toml, lines) is int at && Entries(toml, at).Any(e => e.Key[0] == name);
     }
 
-    /** Adds the server, or to a server that is there already the time a call may take, and says what was done. */
-    public static Change Ensure(string home, string name, string command)
+    /** Decoded and encoded byte for byte, a mark at the start included: anything else would lose letters when written back. */
+    private static readonly UTF8Encoding Utf8 = new(false, throwOnInvalidBytes: true);
+
+    /**
+     * Adds the server, or to a server that is there already the time a call may take, and says what was done. Where the file
+     * is no TOML, `line` is the line that shows it.
+     */
+    public static Change Ensure(string home, string name, string command, out int line)
     {
+        line = 0;
         string path = ConfigPath(home);
-        string text = File.Exists(path) ? File.ReadAllText(path) : "";
-        if (HasServer(text, name)) return AddTimeout(path, name);
-        if (!TakesTable(text)) return Change.ByHand;
+        byte[] bytes = File.Exists(path) ? File.ReadAllBytes(path) : [];
+        string text;
+        try { text = Utf8.GetString(bytes); }
+        catch (DecoderFallbackException) // Codex reads UTF-8 only, and ours, if it is there, is all that can be said of
+        {
+            return HasServer(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'), name) ? Change.TimeoutToAdd : Change.NotUtf8;
+        }
+        int mark = text.StartsWith('\uFEFF') ? 1 : 0;
+        string toml = text[mark..];
+        if (HasServer(toml, name)) return AddTimeout(path, text, mark, name);
+        if (OwnLines(toml, out int at) is not { } lines)
+        {
+            line = 1 + toml.AsSpan(0, at).Count('\n');
+            return Change.Broken;
+        }
+        if (!TakesTable(toml, lines)) return Change.ByHand;
 
         // Keep the file's own line endings: Codex reads either, a diff of the author's file should not.
-        string nl = text.Contains("\r\n") ? "\r\n" : "\n";
+        string nl = toml.Contains("\r\n") ? "\r\n" : "\n";
         var sb = new StringBuilder(text);
-        if (text.Length > 0)
+        if (toml.Length > 0)
         {
-            if (!text.EndsWith('\n')) sb.Append(nl);
+            if (!toml.EndsWith('\n')) sb.Append(nl);
             sb.Append(nl);
         }
         sb.Append($"[mcp_servers.{name}]{nl}command = \"{command}\"{nl}{ToolTimeout}{nl}");
 
         Directory.CreateDirectory(home);
-        File.WriteAllText(path, sb.ToString());
+        File.WriteAllBytes(path, Utf8.GetBytes(sb.ToString()));
         return Change.Added;
     }
 
@@ -74,17 +94,11 @@ public static class CodexConfig
      * A table of ours that names no time of its own gets one, in a line after its header. Nothing else in the file changes;
      * where that is not certain, or ours is written some other way, the file is left alone.
      */
-    private static Change AddTimeout(string path, string name)
+    private static Change AddTimeout(string path, string text, int mark, string name)
     {
-        var utf8 = new UTF8Encoding(false, throwOnInvalidBytes: true);
-        string text;
-        // decoded and encoded byte for byte, a mark at its start included: anything else would lose letters when written back
-        try { text = utf8.GetString(File.ReadAllBytes(path)); }
-        catch (DecoderFallbackException) { return Change.TimeoutToAdd; }
-        int mark = text.StartsWith('\uFEFF') ? 1 : 0;
         string toml = text[mark..], n = Regex.Escape(name);
 
-        var lines = OwnLines(toml);
+        var lines = OwnLines(toml, out _);
         if (lines == null) return Change.TimeoutToAdd;
         var header = new Regex($@"\G[ \t]*\[[ \t]*{Servers}[ \t]*\.[ \t]*(""{n}""|'{n}'|{n})[ \t]*\]");
         int at = lines.FindIndex(line => header.IsMatch(toml, line));
@@ -101,19 +115,19 @@ public static class CodexConfig
         string nl = text.Contains("\r\n") ? "\r\n" : "\n";
         int after = at + 1 < lines.Count ? lines[at + 1] : toml.Length;
         string added = (after == toml.Length && !toml.EndsWith('\n') ? nl : "") + ToolTimeout + nl;
-        try { File.WriteAllBytes(path, utf8.GetBytes(text.Insert(mark + after, added))); }
+        try { File.WriteAllBytes(path, Utf8.GetBytes(text.Insert(mark + after, added))); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return Change.TimeoutNotWritten; }
         return Change.TimeoutAdded;
     }
 
     /**
      * Whether a `[mcp_servers.…]` table can follow what the file holds. `mcp_servers` written as a value or as an array of
-     * tables takes none, and a file that does not close what it opens cannot be told: a table added to any of these could
-     * cost the person all their settings, as Codex reads none of a file that is no TOML.
+     * tables takes none: a table added after either would cost the person all their settings, as Codex reads none of a file
+     * that is no TOML.
      */
-    private static bool TakesTable(string toml)
+    private static bool TakesTable(string toml, List<int> lines)
     {
-        if (OwnLines(toml) is not { } lines || ServersValue(toml, lines) != null) return false;
+        if (ServersValue(toml, lines) != null) return false;
         var array = new Regex($@"\G[ \t]*\[\[[ \t]*{Servers}[ \t]*\]\]");
         return !lines.Any(line => array.IsMatch(toml, line));
     }
@@ -192,21 +206,29 @@ public static class CodexConfig
 
     /**
      * Where the lines begin that stand outside every string, array and inline table: only such a line can be a table's header
-     * or a key. Null where the text does not close what it opens.
+     * or a key. Null where the text does not close what it opens, or closes what it did not: `broken` is where that shows.
      */
-    private static List<int>? OwnLines(string toml)
+    private static List<int>? OwnLines(string toml, out int broken)
     {
         var lines = new List<int>();
-        int depth = 0;
+        var open = new Stack<int>(); // where each bracket that is not closed yet stands
+        broken = -1;
         for (int i = 0; i < toml.Length; i++)
         {
-            if ((i == 0 || toml[i - 1] == '\n') && depth == 0) lines.Add(i);
+            if ((i == 0 || toml[i - 1] == '\n') && open.Count == 0) lines.Add(i);
             char c = toml[i];
-            if (c is '"' or '\'') { i = StringEnd(toml, i); if (i < 0) return null; }
+            if (c is '"' or '\'')
+            {
+                int end = StringEnd(toml, i);
+                if (end < 0) { broken = i; return null; }
+                i = end;
+            }
             else if (c == '#') { while (i + 1 < toml.Length && toml[i + 1] != '\n') i++; }
-            else if (c is '[' or '{') depth++;
-            else if (c is ']' or '}') depth--;
+            else if (c is '[' or '{') open.Push(i);
+            else if (c is ']' or '}' && !open.TryPop(out _)) { broken = i; return null; }
         }
-        return depth == 0 ? lines : null;
+        if (open.Count == 0) return lines;
+        broken = open.Last(); // the outermost of them
+        return null;
     }
 }

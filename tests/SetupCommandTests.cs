@@ -246,6 +246,8 @@ public class SetupCommandTests : IDisposable
         "\uFEFFnote = \"caf\u00e9\"\r\n[ mcp_servers . \"ency-tools\" ] # [ours]\r\ntool_timeout_sec = 1860\r\ncommand = \"tools-mcp\"\r\n# tool_timeout_sec = 5\r\n"
         + "args = [\r\n  \"[x]\",\r\n]\r\n[mcp_servers.ency-tools.env]\r\ntool_timeout_sec = \"5\"\r\n")]
     [InlineData("[mcp_servers.ency-tools]", "[mcp_servers.ency-tools]\ntool_timeout_sec = 1860\n")]
+    [InlineData("\uFEFF[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\n",
+        "\uFEFF[mcp_servers.ency-tools]\ntool_timeout_sec = 1860\ncommand = \"tools-mcp\"\n")]
     [InlineData("[\"mcp_servers\".ency-tools]\ncommand = \"tools-mcp\"\n",
         "[\"mcp_servers\".ency-tools]\ntool_timeout_sec = 1860\ncommand = \"tools-mcp\"\n")]
     public async Task ATableOfOursThatNamesNoTimeGetsOne(string mine, string then)
@@ -304,8 +306,8 @@ public class SetupCommandTests : IDisposable
 
     /**
      * `mcp_servers` written as a value or an array takes no table: a `[mcp_servers.ency-tools]` after it would make the file
-     * no TOML, and Codex would start with none of the person's settings. Such a file, and one that is no TOML already, is
-     * left as it is, and the person hears what to add.
+     * no TOML, and Codex would start with none of the person's settings. Such a file is left as it is, and the person hears
+     * what to add.
      */
     [Theory]
     [InlineData("mcp_servers = { a = { command = \"x\" } }\n")]
@@ -313,7 +315,6 @@ public class SetupCommandTests : IDisposable
     [InlineData("\"mcp_servers\" = { my-ency-tools = { command = \"x\", env = { ency-tools = \"1\" } } }\n")]
     [InlineData("mcp_servers = { a = { command = \"x\", args = [\"}\", \"ency-tools = 1\"] } } # ency-tools = here\n")]
     [InlineData("[[mcp_servers]]\nname = \"a\"\n")]
-    [InlineData("note = \"no end\n")]
     public async Task AFileThatTakesNoTableIsLeftAlone(string mine)
     {
         Directory.CreateDirectory(CodexHome);
@@ -327,6 +328,86 @@ public class SetupCommandTests : IDisposable
         Assert.Contains($"Codex: {CodexConfig} was left as it is", output);
         Assert.Contains("""add ency-tools = { command = "tools-mcp", tool_timeout_sec = 1860 } to its mcp_servers yourself""", output);
         Assert.StartsWith("Set up: Cursor. Not set up: Codex - see above.", Last(output));
+    }
+
+    /** A file that does not close what it opens is no TOML: Codex reads none of it. It is said to be broken, and where. */
+    [Theory]
+    [InlineData("note = \"no end\n", 1)]
+    [InlineData("model = \"gpt-5\"\nargs = [\n  \"a\",\n", 2)]
+    [InlineData("a = 1\r\nb = ]\r\n", 2)]
+    [InlineData("# a note\nx = \"\"\"\nstill open\n", 2)]
+    [InlineData("y = { a = 1\n[mcp_servers.figma]\ncommand = \"figma-mcp\"\n", 1)]
+    public async Task ABrokenFileIsSaidToBeBroken(string mine, int line)
+    {
+        Directory.CreateDirectory(CodexHome);
+        byte[] bytes = Encoding.UTF8.GetBytes(mine);
+        File.WriteAllBytes(CodexConfig, bytes);
+
+        var (code, output) = await Run();
+
+        Assert.Equal(0, code);
+        Assert.Equal(bytes, File.ReadAllBytes(CodexConfig));
+        Assert.Contains($"Codex: {CodexConfig} is not valid TOML (a string or bracket on line {line} has no match) - it was left "
+            + "as it is. Fix it and run setup again.", output);
+        Assert.DoesNotContain("mcp_servers", output);
+        Assert.StartsWith("Set up: Cursor. Not set up: Codex - see above.", Last(output));
+    }
+
+    /** Written back as UTF-8, the letters of another code page would come out as replacement marks: such a file is not written. */
+    [Theory]
+    [InlineData("iso-8859-1")]
+    [InlineData("utf-16")]
+    public async Task ACodexFileThatIsNotUtf8IsLeftAlone(string encoding)
+    {
+        Directory.CreateDirectory(CodexHome);
+        var theirs = Encoding.GetEncoding(encoding);
+        byte[] bytes = [.. theirs.GetPreamble(), .. theirs.GetBytes("# caf\u00e9\nmodel = \"gpt-5\"\n")];
+        File.WriteAllBytes(CodexConfig, bytes);
+
+        var (code, output) = await Run();
+
+        Assert.Equal(0, code);
+        Assert.Equal(bytes, File.ReadAllBytes(CodexConfig));
+        Assert.Contains($"Codex: {CodexConfig} is not UTF-8, which Codex cannot read - it was left as it is. Save it as UTF-8, then "
+            + "run setup again or add [mcp_servers.ency-tools] with command = \"tools-mcp\" and tool_timeout_sec = 1860 yourself.", output);
+        Assert.StartsWith("Set up: Cursor. Not set up: Codex - see above.", Last(output));
+    }
+
+    /** The mark of UTF-8 that a file begins with stays in what is written back. */
+    [Fact]
+    public async Task AMarkAtTheStartStays()
+    {
+        Directory.CreateDirectory(CodexHome);
+        Directory.CreateDirectory(KimiHome);
+        byte[] mark = Encoding.UTF8.GetPreamble();
+        File.WriteAllBytes(CursorConfig, [.. mark, .. """{"mcpServers":{}}"""u8]);
+        File.WriteAllBytes(KimiFile, [.. mark, .. """{"mcpServers":{}}"""u8]);
+        File.WriteAllBytes(CodexConfig, [.. mark, .. "model = \"gpt-5\"\n"u8]);
+
+        await Run();
+
+        byte[] opening = [.. mark, (byte)'{'];
+        foreach (string file in new[] { CursorConfig, KimiFile })
+        {
+            byte[] written = File.ReadAllBytes(file);
+            Assert.Equal(opening, written[..4]);
+            Assert.Equal("tools-mcp", Server(Encoding.UTF8.GetString(written[3..]), "ency-tools"));
+        }
+        byte[] toml = [.. mark, .. "model = \"gpt-5\"\n\n[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\ntool_timeout_sec = 1860\n"u8];
+        Assert.Equal(toml, File.ReadAllBytes(CodexConfig));
+    }
+
+    /** A file of nothing but the mark gets the table without an empty line ahead of it. */
+    [Fact]
+    public async Task AFileOfNothingButTheMarkGetsTheTable()
+    {
+        Directory.CreateDirectory(CodexHome);
+        File.WriteAllBytes(CodexConfig, Encoding.UTF8.GetPreamble());
+
+        await Run();
+
+        byte[] toml = [.. Encoding.UTF8.GetPreamble(), .. "[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\ntool_timeout_sec = 1860\n"u8];
+        Assert.Equal(toml, File.ReadAllBytes(CodexConfig));
     }
 
     /** Ours inside `mcp_servers = { … }` is there: nothing is added, and where it names no time the person hears to add one. */
