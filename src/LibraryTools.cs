@@ -86,8 +86,8 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         "gauge length - to a library, keeping what it holds; a component that stands loose there already is not added twice. " +
         "Only components that can go into a kit (find_components buildableOnly=true)." + InsertsFollow +
         ", and name the tool again where the library has it loose already (it is not added twice). A saved assembly takes no " +
-        "part afterwards: for an insert in one, keep it anew with the insert (create_assembly) and take the old one out " +
-        "(remove_from_library).")]
+        "part afterwards: for an insert in one, keep it anew with all its parts and the insert, and with its number, place, " +
+        "spindle, gauge length, setup and name (create_assembly), and take the old one out (remove_from_library).")]
     public Task<string> AddToLibrary(
         [Description("The library's id")] string id,
         [Description("Components to add, by id")] string[]? componentIds = null,
@@ -536,13 +536,13 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     private static string Describe(LibraryEntry entry) =>
         entry.Assembly?.Id is { } aid ? "assembly " + aid : entry.Custom is { } t ? Custom(t) : entry.Component!;
 
-    /** An assembly as one line: its number and name, its parts from the machine down, where it stands, its id. */
+    /** An assembly as one line: its number and name, its parts from the machine down with their ids, where it stands, its id. */
     private static string Assembly(LibraryItem item)
     {
         var a = item.Assembly!;
         var text = new StringBuilder();
         if (a.Number != null) text.Append(a.Number + " ");
-        text.Append(item.Name + ": " + string.Join(" -> ", a.Parts.Select(p => p.Custom is { } c ? Custom(c) : PartName(p))));
+        text.Append(item.Name + ": " + string.Join(" -> ", a.Parts.Select(p => p.Custom is { } c ? Custom(c) : $"{PartName(p)} [id {p.Component}]")));
         if (a.Place != null) text.Append(" · " + a.Place);
         if (a.Spindle != null) text.Append($" · {a.Spindle} spindle");
         if (a.GaugeLengthMm is { } g) text.Append($" · gauge {Replies.Mm(g)} mm");

@@ -111,6 +111,8 @@ public class AssemblyToolsTests : IDisposable
         Assert.Contains("MAIN spindle", reply);
         Assert.Contains("gauge 105 mm", reply);
         Assert.Contains("[assembly id ", reply);
+        // by these an assembly can be kept anew with its own parts
+        foreach (var part in new[] { "k1", "c1", "d1" }) Assert.Contains($" [id {G(part)}]", reply);
     }
 
     [Fact]

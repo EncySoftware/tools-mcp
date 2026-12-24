@@ -46,7 +46,8 @@ public class LibraryToolsTests : IDisposable
         Assert.Contains("a component that stands loose there already is not added twice.", said);
         Assert.EndsWith("put each insert right after its tool in componentIds, and name the tool again where the library has it "
             + "loose already (it is not added twice). A saved assembly takes no part afterwards: for an insert in one, keep it "
-            + "anew with the insert (create_assembly) and take the old one out (remove_from_library).", said);
+            + "anew with all its parts and the insert, and with its number, place, spindle, gauge length, setup and name "
+            + "(create_assembly), and take the old one out (remove_from_library).", said);
     }
 
     /** What is said of an insert no tool of the library has. */
