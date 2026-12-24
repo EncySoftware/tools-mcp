@@ -164,6 +164,9 @@ public class ToolsApi : IToolsApi
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    /** What the site is told of who asks: the program and its version, nothing of the system, the person or the computer. */
+    private static readonly ProductInfoHeaderValue Program = new(Brand.Cli, VersionCheck.Current);
+
     private readonly HttpClient _http;
     private readonly string _api;
 
@@ -441,6 +444,7 @@ public class ToolsApi : IToolsApi
     {
         using var request = new HttpRequestMessage(method, _api + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.UserAgent.Add(Program);
         if (body != null) request.Content = JsonContent.Create(body, body.GetType(), options: Json);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(path == "/pull/gtc" ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(1));

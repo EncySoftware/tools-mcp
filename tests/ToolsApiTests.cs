@@ -36,6 +36,22 @@ public class ToolsApiTests
         Assert.Equal("Bearer t1", stub.Requests[0].Authorization);
     }
 
+    /// <summary>The site keeps an insert only for a program that names itself. It is told the name and the version, and nothing more.</summary>
+    [Fact]
+    public async Task EveryRequestNamesTheProgramAndItsVersion()
+    {
+        var stub = new StubHandler().OnJson("GET", "/api/components", """{"total":0,"page":0,"size":50,"items":[]}""")
+            .OnJson("POST", "/api/me/libraries", Library);
+        var api = StubHandler.Api(stub);
+
+        await api.FindComponents(new ComponentQuery(Query: "insert"), "t");
+        await api.CreateLibrary("Kept", [new LibraryEntry("c1")], "t");
+
+        Assert.Equal(["GET", "POST"], stub.Requests.Select(r => r.Method.Method));
+        Assert.All(stub.Requests, r => Assert.Matches(@"^tools-mcp/\d+\.\d+\.\d+$", r.Program));
+        Assert.EndsWith("/" + VersionCheck.Current, stub.Requests[0].Program);
+    }
+
     /** The agent's words become the API's: section, for, pullable - and a filter not given is not sent at all. */
     [Fact]
     public async Task FinishingSearchPassesThePilotHoleAndThreadGeometry()

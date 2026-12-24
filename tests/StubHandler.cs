@@ -4,8 +4,8 @@ using ToolsMcp;
 /** tools.encycam.com in a box: canned answers by "METHOD /path", and every request kept with its token and body. */
 internal sealed class StubHandler : HttpMessageHandler
 {
-    /** GivenUp: cancelled once the sender no longer waits for the answer. */
-    public sealed record Seen(HttpMethod Method, Uri Uri, string? Authorization, string? Body, CancellationToken GivenUp);
+    /** GivenUp: cancelled once the sender no longer waits for the answer. Program: what the sender calls itself. */
+    public sealed record Seen(HttpMethod Method, Uri Uri, string? Authorization, string? Body, CancellationToken GivenUp, string Program);
 
     /** A site that takes requests and answers none. */
     public bool Silent { get; init; }
@@ -50,7 +50,8 @@ internal sealed class StubHandler : HttpMessageHandler
     {
         ct.ThrowIfCancellationRequested(); // as the real one: what is given up before it is sent is not sent
         string? body = request.Content == null ? null : await request.Content.ReadAsStringAsync(ct);
-        Requests.Add(new Seen(request.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), body, ct));
+        Requests.Add(new Seen(request.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), body, ct,
+            request.Headers.UserAgent.ToString()));
         if (Silent) await Task.Delay(Timeout.Infinite, ct);
         return _answers.TryGetValue(request.Method.Method + " " + request.RequestUri!.AbsolutePath, out var answer)
             ? answer()
