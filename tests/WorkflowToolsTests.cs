@@ -1061,6 +1061,57 @@ public class WorkflowToolsTests
         Assert.Contains("| Pocket / T-number collisions | 0 |", mills);
     }
 
+    /// <summary>
+    /// The cutter is the part the site names, not the last one. One mill with two inserts is the same mill twice, and one
+    /// insert under two mills is no duplicate; an older site names no cutter, and it is the last part.
+    /// </summary>
+    [Fact]
+    public async Task AuditWarehouseShelfFindsOneMillWithOtherInsertsAndNotOneInsertUnderTwoMills()
+    {
+        static LibraryItem Part(string id, string name, string? seat = null) =>
+            new(id, name, "kit-slug", true, seat == null ? "Indexable end mill" : "Insert", "Test Catalogue", null, null, null, Seat: seat);
+        static LibraryItem Cut(int at, LibraryItem row) => row with { Assembly = row.Assembly! with { Cutter = at } };
+        string chuck = G("cut-chuck"), mill = G("cut-mill16"), wide = G("cut-mill20"), r31 = G("cut-r31"), r08 = G("cut-r08");
+        string id = G("copy-mills");
+        _api.Libraries[id] = Lib(id, "Copy mills",
+            Cut(1, AssemblyRow(G("c1"), "Rough", "T1", "P1", "MAIN", Part(chuck, "Chuck"), Part(mill, "F2339 D16"), Part(r31, "RD R3.1", "round RD10"))),
+            Cut(1, AssemblyRow(G("c2"), "Finish", "T2", "P2", "MAIN", Part(chuck, "Chuck"), Part(mill, "F2339 D16"), Part(r08, "RD R0.8", "round RD10"))),
+            Cut(1, AssemblyRow(G("c3"), "Wide", "T3", "P3", "MAIN", Part(chuck, "Chuck"), Part(wide, "F2339 D20"), Part(r31, "RD R3.1", "round RD10"))),
+            Cut(1, AssemblyRow(G("c4"), "Wide bare", "T4", "P4", "MAIN", Part(chuck, "Chuck"), Part(wide, "F2339 D20"))));
+
+        string reply = await Tools().AuditWarehouseShelf(id);
+
+        Assert.Contains($"**F2339 D16** `[id {mill}]` appears 2× with different inserts (in T1 (Rough) with RD R3.1, in T2 (Finish) with RD R0.8).", reply);
+        Assert.Contains($"**F2339 D20** `[id {wide}]` appears 2× with different inserts (in T3 (Wide) with RD R3.1, in T4 (Wide bare) with no insert).", reply);
+        Assert.DoesNotContain("**RD R3.1**", reply);
+        Assert.Contains("| Duplicate tools | 2 |", reply);
+    }
+
+    /// <summary>A drill head sits in its body as an insert does, so two bodies with one head are two tools.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AuditWarehouseShelfCountsNoDrillHeadTwice(bool cutterSaid)
+    {
+        string head = G("head"), short_ = G("body3"), long_ = G("body5");
+        // an older site names no seat either: only the head's class says it sits in a body
+        _api.Components[head] = new ComponentDetail(Comp(head, "P6001", "Walter", "NSCDRL", "Drill head", dia: 12, len: 10), null);
+        LibraryItem Drill(string name, string body, string number)
+        {
+            var row = AssemblyRow(G("dh-" + number), name, number, "P" + number, "MAIN",
+                new(body, name, "kit-slug", true, "Drill body", "Test Catalogue", 12, 90, null),
+                new(head, "P6001", "kit-slug", true, "Drill head", "Test Catalogue", 12, 10, null, Seat: cutterSaid ? "P60 12" : null));
+            return cutterSaid ? row with { Assembly = row.Assembly! with { Cutter = 0 } } : row;
+        }
+        string id = G("drill-heads");
+        _api.Libraries[id] = Lib(id, "Exchangeable heads", Drill("Drill 3xD", short_, "1"), Drill("Drill 5xD", long_, "2"));
+
+        string reply = await Tools().AuditWarehouseShelf(id);
+
+        Assert.DoesNotContain("appears", reply);
+        Assert.Contains("| Duplicate tools | 0 |", reply);
+    }
+
     [Fact]
     public async Task AuditWarehouseShelfComparesSpindlesAsTheSiteDoes()
     {

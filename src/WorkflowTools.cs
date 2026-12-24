@@ -722,7 +722,8 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
         "broken catalogue items, spindle mismatches against an optional targetSpindle (e.g. HSK-A63, BT40, MAIN - aliases " +
         "the site treats as one spindle, such as SK40 and ISO40, match), and duplicate tools on each machine: the same " +
         "cutting tool or the same whole assembly twice (a holder several assemblies share, or an insert several holders " +
-        "carry, is no duplicate). Returns a Markdown audit scorecard (PASS / WARNINGS / ISSUES FOUND) with actionable findings.")]
+        "carry, is no duplicate; one cutter with different inserts is named with them). Returns a Markdown audit scorecard " +
+        "(PASS / WARNINGS / ISSUES FOUND) with actionable findings.")]
     public Task<string> AuditWarehouseShelf(
         [Description("Shelf ID or exact/partial shelf name from list_libraries")] string library,
         [Description("Optional target spindle interface (e.g. HSK-A63, BT40, SK40, Capto C6, MAIN, SUB) to verify assemblies against")]
@@ -899,21 +900,22 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
                 }
             }
 
-            // 4. Duplicate tools, one machine at a time: the same cutting tool - an assembly's last part, its cutting
-            //    end - twice, in two assemblies or loose, and the same whole assembly twice. A holder several
-            //    assemblies share is no duplicate, nor an insert several holders carry: the holder makes that tool.
-            //    The same tool kept for two machines is each machine's own.
+            // 4. Duplicate tools, one machine at a time: the same cutting tool - the part an assembly cuts with, which
+            //    its inserts stand behind - twice, in two assemblies or loose, and the same whole assembly twice. A
+            //    holder several assemblies share is no duplicate, nor an insert several holders carry: the holder makes
+            //    that tool. The same tool kept for two machines is each machine's own.
             var loose = looseCatalogue.Concat(looseCustom).ToList();
-            var repeated = standing.Where(a => a.Assembly.Parts.Count > 0).Select(a => ToolKeyOf(a.Assembly.Parts[^1]))
-                .Concat(loose.Select(ToolKeyOf))
+            var cutters = standing.Select(a => a.Assembly.CutterPart()).OfType<LibraryItem>().ToList();
+            var repeated = cutters.Concat(loose).Select(ToolKeyOf)
                 .OfType<string>()
                 .GroupBy(k => k, StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Count() > 1)
                 .Select(g => g.Key)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            // what each repeated cutting end is: only the component's class tells an insert (INS...) from a cutter
-            var toLookUp = standing.Where(a => a.Assembly.Parts.Count > 0)
-                .Select(a => Ids.Of(a.Assembly.Parts[^1].Component))
+            // what each repeated cutter is: a pocket says it sits in one, and for an older site only the component's
+            // class does (INS..., or NSC... for exchangeable drill heads)
+            var toLookUp = cutters.Where(part => part.Seat == null)
+                .Select(part => Ids.Of(part.Component))
                 .OfType<string>()
                 .Where(repeated.Contains)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -921,24 +923,28 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
             var sections = (await Task.WhenAll(toLookUp.Select(id => Gated(async () => (Id: id, Detail: await TryGetComponent(id, token))))))
                 .ToDictionary(x => x.Id, x => x.Detail?.Component.Section, StringComparer.OrdinalIgnoreCase);
             bool IsInsert(LibraryItem part) =>
-                Ids.Of(part.Component) is { } id && sections.TryGetValue(id, out var section) && !string.IsNullOrEmpty(section)
+                part.Seat != null
+                || (Ids.Of(part.Component) is { } id && sections.TryGetValue(id, out var section) && !string.IsNullOrEmpty(section)
                     ? section.StartsWith("INS", StringComparison.OrdinalIgnoreCase)
-                    : part.Kind?.Contains("insert", StringComparison.OrdinalIgnoreCase) == true;
+                      || section.StartsWith("NSC", StringComparison.OrdinalIgnoreCase)
+                    : part.Kind?.Contains("insert", StringComparison.OrdinalIgnoreCase) == true);
 
-            var uses = new Dictionary<(string Machine, string Key), (string Name, string? Id, List<string> Where)>();
-            void Use(string machine, LibraryItem part, string where)
+            // each use of a cutter: where it stands, and its inserts - none is known of a loose one
+            var uses = new Dictionary<(string Machine, string Key),
+                (string Name, string? Id, List<(string Where, IReadOnlyList<LibraryItem>? Inserts)> At)>();
+            void Use(string machine, LibraryItem part, string where, IReadOnlyList<LibraryItem>? inserts = null)
             {
                 if (ToolKeyOf(part)?.ToUpperInvariant() is not { } key) return;
                 if (!uses.TryGetValue((machine, key), out var entry))
                     uses[(machine, key)] = entry = (ToolNameOf(part), Ids.Of(part.Component), []);
-                entry.Where.Add(where);
+                entry.At.Add((where, inserts));
             }
 
             foreach (var item in loose)
                 Use("", item, "loose");
             foreach (var (item, asm, stand) in standing)
-                if (asm.Parts.Count > 0 && !IsInsert(asm.Parts[^1]))
-                    Use(stand.Machine, asm.Parts[^1], "in " + WhereOf(item, asm));
+                if (asm.CutterPart() is { } cutter && !IsInsert(cutter))
+                    Use(stand.Machine, cutter, "in " + WhereOf(item, asm), asm.Inserts().ToList());
 
             var identical = standing
                 .Select(a => (a.Item, a.Assembly, a.Stand.Machine, Key: SignatureOf(a.Assembly)))
@@ -950,9 +956,9 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
             var told = new HashSet<int>();
 
             var duplicates = new List<string>();
-            foreach (var ((machine, key), (name, id, where)) in uses.Where(kv => kv.Value.Where.Count > 1)
+            foreach (var ((machine, key), (name, id, at)) in uses.Where(kv => kv.Value.At.Count > 1)
                          .OrderBy(kv => kv.Key.Machine, StringComparer.Ordinal)
-                         .ThenByDescending(kv => kv.Value.Where.Count)
+                         .ThenByDescending(kv => kv.Value.At.Count)
                          .ThenBy(kv => kv.Value.Name, StringComparer.OrdinalIgnoreCase))
             {
                 // identical assemblies share their cutter, so they are told on its line
@@ -961,12 +967,18 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
                 {
                     var group = identical[g];
                     if (group[0].Machine != machine
-                        || !string.Equals(ToolKeyOf(group[0].Assembly.Parts[^1]), key, StringComparison.OrdinalIgnoreCase))
+                        || !string.Equals(ToolKeyOf(group[0].Assembly.CutterPart()!), key, StringComparison.OrdinalIgnoreCase))
                         continue;
                     told.Add(g);
                     same.Add($"{string.Join(" and ", group.Select(a => WhereOf(a.Item, a.Assembly)))} are the same whole assembly");
                 }
-                duplicates.Add($"**{name}**{(id != null ? $" `[id {id}]`" : "")} appears {where.Count}×{OnMachine(machine)} ({string.Join(", ", where)})"
+                // with other inserts one body makes other tools, and each use is then named with its own
+                bool differ = at.Where(u => u.Inserts != null).Select(u => InsertKeys(u.Inserts!))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
+                var where = at.Select(u => !differ || u.Inserts == null ? u.Where
+                    : u.Where + " with " + (u.Inserts.Count == 0 ? "no insert" : string.Join(" and ", u.Inserts.Select(ToolNameOf))));
+                duplicates.Add($"**{name}**{(id != null ? $" `[id {id}]`" : "")} appears {at.Count}×{OnMachine(machine)}"
+                               + $"{(differ ? " with different inserts" : "")} ({string.Join(", ", where)})"
                                + (same.Count > 0 ? $" — {string.Join("; ", same)}." : "."));
             }
             // the same whole assembly round an insert, which no cutter line names
@@ -1031,7 +1043,7 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
             {
                 sb.AppendLine();
                 sb.AppendLine("### Duplicate Tools");
-                sb.AppendLine("The same cutting tool (an assembly's last part) or loose entry more than once on one machine; holders that several assemblies share and inserts that several holders carry are not counted.");
+                sb.AppendLine("The same cutting tool (the part an assembly cuts with) or loose entry more than once on one machine; holders that several assemblies share and inserts that several holders carry are not counted.");
                 foreach (string d in duplicates) sb.AppendLine("- " + d);
             }
 
@@ -1502,6 +1514,10 @@ public partial class WorkflowTools(IToolsApi api, TokenProvider tokens)
         var keys = asm.Parts.Select(ToolKeyOf).ToList();
         return keys.Any(k => k == null) ? null : string.Join("|", keys);
     }
+
+    /** The inserts of one tool as one value: the same ones in any order are the same. */
+    private static string InsertKeys(IEnumerable<LibraryItem> inserts) =>
+        string.Join("|", inserts.Select(part => ToolKeyOf(part) ?? ToolNameOf(part)).Order(StringComparer.OrdinalIgnoreCase));
 
     /** What makes a shelf entry the same tool as another: its catalogue id, or a custom tool's whole spec. */
     private static string? ToolKeyOf(LibraryItem part) =>
