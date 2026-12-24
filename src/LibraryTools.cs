@@ -626,9 +626,17 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
 
     /**
      * A note for each loose insert that goes with no tool: the tool it is meant for keeps its maker's size, and nothing else
-     * says so. An older site does not say which rows are inserts, and nothing is said of them.
+     * says so. An older site does not say which rows are inserts, and nothing is said of them. Nor of an insert whose tool,
+     * the nearest row before it that is no insert, is gone from the catalogue: on a shared shelf a tool the reader may not see
+     * reads so, and the insert moved after another would be lost to it.
      */
-    private static IEnumerable<string> InsertsWithNoTool(Library library) =>
-        library.Items.Where(i => i.Seat != null && i.Tool == null).Select(i => $"insert {i.Name} [id {i.Component}] goes with no tool - "
-            + "to give it one, take it out (remove_from_library) and put it back right after its tool (add_to_library)");
+    private static IEnumerable<string> InsertsWithNoTool(Library library)
+    {
+        bool gone = false; // whether the nearest row before that is no insert is gone
+        foreach (var item in library.Items)
+            if (!item.IsInsert) gone = !item.Present;
+            else if (item.Seat != null && item.Tool == null && !gone)
+                yield return $"insert {item.Name} [id {item.Component}] goes with no tool - "
+                    + "to give it one, take it out (remove_from_library) and put it back right after its tool (add_to_library)";
+    }
 }

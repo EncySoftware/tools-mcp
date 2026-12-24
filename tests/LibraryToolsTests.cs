@@ -104,6 +104,20 @@ public class LibraryToolsTests : IDisposable
         Assert.Equal(notes, Notes(await Tools().ShowLibrary(G("L1"))));
     }
 
+    /**
+     * On a shared shelf a tool the reader may not see reads as gone, and the site gives its insert no tool. A note would have
+     * them take the insert out and put it after a tool they do see, and the owner's tool would lose it.
+     */
+    [Fact]
+    public async Task NothingIsSaidOfAnInsertThatStandsAfterAGoneTool()
+    {
+        static LibraryItem Insert(string id, string name) => Item(G(id), name, true) with { Seat = "seat:APKT" };
+        _api.Libraries[G("L1")] = Lib(G("L1"), "Mills", Item(G("m1"), "D25 mill", false), Insert("i1", "APKT 1"), Insert("i2", "APKT 2"),
+            Item(G("m2"), "D32 mill", true), Insert("i3", "APKT 3"));
+
+        Assert.Equal([WithNoTool("APKT 3", G("i3"))], Notes(await Tools().ShowLibrary(G("L1"))));
+    }
+
     [Fact]
     public async Task InvalidGaugeLengthsAndQueryParametersAreRejectedBeforeCallingTheSite()
     {
