@@ -14,12 +14,16 @@ internal static class LogLevels
     {
         foreach (var (key, value) in configuration.GetSection("Logging").AsEnumerable().ToList())
         {
-            if (string.IsNullOrEmpty(value) || Enum.TryParse<LogLevel>(value, true, out _) || !IsLevel(key)) continue;
+            if (string.IsNullOrEmpty(value) || IsOne(value) || !IsLevel(key)) continue;
             configuration[key] = null;
             say.WriteLine($"tools-mcp: {key.Replace(":", "__")}={value} is not a log level, the default one is used. "
                           + $"The levels are {string.Join(", ", Enum.GetNames<LogLevel>())}.");
         }
     }
+
+    // The log reads 10, or a list, as a level too, one that does not exist or that nobody named, and may then say nothing.
+    private static bool IsOne(string value) =>
+        !value.Contains(',') && Enum.TryParse<LogLevel>(value, true, out var level) && Enum.IsDefined(level);
 
     // Logging:LogLevel:..., Logging:<provider>:LogLevel:..., and the console's threshold for stderr
     private static bool IsLevel(string key)

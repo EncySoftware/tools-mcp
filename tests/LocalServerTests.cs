@@ -65,6 +65,11 @@ public class LocalServerTests
     [InlineData("Logging__LogLevel__Microsoft", "verbose")]
     [InlineData("Logging__Console__LogLevel__Default", "warn")]
     [InlineData("Logging__Console__LogToStandardErrorThreshold", "all")]
+    // read as levels that do not exist, or as one the person did not name, and the log went silent
+    [InlineData("Logging__LogLevel__Default", "10")]
+    [InlineData("Logging__LogLevel__Default", "Warning,Error")]
+    [InlineData("Logging__LogLevel__Default", "Debug,Warning")]
+    [InlineData("Logging__Console__LogToStandardErrorThreshold", "-1")]
     public void ALevelTheLogDoesNotKnowIsNamedAndTheServerStarts(string name, string value)
     {
         var (before, output, error) = (Environment.GetEnvironmentVariable(name), Console.Out, Console.Error);
@@ -88,5 +93,30 @@ public class LocalServerTests
 
         Assert.Contains($"{name}={value} is not a log level", said.ToString());
         Assert.DoesNotContain(value, protocol.ToString());
+    }
+
+    /** A level given by its number means to the log what its name does: it stays, and nothing is said of it. */
+    [Fact]
+    public void ALevelGivenByItsNumberStays()
+    {
+        const string name = "Logging__LogLevel__Default";
+        var (before, error) = (Environment.GetEnvironmentVariable(name), Console.Error);
+        var said = new StringWriter();
+        Environment.SetEnvironmentVariable(name, "3");
+        Console.SetError(said);
+        try
+        {
+            using var host = LocalServer.Builder([]).Build();
+            var log = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Microsoft.Hosting.Lifetime");
+            Assert.True(log.IsEnabled(LogLevel.Warning));
+            Assert.False(log.IsEnabled(LogLevel.Information));
+        }
+        finally
+        {
+            Console.SetError(error);
+            Environment.SetEnvironmentVariable(name, before);
+        }
+
+        Assert.DoesNotContain("is not a log level", said.ToString());
     }
 }
