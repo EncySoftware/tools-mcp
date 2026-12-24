@@ -214,6 +214,8 @@ public class SetupCommandTests : IDisposable
         "\uFEFFnote = \"caf\u00e9\"\r\n[ mcp_servers . \"ency-tools\" ] # [ours]\r\ntool_timeout_sec = 1860\r\ncommand = \"tools-mcp\"\r\n# tool_timeout_sec = 5\r\n"
         + "args = [\r\n  \"[x]\",\r\n]\r\n[mcp_servers.ency-tools.env]\r\ntool_timeout_sec = \"5\"\r\n")]
     [InlineData("[mcp_servers.ency-tools]", "[mcp_servers.ency-tools]\ntool_timeout_sec = 1860\n")]
+    [InlineData("[\"mcp_servers\".ency-tools]\ncommand = \"tools-mcp\"\n",
+        "[\"mcp_servers\".ency-tools]\ntool_timeout_sec = 1860\ncommand = \"tools-mcp\"\n")]
     public async Task ATableOfOursThatNamesNoTimeGetsOne(string mine, string then)
     {
         Directory.CreateDirectory(CodexHome);
@@ -266,6 +268,68 @@ public class SetupCommandTests : IDisposable
         Assert.Equal(bytes, File.ReadAllBytes(CodexConfig));
         Assert.Contains("Codex: ency-tools is already configured", output);
         Assert.Contains("Add tool_timeout_sec = 1860 to it yourself", output);
+    }
+
+    /**
+     * `mcp_servers` written as a value or an array takes no table: a `[mcp_servers.ency-tools]` after it would make the file
+     * no TOML, and Codex would start with none of the person's settings. Such a file, and one that is no TOML already, is
+     * left as it is, and the person hears what to add.
+     */
+    [Theory]
+    [InlineData("mcp_servers = { a = { command = \"x\" } }\n")]
+    [InlineData("model = \"gpt-5\"\r\nmcp_servers = {}\r\n\r\n[profiles.p]\r\nmodel = \"o3\"\r\n")]
+    [InlineData("\"mcp_servers\" = { my-ency-tools = { command = \"x\", env = { ency-tools = \"1\" } } }\n")]
+    [InlineData("mcp_servers = { a = { command = \"x\", args = [\"}\", \"ency-tools = 1\"] } } # ency-tools = here\n")]
+    [InlineData("[[mcp_servers]]\nname = \"a\"\n")]
+    [InlineData("note = \"no end\n")]
+    public async Task AFileThatTakesNoTableIsLeftAlone(string mine)
+    {
+        Directory.CreateDirectory(CodexHome);
+        byte[] bytes = Encoding.UTF8.GetBytes(mine);
+        File.WriteAllBytes(CodexConfig, bytes);
+
+        var (code, output) = await Run();
+
+        Assert.Equal(0, code);
+        Assert.Equal(bytes, File.ReadAllBytes(CodexConfig));
+        Assert.Contains($"Codex: {CodexConfig} was left as it is", output);
+        Assert.Contains("""add ency-tools = { command = "tools-mcp", tool_timeout_sec = 1860 } to its mcp_servers yourself""", output);
+        Assert.StartsWith("Set up: Cursor. Not set up: Codex - see above.", Last(output));
+    }
+
+    /** Ours inside `mcp_servers = { … }` is there: nothing is added, and where it names no time the person hears to add one. */
+    [Theory]
+    [InlineData("mcp_servers = { ency-tools = { command = \"tools-mcp\" } }\n", true)]
+    [InlineData("mcp_servers = { a = { args = [\"}\", \"{\"] }, \"ency-tools\" = { command = \"tools-mcp\" } }\n", true)]
+    [InlineData("'mcp_servers' = { ency-tools.command = \"tools-mcp\" }\n", true)]
+    [InlineData("mcp_servers = {\n  # ours\n  ency-tools = { command = \"tools-mcp\" },\n}\n", true)]
+    [InlineData("mcp_servers = { ency-tools = { command = \"tools-mcp\", tool_timeout_sec = 90 } }\n", false)]
+    [InlineData("mcp_servers = { ency-tools.command = \"tools-mcp\", ency-tools.tool_timeout_sec = 90 }\n", false)]
+    public async Task OursInAnInlineTableIsLeftAlone(string mine, bool timeToAdd)
+    {
+        Directory.CreateDirectory(CodexHome);
+        File.WriteAllText(CodexConfig, mine);
+
+        var (_, output) = await Run();
+
+        Assert.Equal(mine, File.ReadAllText(CodexConfig));
+        Assert.Contains("Codex: ency-tools is already configured", output);
+        Assert.Equal(timeToAdd, output.Contains("Add tool_timeout_sec = 1860 to it yourself"));
+        Assert.StartsWith("Done - ", Last(output));
+    }
+
+    /** Valid TOML that only looks unclosed, a string that ends in quotes of its own, gets its table as any other does. */
+    [Fact]
+    public async Task AStringThatEndsInQuotesKeepsNoTableOut()
+    {
+        Directory.CreateDirectory(CodexHome);
+        const string mine = "note = \"\"\"a \"quoted\"\"\"\"\nother = ''''b''''\n[mcp_servers.figma]\ncommand = \"figma-mcp\"\n";
+        File.WriteAllText(CodexConfig, mine);
+
+        var (_, output) = await Run();
+
+        Assert.Equal(mine + "\n[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\ntool_timeout_sec = 1860\n", File.ReadAllText(CodexConfig));
+        Assert.Contains("Codex: ency-tools added", output);
     }
 
     /** A server whose name merely starts with ours is somebody else's. */

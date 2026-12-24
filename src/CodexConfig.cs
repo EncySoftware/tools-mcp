@@ -8,6 +8,7 @@ namespace ToolsMcp;
  * `$CODEX_HOME/config.toml`, `~/.codex/config.toml` by default. It is the author's file and holds
  * their own settings, so ours is appended as one table and the rest is never rewritten; a server
  * already there under our name, in any TOML spelling, gets no more than the time a call may take.
+ * A file that no table can be added to is left as it is.
  *
  * <p>Asked for 2026-10-02: Codex could not add the server itself — its sandbox would not let it
  * open its own config.toml — and `setup` only knew Cursor and Claude Code.
@@ -27,17 +28,23 @@ public static class CodexConfig
      */
     internal static string ToolTimeout => $"tool_timeout_sec = {(int)LiveBatchWorker.ClientLimit.TotalSeconds}";
 
-    public enum Change { Added, None, TimeoutAdded, TimeoutToAdd }
+    public enum Change { Added, None, TimeoutAdded, TimeoutToAdd, ByHand }
 
-    /** `[mcp_servers.ency-tools]`, a dotted `mcp_servers.ency-tools.command = …`, or `ency-tools = { … }` under `[mcp_servers]`. */
+    /** The table of the servers, however its name is written. */
+    private const string Servers = @"(?:""mcp_servers""|'mcp_servers'|mcp_servers)";
+
+    /**
+     * `[mcp_servers.ency-tools]`, a dotted `mcp_servers.ency-tools.command = …`, `ency-tools = { … }` under `[mcp_servers]`,
+     * or an entry of `mcp_servers = { … }`.
+     */
     public static bool HasServer(string toml, string name)
     {
         string n = Regex.Escape(name);
-        if (Regex.IsMatch(toml, $@"(?m)^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(""{n}""|'{n}'|{n})[ \t]*\]")) return true;
-        if (Regex.IsMatch(toml, $@"(?m)^[ \t]*mcp_servers[ \t]*\.[ \t]*(""{n}""|'{n}'|{n})[ \t]*[.=]")) return true;
-        var table = Regex.Match(toml, @"(?ms)^[ \t]*\[[ \t]*mcp_servers[ \t]*\][^\n]*\n(.*?)(?=^[ \t]*\[|\z)");
-        return table.Success
-               && Regex.IsMatch(table.Groups[1].Value, $@"(?m)^[ \t]*(""{n}""|'{n}'|{n})[ \t]*[.=]");
+        if (Regex.IsMatch(toml, $@"(?m)^[ \t]*\[[ \t]*{Servers}[ \t]*\.[ \t]*(""{n}""|'{n}'|{n})[ \t]*\]")) return true;
+        if (Regex.IsMatch(toml, $@"(?m)^[ \t]*{Servers}[ \t]*\.[ \t]*(""{n}""|'{n}'|{n})[ \t]*[.=]")) return true;
+        var table = Regex.Match(toml, $@"(?ms)^[ \t]*\[[ \t]*{Servers}[ \t]*\][^\n]*\n(.*?)(?=^[ \t]*\[|\z)");
+        if (table.Success && Regex.IsMatch(table.Groups[1].Value, $@"(?m)^[ \t]*(""{n}""|'{n}'|{n})[ \t]*[.=]")) return true;
+        return OwnLines(toml) is { } lines && ServersValue(toml, lines) is int at && Entries(toml, at).Any(e => e.Key[0] == name);
     }
 
     /** Adds the server, or to a server that is there already the time a call may take, and says what was done. */
@@ -46,6 +53,7 @@ public static class CodexConfig
         string path = ConfigPath(home);
         string text = File.Exists(path) ? File.ReadAllText(path) : "";
         if (HasServer(text, name)) return AddTimeout(path, name);
+        if (!TakesTable(text)) return Change.ByHand;
 
         // Keep the file's own line endings: Codex reads either, a diff of the author's file should not.
         string nl = text.Contains("\r\n") ? "\r\n" : "\n";
@@ -78,10 +86,12 @@ public static class CodexConfig
 
         var lines = OwnLines(toml);
         if (lines == null) return Change.TimeoutToAdd;
-        var header = new Regex($@"\G[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(""{n}""|'{n}'|{n})[ \t]*\]");
+        var header = new Regex($@"\G[ \t]*\[[ \t]*{Servers}[ \t]*\.[ \t]*(""{n}""|'{n}'|{n})[ \t]*\]");
         int at = lines.FindIndex(line => header.IsMatch(toml, line));
+        if (at < 0 && ServersValue(toml, lines) is int servers) // `mcp_servers = { … }`: the time stands in our entry there
+            return Entries(toml, servers).Any(e => e.Key[0] == name && NamesTime(toml, e)) ? Change.None : Change.TimeoutToAdd;
         if (at < 0) // an inline table or dotted keys: our name is the key that begins the line, not a part of another's
-            return Regex.IsMatch(toml, $@"(?m)^[ \t]*(mcp_servers[ \t]*\.[ \t]*)?(""{n}""|'{n}'|{n})[ \t]*[.=][^#\r\n]*tool_timeout_sec")
+            return Regex.IsMatch(toml, $@"(?m)^[ \t]*({Servers}[ \t]*\.[ \t]*)?(""{n}""|'{n}'|{n})[ \t]*[.=][^#\r\n]*tool_timeout_sec")
                 ? Change.None : Change.TimeoutToAdd;
         var key = new Regex(@"\G[ \t]*(""tool_timeout_sec""|'tool_timeout_sec'|tool_timeout_sec)[ \t]*[.=]");
         var table = new Regex(@"\G[ \t]*\[");
@@ -96,33 +106,106 @@ public static class CodexConfig
     }
 
     /**
+     * Whether a `[mcp_servers.…]` table can follow what the file holds. `mcp_servers` written as a value or as an array of
+     * tables takes none, and a file that does not close what it opens cannot be told: a table added to any of these could
+     * cost the person all their settings, as Codex reads none of a file that is no TOML.
+     */
+    private static bool TakesTable(string toml)
+    {
+        if (OwnLines(toml) is not { } lines || ServersValue(toml, lines) != null) return false;
+        var array = new Regex($@"\G[ \t]*\[\[[ \t]*{Servers}[ \t]*\]\]");
+        return !lines.Any(line => array.IsMatch(toml, line));
+    }
+
+    /** Where the value of `mcp_servers = …` begins, the one key written before the first table, or null. */
+    private static int? ServersValue(string toml, List<int> lines)
+    {
+        var table = new Regex(@"\G[ \t]*\[");
+        var key = new Regex($@"\G[ \t]*{Servers}[ \t]*=[ \t]*");
+        foreach (int line in lines)
+        {
+            if (table.IsMatch(toml, line)) break;
+            var found = key.Match(toml, line);
+            if (found.Success) return found.Index + found.Length;
+        }
+        return null;
+    }
+
+    /** A key in an inline table, dotted parts and quoted ones alike, up to its value. */
+    private static readonly Regex Key = new(
+        @"\G(?<part>""(?:[^""\\\r\n]|\\.)*""|'[^'\r\n]*'|[A-Za-z0-9_-]+)(?:[ \t]*\.[ \t]*(?<part>""(?:[^""\\\r\n]|\\.)*""|'[^'\r\n]*'|[A-Za-z0-9_-]+))*[ \t]*=[ \t]*");
+
+    /** The entries of the inline table that opens at `open`, at its own level: each key and where its value begins. */
+    private static IEnumerable<(string[] Key, int Value)> Entries(string toml, int open)
+    {
+        if (open >= toml.Length || toml[open] != '{') yield break;
+        int depth = 0;
+        bool next = false; // a key comes next
+        for (int i = open; i < toml.Length; i++)
+        {
+            char c = toml[i];
+            if (c == '#') { while (i + 1 < toml.Length && toml[i + 1] != '\n') i++; continue; }
+            if (next && !char.IsWhiteSpace(c))
+            {
+                next = false;
+                var found = Key.Match(toml, i);
+                if (found.Success)
+                {
+                    yield return (found.Groups["part"].Captures.Select(part => part.Value.Trim('"', '\'')).ToArray(), found.Index + found.Length);
+                    i = found.Index + found.Length - 1;
+                    continue;
+                }
+            }
+            if (c is '"' or '\'') { i = StringEnd(toml, i); if (i < 0) yield break; }
+            else if (c is '[' or '{') next = ++depth == 1;
+            else if (c is ']' or '}') { if (--depth == 0) yield break; }
+            else if (c == ',') next = depth == 1;
+        }
+    }
+
+    /** Whether our entry of `mcp_servers = { … }` names the time, inside its own table or as a dotted key. */
+    private static bool NamesTime(string toml, (string[] Key, int Value) entry) =>
+        entry.Key.Length > 1 ? entry.Key[1] == "tool_timeout_sec"
+            : Entries(toml, entry.Value).Any(e => e.Key[0] == "tool_timeout_sec");
+
+    /** The last character of the string that opens at `start`, or -1 where it does not close. */
+    private static int StringEnd(string toml, int start)
+    {
+        char mark = toml[start];
+        int length = string.CompareOrdinal(toml, start, new string(mark, 3), 0, 3) == 0 ? 3 : 1;
+        string end = new(mark, length);
+        for (int i = start + length; i < toml.Length; i++)
+        {
+            if (mark == '"' && toml[i] == '\\') i++;
+            else if (string.CompareOrdinal(toml, i, end, 0, length) == 0)
+            {
+                int last = i + length - 1;
+                // a string of several lines may end in one or two marks of its own before the ones that close it
+                for (int own = 0; length == 3 && own < 2 && last + 1 < toml.Length && toml[last + 1] == mark; own++) last++;
+                return last;
+            }
+            else if (length == 1 && toml[i] == '\n') return -1;
+        }
+        return -1;
+    }
+
+    /**
      * Where the lines begin that stand outside every string, array and inline table: only such a line can be a table's header
      * or a key. Null where the text does not close what it opens.
      */
     private static List<int>? OwnLines(string toml)
     {
         var lines = new List<int>();
-        string quote = ""; // what ends the string the scan is in
         int depth = 0;
         for (int i = 0; i < toml.Length; i++)
         {
-            if ((i == 0 || toml[i - 1] == '\n') && quote.Length == 0 && depth == 0) lines.Add(i);
+            if ((i == 0 || toml[i - 1] == '\n') && depth == 0) lines.Add(i);
             char c = toml[i];
-            if (quote.Length > 0)
-            {
-                if (c == '\\' && quote[0] == '"') i++;
-                else if (string.CompareOrdinal(toml, i, quote, 0, quote.Length) == 0) { i += quote.Length - 1; quote = ""; }
-                else if (c == '\n' && quote.Length == 1) return null;
-            }
-            else if (c is '"' or '\'')
-            {
-                quote = new string(c, string.CompareOrdinal(toml, i, new string(c, 3), 0, 3) == 0 ? 3 : 1);
-                i += quote.Length - 1;
-            }
+            if (c is '"' or '\'') { i = StringEnd(toml, i); if (i < 0) return null; }
             else if (c == '#') { while (i + 1 < toml.Length && toml[i + 1] != '\n') i++; }
             else if (c is '[' or '{') depth++;
             else if (c is ']' or '}') depth--;
         }
-        return quote.Length == 0 && depth == 0 ? lines : null;
+        return depth == 0 ? lines : null;
     }
 }

@@ -196,7 +196,8 @@ During NuGet indexing you can also install the `.nupkg` attached to the
   [Change the open ENCY project](#change-the-open-ency-project));
 - registers it in Claude Code for your user, when Claude Code's CLI is installed;
 - adds it to Codex's `config.toml`, when Codex is on the machine, with `tool_timeout_sec = 1860` (see
-  [Change the open ENCY project](#change-the-open-ency-project));
+  [Change the open ENCY project](#change-the-open-ency-project)); a file that cannot take a table of its own for it (its
+  `mcp_servers` written as one value) is left as it is, and `setup` says what to add;
 - signs you in.
 
 `--no-login` skips the sign-in. One sign-in serves every editor.

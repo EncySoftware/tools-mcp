@@ -57,16 +57,19 @@ public static class SetupCommand
             try
             {
                 string there = $"Codex: {ServerName} is already configured in {codexConfig}";
-                write(CodexConfig.Ensure(codexHome, ServerName, Command) switch
+                var change = CodexConfig.Ensure(codexHome, ServerName, Command);
+                write(change switch
                 {
                     CodexConfig.Change.Added => $"Codex: {ServerName} added to {codexConfig}",
                     CodexConfig.Change.TimeoutAdded => $"{there}; {CodexConfig.ToolTimeout} added, so that Codex waits while you approve "
                                                        + "a change in the window that asks you",
                     CodexConfig.Change.TimeoutToAdd => $"{there}. Add {CodexConfig.ToolTimeout} to it yourself: by default Codex gives a call "
                                                        + "60 seconds, too short to approve a change in the window that asks you",
+                    CodexConfig.Change.ByHand => $"Codex: {codexConfig} was left as it is, it cannot take a table of its own for "
+                        + $"{ServerName} - add {ServerName} = {{ command = \"{Command}\", {CodexConfig.ToolTimeout} }} to its mcp_servers yourself",
                     _ => there,
                 });
-                Count("Codex", true);
+                Count("Codex", change != CodexConfig.Change.ByHand);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

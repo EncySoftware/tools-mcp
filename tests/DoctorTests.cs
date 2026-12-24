@@ -87,10 +87,12 @@ public class DoctorTests : IDisposable
         Assert.Contains("✗ tools.encycam.com sent an answer that cannot be read\n", (await Run(api)).Out);
     }
 
-    [Fact]
-    public async Task CodexWithTheServerIsATick()
+    [Theory]
+    [InlineData("[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\n")]
+    [InlineData("mcp_servers = { ency-tools = { command = \"tools-mcp\" } }\n")]
+    public async Task CodexWithTheServerIsATick(string config)
     {
-        var (code, output) = await Run(new FakeToolsApi(), codexConfig: "[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\n");
+        var (code, output) = await Run(new FakeToolsApi(), codexConfig: config);
         Assert.Equal(0, code);
         Assert.Contains("✓ Codex", output);
     }
