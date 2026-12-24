@@ -25,6 +25,9 @@ public record AssemblyInput(
 [McpServerToolType]
 public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files = null)
 {
+    private const string InsertsFollow = " An insert goes with the nearest tool before it that takes it: put each insert right after its tool "
+        + "in componentIds.";
+
     /** Where a saved file goes: the person's disk at home, a link on the hosted server. */
     private readonly IFileSink _files = files ?? LocalFiles.Instance;
 
@@ -51,7 +54,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
 
     [McpServerTool(Name = "create_library"), Description(
         "Creates a library in the person's account, empty or with components and custom tools in it. A library of " +
-        "the same name stops it unless force=true: add_to_library adds to the one there is.")]
+        "the same name stops it unless force=true: add_to_library adds to the one there is." + InsertsFollow)]
     public Task<string> CreateLibrary(
         [Description("The library's name")] string name,
         [Description("Components to put in it, by id; only ones that can go into a kit")] string[]? componentIds = null,
@@ -76,7 +79,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     [McpServerTool(Name = "add_to_library"), Description(
         "Adds components (by id), custom tools and assemblies - tools kept built, with their T number, place, spindle and " +
         "gauge length - to a library, keeping what it holds; a component already there is not added twice. Only " +
-        "components that can go into a kit (find_components buildableOnly=true).")]
+        "components that can go into a kit (find_components buildableOnly=true)." + InsertsFollow)]
     public Task<string> AddToLibrary(
         [Description("The library's id")] string id,
         [Description("Components to add, by id")] string[]? componentIds = null,

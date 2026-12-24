@@ -22,6 +22,19 @@ public class LibraryToolsTests : IDisposable
     private static LibraryItem Item(string component, string name, bool present) =>
         new(component, name, "drills", present, "Drill", "Drills Ø1–20 mm", 10, 70, null);
 
+    /** A library keeps no word of which insert is whose and goes by the order. An agent puts the ids in order by these words. */
+    [Theory]
+    [InlineData(nameof(LibraryTools.CreateLibrary))]
+    [InlineData(nameof(LibraryTools.AddToLibrary))]
+    public void TheDescriptionSaysThatAnInsertStandsRightAfterItsTool(string method)
+    {
+        string said = ((System.ComponentModel.DescriptionAttribute)Attribute.GetCustomAttribute(
+            typeof(LibraryTools).GetMethod(method)!, typeof(System.ComponentModel.DescriptionAttribute))!).Description;
+
+        Assert.Contains("An insert goes with the nearest tool before it that takes it", said);
+        Assert.Contains("put each insert right after its tool in componentIds", said);
+    }
+
     [Fact]
     public async Task InvalidGaugeLengthsAndQueryParametersAreRejectedBeforeCallingTheSite()
     {
