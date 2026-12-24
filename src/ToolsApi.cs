@@ -69,10 +69,13 @@ public record LibraryAssembly(string Id, string? Number, string? Place, IReadOnl
     public IEnumerable<LibraryItem> Inserts() => Parts.Skip(CutterAt() + 1);
     private int CutterAt() => Cutter is { } at && at >= 0 && at < Parts.Count ? at : Parts.Count - 1;
 }
-/// <summary>A row of a shelf, or a part of its assembly. Seat: the pocket an insert goes into, null for what is no insert.</summary>
+/// <summary>
+/// A row of a shelf, or a part of its assembly. Seat: the pocket an insert goes into, null for what is no insert. Tool: the
+/// loose tool of the shelf a loose insert goes with, null for one that goes with none. An older site names neither.
+/// </summary>
 public record LibraryItem(string? Component, string? Name, string? Kit, bool Present, string? Kind, string? KitName,
     double? DiameterMm, double? LengthMm, CustomTool? Custom, LibraryAssembly? Assembly = null, CatalogueReference? Reference = null,
-    string? Seat = null);
+    string? Seat = null, string? Tool = null);
 public record CatalogueReference(string Article, double? OverallMm, double? UsableMm, double? OutsideShankMm, double? CornerRadiusMm);
 public record Library(string Id, string Name, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, IReadOnlyList<LibraryItem> Items, bool Shared=false, string? Role=null);
 public record LibrarySummary(string Id, string Name, int ItemCount, int MissingCount, DateTimeOffset UpdatedAt, bool Shared=false, string? Role=null);

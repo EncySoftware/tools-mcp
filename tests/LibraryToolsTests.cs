@@ -22,17 +22,66 @@ public class LibraryToolsTests : IDisposable
     private static LibraryItem Item(string component, string name, bool present) =>
         new(component, name, "drills", present, "Drill", "Drills Ø1–20 mm", 10, 70, null);
 
+    private static string Described(string method) => ((System.ComponentModel.DescriptionAttribute)Attribute.GetCustomAttribute(
+        typeof(LibraryTools).GetMethod(method)!, typeof(System.ComponentModel.DescriptionAttribute))!).Description;
+
     /** A library keeps no word of which insert is whose and goes by the order. An agent puts the ids in order by these words. */
     [Theory]
     [InlineData(nameof(LibraryTools.CreateLibrary))]
     [InlineData(nameof(LibraryTools.AddToLibrary))]
     public void TheDescriptionSaysThatAnInsertStandsRightAfterItsTool(string method)
     {
-        string said = ((System.ComponentModel.DescriptionAttribute)Attribute.GetCustomAttribute(
-            typeof(LibraryTools).GetMethod(method)!, typeof(System.ComponentModel.DescriptionAttribute))!).Description;
+        Assert.Contains("An insert goes with the nearest tool before it that takes it", Described(method));
+        Assert.Contains("put each insert right after its tool in componentIds", Described(method));
+    }
 
-        Assert.Contains("An insert goes with the nearest tool before it that takes it", said);
-        Assert.Contains("put each insert right after its tool in componentIds", said);
+    /** An insert added alone goes with none of the tools there. That these are not added twice reads as if none need be named. */
+    [Fact]
+    public void AddingSaysToNameTheToolOfAnInsertAgain() => Assert.EndsWith("put each insert right after its tool in componentIds, "
+        + "and name the tool again where the library has it already (it is not added twice).", Described(nameof(LibraryTools.AddToLibrary)));
+
+    /** What is said of an insert no tool of the library has. */
+    private static string WithNoTool(string insert, string id) => $"  NOTE: insert {insert} [id {id}] goes with no tool - to give it one, "
+        + "take it out (remove_from_library) and put it back right after its tool (add_to_library)";
+
+    private static IEnumerable<string> Notes(string reply) => reply.Split(Environment.NewLine).Where(line => line.Contains("NOTE"));
+
+    /**
+     * An insert added for a mill of the library that was not named with it goes with no tool: the mill keeps its maker's size,
+     * and only the answer can say so. An older site says neither what is an insert nor which tool it goes with.
+     */
+    [Theory]
+    [InlineData(""" "seat":"seat:APKT","tool":null, """, true)]
+    [InlineData(""" "seat":"seat:APKT", """, true)]
+    [InlineData(""" "seat":"seat:APKT","tool":"MILL", """, false)]
+    [InlineData(""" "seat":null,"tool":null, """, false)]
+    [InlineData("", false)]
+    public async Task AddingNamesAnInsertThatGoesWithNoTool(string site, bool named)
+    {
+        string shelf = G("shelf"), mill = G("mill"), insert = G("insert"), path = "/api/me/libraries/" + shelf;
+        string before = $$"""{"component":"{{mill}}","name":"D25 mill","present":true}""";
+        string added = $$"""{{{site.Replace("MILL", mill)}}"component":"{{insert}}","name":"APKT 1003","present":true}""";
+        string Shelf(params string[] rows) => $$"""{"id":"{{shelf}}","name":"Mills","items":[{{string.Join(",", rows)}}]}""";
+        var stub = new StubHandler().OnJson("GET", path, Shelf(before)).OnJson("POST", path + "/items", Shelf(added, before));
+
+        string reply = await new LibraryTools(StubHandler.Api(stub), new FakeTokens()).AddToLibrary(shelf, [insert]);
+
+        string[] notes = named ? [WithNoTool("APKT 1003", insert)] : [];
+        Assert.Equal(notes, Notes(reply));
+        Assert.StartsWith($"'Mills' [id {shelf}] now holds 2 items (was 1).", reply);
+        Assert.EndsWith(Replies.InEncy, reply);
+    }
+
+    /** The insert of an assembly goes with its cutter, though the site names no tool for it. */
+    [Fact]
+    public async Task ShowLibraryNamesEachInsertThatGoesWithNoTool()
+    {
+        static LibraryItem Insert(string id, string name, string? tool = null) => Item(G(id), name, true) with { Seat = "seat:APKT", Tool = tool };
+        _api.Libraries[G("L1")] = Lib(G("L1"), "Mills", Insert("i1", "APKT 1"), Insert("i2", "APKT 2"), Item(G("m1"), "D25 mill", true),
+            Insert("i3", "APKT 3", G("m1")), Built("a1", Item(G("m2"), "D32 mill", true), Insert("i4", "APKT 4")));
+
+        string[] notes = [WithNoTool("APKT 1", G("i1")), WithNoTool("APKT 2", G("i2"))];
+        Assert.Equal(notes, Notes(await Tools().ShowLibrary(G("L1"))));
     }
 
     [Fact]

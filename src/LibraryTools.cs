@@ -26,7 +26,7 @@ public record AssemblyInput(
 public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files = null)
 {
     private const string InsertsFollow = " An insert goes with the nearest tool before it that takes it: put each insert right after its tool "
-        + "in componentIds.";
+        + "in componentIds";
 
     /** Where a saved file goes: the person's disk at home, a link on the hosted server. */
     private readonly IFileSink _files = files ?? LocalFiles.Instance;
@@ -54,7 +54,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
 
     [McpServerTool(Name = "create_library"), Description(
         "Creates a library in the person's account, empty or with components and custom tools in it. A library of " +
-        "the same name stops it unless force=true: add_to_library adds to the one there is." + InsertsFollow)]
+        "the same name stops it unless force=true: add_to_library adds to the one there is." + InsertsFollow + ".")]
     public Task<string> CreateLibrary(
         [Description("The library's name")] string name,
         [Description("Components to put in it, by id; only ones that can go into a kit")] string[]? componentIds = null,
@@ -79,7 +79,8 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     [McpServerTool(Name = "add_to_library"), Description(
         "Adds components (by id), custom tools and assemblies - tools kept built, with their T number, place, spindle and " +
         "gauge length - to a library, keeping what it holds; a component already there is not added twice. Only " +
-        "components that can go into a kit (find_components buildableOnly=true)." + InsertsFollow)]
+        "components that can go into a kit (find_components buildableOnly=true)." + InsertsFollow +
+        ", and name the tool again where the library has it already (it is not added twice).")]
     public Task<string> AddToLibrary(
         [Description("The library's id")] string id,
         [Description("Components to add, by id")] string[]? componentIds = null,
@@ -101,7 +102,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             var reply = new StringBuilder($"'{after.Name}' [id {after.Id}] now holds {after.Items.Count} items (was {before.Items.Count}).");
             foreach (var item in after.Items.Where(i => i.Assembly != null).TakeLast(built.Count))
                 reply.AppendLine().Append("  " + Assembly(item));
-            foreach (var note in notes)
+            foreach (var note in notes.Concat(InsertsWithNoTool(after)))
                 reply.AppendLine().Append("  NOTE: " + note);
             return reply.AppendLine().Append(Replies.InEncy).ToString();
         });
@@ -613,6 +614,16 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             reply.Append($" [id {item.Component}]");
             if (!item.Present) reply.Append(" - GONE from the catalogue");
         }
+        foreach (var note in InsertsWithNoTool(library))
+            reply.AppendLine().Append("  NOTE: " + note);
         return reply.ToString();
     }
+
+    /**
+     * A note for each loose insert that goes with no tool: the tool it is meant for keeps its maker's size, and nothing else
+     * says so. An older site does not say which rows are inserts, and nothing is said of them.
+     */
+    private static IEnumerable<string> InsertsWithNoTool(Library library) =>
+        library.Items.Where(i => i.Seat != null && i.Tool == null).Select(i => $"insert {i.Name} [id {i.Component}] goes with no tool - "
+            + "to give it one, take it out (remove_from_library) and put it back right after its tool (add_to_library)");
 }
