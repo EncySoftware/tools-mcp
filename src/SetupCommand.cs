@@ -127,12 +127,13 @@ public static class SetupCommand
         // "Scope: User config (...)": the word ahead is what `claude mcp remove -s` takes, where it takes one
         string scope = Line("Scope").Split(' ')[0].ToLowerInvariant();
         string remove = $"`claude mcp remove {ServerName} -s {scope}`";
+        string shared = scope == "project" ? ", which edits the .mcp.json that others of the project get too," : "";
         return (scope switch
         {
             "user" => $"{ServerName} is registered already and {left} To register the program instead, remove that entry with "
                       + $"{remove} and run setup again.",
             "local" or "project" => $"in this folder a {scope} entry of {ServerName} takes the place of your user one and {left} "
-                                    + $"Remove it with {remove} here and run setup again.",
+                                    + $"Remove it with {remove} here{shared} and run setup again.",
             _ => $"{ServerName} is registered already and {left} `claude mcp get {ServerName}` shows which entry that is.",
         }, false);
     }

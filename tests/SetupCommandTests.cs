@@ -158,6 +158,8 @@ public class SetupCommandTests : IDisposable
         Assert.Contains(said, output);
         Assert.Contains($"`{command}`", output);
         Assert.Equal(command.Contains("remove"), output.Contains("claude mcp remove"));
+        // the file of the folder goes to everyone who has the project
+        Assert.Equal(command.EndsWith("-s project"), output.Contains("which edits the .mcp.json that others of the project get too"));
         Assert.StartsWith("Set up: Cursor. Not set up: Claude Code - see above.", Last(output));
     }
 
