@@ -73,7 +73,12 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
                            + "force=true makes a second one";
             }
             var library = await api.CreateLibrary(name, entries, token);
-            return $"Created '{library.Name}' [id {library.Id}] with {library.Items.Count} items. " + Replies.InEncy;
+            var reply = new StringBuilder($"Created '{library.Name}' [id {library.Id}] with {library.Items.Count} items.");
+            var notes = InsertsWithNoTool(library).ToList();
+            foreach (var note in notes) reply.AppendLine().Append("  NOTE: " + note);
+            if (notes.Count > 0) reply.AppendLine();
+            else reply.Append(' ');
+            return reply.Append(Replies.InEncy).ToString();
         });
 
     [McpServerTool(Name = "add_to_library"), Description(

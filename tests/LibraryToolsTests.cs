@@ -72,6 +72,26 @@ public class LibraryToolsTests : IDisposable
         Assert.EndsWith(Replies.InEncy, reply);
     }
 
+    /** A library made with inserts no tool of it takes says so at once, as adding them later would. */
+    [Theory]
+    [InlineData(""" "seat":"seat:APKT","tool":null, """, true)]
+    [InlineData(""" "seat":"seat:APKT","tool":"MILL", """, false)]
+    [InlineData("", false)]
+    public async Task CreatingNamesAnInsertThatGoesWithNoTool(string site, bool named)
+    {
+        string shelf = G("shelf"), mill = G("mill"), insert = G("insert");
+        string rows = $$"""{"component":"{{mill}}","name":"D25 mill","present":true},{{{site.Replace("MILL", mill)}}"component":"{{insert}}","name":"APKT 1003","present":true}""";
+        var stub = new StubHandler().OnJson("GET", "/api/me/libraries", "[]")
+            .OnJson("POST", "/api/me/libraries", $$"""{"id":"{{shelf}}","name":"Mills","items":[{{rows}}]}""");
+
+        string reply = await new LibraryTools(StubHandler.Api(stub), new FakeTokens()).CreateLibrary("Mills", [insert, mill]);
+
+        string[] notes = named ? [WithNoTool("APKT 1003", insert)] : [];
+        Assert.Equal(notes, Notes(reply));
+        Assert.StartsWith($"Created 'Mills' [id {shelf}] with 2 items.", reply);
+        Assert.EndsWith(Replies.InEncy, reply);
+    }
+
     /** The insert of an assembly goes with its cutter, though the site names no tool for it. */
     [Fact]
     public async Task ShowLibraryNamesEachInsertThatGoesWithNoTool()
