@@ -1087,11 +1087,15 @@ public class WorkflowToolsTests
         Assert.Contains("| Duplicate tools | 2 |", reply);
     }
 
-    /// <summary>A drill head sits in its body as an insert does, so two bodies with one head are two tools.</summary>
+    /// <summary>
+    /// A drill head sits in its body as an insert does, so two bodies with one head are two tools. The pocket it names says so,
+    /// also where the cutter is not named and the head stands last.
+    /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AuditWarehouseShelfCountsNoDrillHeadTwice(bool cutterSaid)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AuditWarehouseShelfCountsNoDrillHeadTwice(bool cutterSaid, bool seatSaid)
     {
         string head = G("head"), short_ = G("body3"), long_ = G("body5");
         // an older site names no seat either: only the head's class says it sits in a body
@@ -1100,7 +1104,7 @@ public class WorkflowToolsTests
         {
             var row = AssemblyRow(G("dh-" + number), name, number, "P" + number, "MAIN",
                 new(body, name, "kit-slug", true, "Drill body", "Test Catalogue", 12, 90, null),
-                new(head, "P6001", "kit-slug", true, "Drill head", "Test Catalogue", 12, 10, null, Seat: cutterSaid ? "P60 12" : null));
+                new(head, "P6001", "kit-slug", true, "Drill head", "Test Catalogue", 12, 10, null, Seat: seatSaid ? "P60 12" : null));
             return cutterSaid ? row with { Assembly = row.Assembly! with { Cutter = 0 } } : row;
         }
         string id = G("drill-heads");

@@ -651,6 +651,22 @@ public class ToolsApiTests
         Assert.Equal("round RD10", Assert.Single(assembly.Inserts()).Seat);
     }
 
+    /// <summary>A place the assembly does not have names nothing, and the cutter is the last part, as where none is named.</summary>
+    [Theory]
+    [InlineData("2")]
+    [InlineData("-1")]
+    [InlineData("null")]
+    public async Task ACutterThatIsNoneOfThePartsIsTheLastOne(string cutter)
+    {
+        var stub = new StubHandler().OnJson("GET", "/api/me/libraries/L1", """{"id":"L1","name":"Shop","items":[{"present":true,"assembly":{"id":"A1","cutter":CUTTER,"parts":[{"name":"chuck","present":true},{"name":"mill","present":true}]}}]}"""
+            .Replace("CUTTER", cutter));
+
+        var assembly = (await StubHandler.Api(stub).GetLibrary("L1", "t"))!.Items[0].Assembly!;
+
+        Assert.Equal("mill", assembly.CutterPart()!.Name);
+        Assert.Empty(assembly.Inserts());
+    }
+
     /** An agent passes "" for a filter it does not mean: sent as kit=, it filtered for a kit with no name. */
     [Fact]
     public async Task BlankFiltersAreNotSent()
