@@ -139,6 +139,7 @@ public static class ServeCommand
     internal static WebApplication Build(string[] args, ServeSettings settings, Action<IServiceCollection>? configure = null)
     {
         var builder = WebApplication.CreateBuilder(args);
+        LogLevels.DropUnknown(builder.Configuration, Console.Error);
         // One line a call: through this server every call reaches the site from one address, and without the line
         // wholesale paging of a catalogue could not be told from ordinary use (design, 2026-10-22). Set once the app is
         // built; no call comes before that.

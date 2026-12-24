@@ -55,4 +55,38 @@ public class LocalServerTests
         Assert.True(host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Microsoft.Hosting.Lifetime").IsEnabled(LogLevel.Debug));
         Assert.Equal(LogLevel.Trace, host.Services.GetRequiredService<IOptions<ConsoleLoggerOptions>>().Value.LogToStandardErrorThreshold);
     }
+
+    /**
+     * A level the log does not know stopped the server as it was built, and an editor showed a dead server without a word.
+     * It starts with the default level and says on stderr which value it did not understand; stdout stays the protocol's.
+     */
+    [Theory]
+    [InlineData("Logging__LogLevel__Default", "warn")]
+    [InlineData("Logging__LogLevel__Microsoft", "verbose")]
+    [InlineData("Logging__Console__LogLevel__Default", "warn")]
+    [InlineData("Logging__Console__LogToStandardErrorThreshold", "all")]
+    public void ALevelTheLogDoesNotKnowIsNamedAndTheServerStarts(string name, string value)
+    {
+        var (before, output, error) = (Environment.GetEnvironmentVariable(name), Console.Out, Console.Error);
+        StringWriter said = new(), protocol = new();
+        Environment.SetEnvironmentVariable(name, value);
+        Console.SetOut(protocol);
+        Console.SetError(said);
+        try
+        {
+            using var host = LocalServer.Builder([]).Build();
+            var log = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Microsoft.Hosting.Lifetime");
+            Assert.True(log.IsEnabled(LogLevel.Information));
+            Assert.False(log.IsEnabled(LogLevel.Debug));
+        }
+        finally
+        {
+            Console.SetOut(output);
+            Console.SetError(error);
+            Environment.SetEnvironmentVariable(name, before);
+        }
+
+        Assert.Contains($"{name}={value} is not a log level", said.ToString());
+        Assert.DoesNotContain(value, protocol.ToString());
+    }
 }

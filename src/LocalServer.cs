@@ -20,7 +20,9 @@ internal static class LocalServer
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { Args = args });
 
         // How much is logged can be set in the environment (Logging__LogLevel__Default).
-        builder.Logging.AddConfiguration(new ConfigurationBuilder().AddEnvironmentVariables().Build().GetSection("Logging"));
+        var environment = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+        LogLevels.DropUnknown(environment, Console.Error);
+        builder.Logging.AddConfiguration(environment.GetSection("Logging"));
         // stdout is the MCP protocol; logs go to stderr only, whatever the environment says.
         builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 

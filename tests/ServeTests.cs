@@ -528,6 +528,27 @@ public class ServeTests : IAsyncLifetime
         Assert.Empty(Kept());
     }
 
+    /** As the local server: a level the log does not know stopped the hosted one as it was built. */
+    [Fact]
+    public void ALevelTheLogDoesNotKnowDoesNotStopTheHostedServer()
+    {
+        var error = Console.Error;
+        var said = new StringWriter();
+        Console.SetError(said);
+        try
+        {
+            var app = ServeCommand.Build(new[] { "--urls", "http://127.0.0.1:0", "--Logging:LogLevel:Default=warn" }, Settings(),
+                s => s.AddSingleton(new IssuerKeys(TestIssuer.Issuer, _realm)));
+            _apps.Add(app);
+            var log = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("ToolsMcp.Serve");
+            Assert.True(log.IsEnabled(LogLevel.Information));
+            Assert.False(log.IsEnabled(LogLevel.Debug));
+        }
+        finally { Console.SetError(error); }
+
+        Assert.Contains("Logging__LogLevel__Default=warn is not a log level", said.ToString());
+    }
+
     /** The site's file is held in memory on its way to a link: the hosted server caps it at what the store keeps. */
     [Fact]
     public void TheHostedServerCapsWhatItDownloads()
