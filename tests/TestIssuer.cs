@@ -204,6 +204,15 @@ public sealed class StandingClock : TimeProvider
     }
 }
 
+/** A clock that only measures, and moves when the test says so. */
+public sealed class TickingClock : TimeProvider
+{
+    private TimeSpan _now;
+    public void Pass(double seconds) => _now += TimeSpan.FromSeconds(seconds);
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => _now.Ticks;
+}
+
 /** A clock on which every wait is over at once: it moves on by the wait, and keeps it. */
 public sealed class QuickClock : TimeProvider
 {

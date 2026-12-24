@@ -43,6 +43,7 @@ public class UnheardRepliesTests
         await calls.Cancelled("import_project_gtc");
 
         Assert.Equal("NOTE, made", await calls.Made("apply_operation_cutting", preview: true));
+        calls.Clock.Pass(5); // the note is read by now
 
         // the preview goes on in ENCY after its cancel
         var running = new TaskCompletionSource();
@@ -68,10 +69,55 @@ public class UnheardRepliesTests
         Assert.Equal("NOTE, made", await calls.Made("list_libraries"));
     }
 
+    /**
+     * An agent sends the calls of one turn before it has read any of their replies. So a write that comes right after a reply
+     * with a note is not made either; one that comes once there has been time to read it is.
+     */
+    [Fact]
+    public async Task AWriteRightAfterTheRefusalThatCarriedTheNoteIsNotMade()
+    {
+        await using var server = McpServer.Create(new StreamServerTransport(Stream.Null, Stream.Null), new McpServerOptions());
+        var calls = new Calls(server);
+        await calls.Cancelled("import_project_gtc");
+
+        var first = await calls.Call("import_project_gtc");
+        Assert.True(first.IsError);
+        Assert.StartsWith("NOTE: ", Said(first));
+        calls.Clock.Pass(1);
+        var second = await calls.Call("install_shelf_in_project");
+        Assert.True(second.IsError);
+        Assert.Equal("ERROR: this call was not made. Read the note of the reply before this one first. "
+            + "If the write is still needed, call again in a few seconds.", Said(second));
+        // a refusal carries no note, so it starts no time of its own
+        calls.Clock.Pass(3);
+        Assert.True((await calls.Call("import_project_gtc")).IsError);
+        calls.Clock.Pass(1);
+        Assert.Equal("made", await calls.Made("import_project_gtc"));
+    }
+
+    [Fact]
+    public async Task AWriteRightAfterAReplyThatCarriedTheNoteIsNotMade()
+    {
+        await using var server = McpServer.Create(new StreamServerTransport(Stream.Null, Stream.Null), new McpServerOptions());
+        var calls = new Calls(server);
+        await calls.Cancelled("import_project_gtc");
+
+        Assert.Equal("NOTE, made", await calls.Made("list_libraries"));
+        Assert.True((await calls.Call("import_project_gtc")).IsError);
+        // reading goes on, and so does a preview
+        Assert.Equal("made", await calls.Made("list_libraries"));
+        Assert.Equal("made", await calls.Made("apply_operation_cutting", preview: true));
+        calls.Clock.Pass(5);
+        Assert.Equal("made", await calls.Made("import_project_gtc"));
+    }
+
+    private static string Said(CallToolResult result) => string.Join('\n', result.Content.OfType<TextContentBlock>().Select(t => t.Text));
+
     /** Calls through the filter, as the server makes them. A call that reaches its tool replies "made". */
     private sealed class Calls(McpServer server)
     {
-        private readonly UnheardReplies _replies = new();
+        public TickingClock Clock { get; } = new();
+        private UnheardReplies? _replies;
         private int _id;
 
         public async Task<CallToolResult> Call(string tool, CancellationToken cancel = default, Task? runs = null, bool preview = false,
@@ -84,7 +130,7 @@ public class UnheardRepliesTests
             };
             var request = new RequestContext<CallToolRequestParams>(server,
                 new JsonRpcRequest { Method = RequestMethods.ToolsCall, Id = new RequestId(++_id) }, given);
-            return await _replies.Filter(async (_, _) =>
+            return await (_replies ??= new(Clock)).Filter(async (_, _) =>
             {
                 starts?.Invoke();
                 if (runs != null) await runs;

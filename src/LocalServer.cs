@@ -12,9 +12,10 @@ internal static class LocalServer
      * An empty builder on purpose. The full one reads appsettings.json in the working folder and watches that folder, with
      * all under it, for a change of the file; a stdio server stands in the project the person has open, where a large
      * rename kept it busy and held the files. No file is read for configuration here.
-     * The tests give a transport of their own, the two ends of a pipe; without one the server is on stdin and stdout.
+     * The tests give a transport of their own, the two ends of a pipe, and a clock; without them the server is on stdin and
+     * stdout, by the system's clock.
      */
-    public static HostApplicationBuilder Builder(string[] args, Action<IMcpServerBuilder>? transport = null)
+    public static HostApplicationBuilder Builder(string[] args, Action<IMcpServerBuilder>? transport = null, TimeProvider? clock = null)
     {
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { Args = args });
 
@@ -31,7 +32,7 @@ internal static class LocalServer
             .AddMcpServer()
             // no reply leaves for a cancelled call, and a write may have been made: the next call gives what it replied
             // before it, as a call refused for its arguments takes no note away from the next one
-            .WithRequestFilters(f => f.AddCallToolFilter(CallArguments.Filter).AddCallToolFilter(new UnheardReplies().Filter))
+            .WithRequestFilters(f => f.AddCallToolFilter(CallArguments.Filter).AddCallToolFilter(new UnheardReplies(clock).Filter))
             .WithTools<CatalogueTools>()
             .WithTools<SearchTools>()
             .WithTools<ComponentTools>()

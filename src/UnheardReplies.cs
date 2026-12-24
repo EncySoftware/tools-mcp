@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -11,9 +10,10 @@ namespace ToolsMcp;
 /**
  * No reply to a cancelled call leaves the server, yet a command that changes the open project may have written by then, and
  * the speeds that ENCY overwrote stand only in its reply. So the next call of any tool gives it, once. A write asked for
- * before that is not made: it is most often the same one again, and a package imported twice puts its tools in twice.
+ * before that, or right after it, is not made: it is most often the same one again, and a package imported twice puts its
+ * tools in twice.
  */
-internal sealed class UnheardReplies
+internal sealed class UnheardReplies(TimeProvider? clock = null)
 {
     /** Their reply says what happened and cannot be asked for again: every write into the open project, and the simulation. */
     internal static readonly HashSet<string> Commands =
@@ -24,8 +24,16 @@ internal sealed class UnheardReplies
 
     private const string Simulation = "simulate_project_tool_assemblies";
 
+    /**
+     * How long after a reply carried a note a write is still not made. An agent sends the calls of one turn before it has read
+     * any of their replies, so a second write among them would find no note waiting and be made.
+     */
+    private static readonly TimeSpan Reading = TimeSpan.FromSeconds(5);
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly ConcurrentQueue<string> _notes = new();
     private int _ending; // cancelled writes whose reply is still being made
+    private long _told = long.MinValue; // the clock when a reply last carried a note
 
     public McpRequestHandler<CallToolRequestParams, CallToolResult> Filter(McpRequestHandler<CallToolRequestParams, CallToolResult> next) =>
         async (request, cancel) =>
@@ -34,12 +42,13 @@ internal sealed class UnheardReplies
             bool command = request.Params is { } call && Commands.Contains(call.Name) && !Preview(call);
             // a simulation changes nothing in the project, and runs on for minutes after its cancel
             bool writes = command && request.Params!.Name != Simulation;
-            if (writes && (Volatile.Read(ref _ending) > 0 || !_notes.IsEmpty)) return NotMade(cancel.IsCancellationRequested);
-            var watch = Stopwatch.StartNew();
+            if (writes && (Volatile.Read(ref _ending) > 0 || !_notes.IsEmpty || ToldJustNow()))
+                return NotMade(cancel.IsCancellationRequested);
+            long started = _clock.GetTimestamp();
             TimeSpan? cancelled = null;
             var registration = cancel.Register(() =>
             {
-                cancelled = watch.Elapsed;
+                cancelled = _clock.GetElapsedTime(started);
                 if (writes) Interlocked.Increment(ref _ending);
             });
             try
@@ -52,7 +61,7 @@ internal sealed class UnheardReplies
                 }
                 else if (command)
                 {
-                    var note = Note(request.Params!.Name, cancelled ?? watch.Elapsed,
+                    var note = Note(request.Params!.Name, cancelled ?? _clock.GetElapsedTime(started),
                         string.Join('\n', result.Content.OfType<TextContentBlock>().Select(t => t.Text)));
                     _notes.Enqueue(note);
                     // where the server ends before another call, the log is where it can be read
@@ -70,9 +79,17 @@ internal sealed class UnheardReplies
     private List<ContentBlock> Taken()
     {
         var notes = new List<ContentBlock>();
-        while (_notes.TryDequeue(out var note)) notes.Add(new TextContentBlock { Text = note });
+        while (!_notes.IsEmpty)
+        {
+            // the time first: a write that finds no note waiting any more must find it set
+            Interlocked.Exchange(ref _told, _clock.GetTimestamp());
+            if (_notes.TryDequeue(out var note)) notes.Add(new TextContentBlock { Text = note });
+        }
         return notes;
     }
+
+    private bool ToldJustNow() => Interlocked.Read(ref _told) is var told && told != long.MinValue
+        && _clock.GetElapsedTime(told) < Reading;
 
     private static bool Preview(CallToolRequestParams call) => call.Name == "apply_operation_cutting"
         && call.Arguments?.TryGetValue("previewOnly", out var said) == true && said.ValueKind == JsonValueKind.True;
@@ -81,9 +98,10 @@ internal sealed class UnheardReplies
     {
         // the reply of a call that is cancelled already is never sent, and the note would be lost with it
         var notes = givenUp ? [] : Taken();
-        return new() { IsError = true, Content = [.. notes, new TextContentBlock { Text = "ERROR: this call was not made. " + (notes.Count > 0
-            ? "Read the above first, and call again only if it is still needed."
-            : "An earlier write was cancelled and is still finishing. Call again in a minute: the reply then says what became of it.") }] };
+        string why = notes.Count > 0 ? "Read the above first, and call again only if it is still needed."
+            : Volatile.Read(ref _ending) > 0 ? "An earlier write was cancelled and is still finishing. Call again in a minute: the reply then says what became of it."
+            : "Read the note of the reply before this one first. If the write is still needed, call again in a few seconds.";
+        return new() { IsError = true, Content = [.. notes, new TextContentBlock { Text = "ERROR: this call was not made. " + why }] };
     }
 
     internal static string Note(string tool, TimeSpan ran, string reply) =>

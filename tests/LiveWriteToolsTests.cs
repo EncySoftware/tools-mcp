@@ -496,11 +496,12 @@ public sealed class LiveWriteToolsTests : IDisposable
         };
         var toServer = new Pipe();
         var fromServer = new Pipe();
+        var clock = new TickingClock(); // nobody waits for the time a note takes to read
         var builder = LocalServer.Builder([], mcp =>
         {
             mcp.WithStreamServerTransport(toServer.Reader.AsStream(), fromServer.Writer.AsStream());
             if (!OperatingSystem.IsWindows()) mcp.WithTools<LocalEncyTools>(); // ENCY is in memory here
-        });
+        }, clock);
         builder.Services.AddSingleton(_site);
         builder.Services.AddSingleton<TokenProvider>(new FakeTokens());
         builder.Logging.AddProvider(log);
@@ -545,7 +546,11 @@ public sealed class LiveWriteToolsTests : IDisposable
         // the same write again, as an agent does after a time-out: it gets the first one's reply, and nobody is asked twice
         await Call(5, "assign_installed_operation_tool", assign);
         string next = await Reply(5);
+        // a second one made in the same turn, before anything is read, is not made either
+        await Call(51, "assign_installed_operation_tool", assign);
+        Assert.Contains("Read the note of the reply before this one first.", await Reply(51));
         // asked for once more, with that reply read, it is made: nothing is refused for good
+        clock.Pass(5);
         await Call(6, "assign_installed_operation_tool", assign);
         string again = await Reply(6);
         Assert.Equal(2, windows);
@@ -575,6 +580,7 @@ public sealed class LiveWriteToolsTests : IDisposable
         string last = "not made";
         for (int id = 10; id <= 11 && last.Contains("not made"); id++)
         {
+            clock.Pass(5);
             await Call(id, "assign_installed_operation_tool", assign);
             last = await Reply(id);
         }
