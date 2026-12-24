@@ -140,6 +140,7 @@ The window waits 30 minutes, but a client may give a call less time than that. W
 nothing is written; after Apply, the write in hand is finished and no other is begun.
 
 - **Codex** gives a call 60 seconds unless its table says otherwise: `setup` writes `tool_timeout_sec = 1860` there.
+- **Kimi** gives a call 60 seconds unless its entry says otherwise: `setup` writes `"toolTimeoutMs": 1860000` there.
 - **Claude Code** in the terminal waits as long as the window does: nothing to do.
 - **Cursor** waits about an hour in the editor. Its command-line agent is reported to give a call about a minute, with no
   setting for it.
@@ -184,14 +185,15 @@ tools-mcp setup
 ```
 
 To update an existing installation, run `dotnet tool update -g EncySoftware.ToolsMcp` and restart the MCP client. With Codex
-and writing into the open project switched on, run `tools-mcp setup` once more: it gives Codex the time a write needs.
+or Kimi and writing into the open project switched on, run `tools-mcp setup` once more: it gives them the time a write needs.
 During NuGet indexing you can also install the `.nupkg` attached to the
 [latest release](https://github.com/EncySoftware/tools-mcp/releases):
 `dotnet tool install -g EncySoftware.ToolsMcp --add-source <folder with the .nupkg>`.
 
 `setup` does four things, then you restart the editor:
 - writes the `ency-tools` server into `~/.cursor/mcp.json`, and into `~/.kimi-code/mcp.json` when Kimi is on the machine,
-  merging it with your other servers;
+  merging it with your other servers; Kimi's entry also gets `"toolTimeoutMs": 1860000` (see
+  [Change the open ENCY project](#change-the-open-ency-project));
 - registers it in Claude Code for your user, when Claude Code's CLI is installed;
 - adds it to Codex's `config.toml`, when Codex is on the machine, with `tool_timeout_sec = 1860` (see
   [Change the open ENCY project](#change-the-open-ency-project));
@@ -210,11 +212,17 @@ During NuGet indexing you can also install the `.nupkg` attached to the
 - whether tools.encycam.com accepts the token, and whose it is;
 - whether the server is registered in Cursor, Claude Code, Codex and Kimi.
 
-**By hand instead of `setup`.** Run `tools-mcp login`, then put this in `~/.cursor/mcp.json`, for Kimi in
-`~/.kimi-code/mcp.json`:
+**By hand instead of `setup`.** Run `tools-mcp login`, then put this in `~/.cursor/mcp.json`:
 
 ```json
 { "mcpServers": { "ency-tools": { "command": "tools-mcp" } } }
+```
+
+for Kimi in `~/.kimi-code/mcp.json`, with one line more, the time a write needs:
+
+```json
+{ "mcpServers": { "ency-tools": { "command": "tools-mcp",
+                                  "toolTimeoutMs": 1860000 } } }
 ```
 
 and for Codex `codex mcp add ency-tools -- tools-mcp` and then add the last line below to its table, or in

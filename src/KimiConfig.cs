@@ -19,6 +19,15 @@ public static class KimiConfig
 
     public static string ConfigPath(string home) => Path.Combine(home, "mcp.json");
 
+    /** The key of an entry that says how long a call of its server may take, in milliseconds: without it Kimi gives 60 seconds. */
+    internal const string TimeoutKey = "toolTimeoutMs";
+
+    /** The time a call of this server is to have in Kimi: a write into the open project waits up to 30 minutes for a person. */
+    internal static int TimeoutMs => (int)LiveBatchWorker.ClientLimit.TotalMilliseconds;
+
+    /** The line of the entry, as the person reads it. */
+    internal static string ToolTimeout => $"\"{TimeoutKey}\": {TimeoutMs}";
+
     /** Whether the server is there as a program to start; an address under its name is one Kimi cannot sign in to. */
     public static bool StartsServer(string home, string name)
     {

@@ -1,6 +1,7 @@
 using ToolsMcp;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Xunit;
 
 public class SetupCommandTests : IDisposable
@@ -26,9 +27,10 @@ public class SetupCommandTests : IDisposable
         return (code, string.Join("\n", lines));
     }
 
-    private static string Server(string json, string name) =>
-        JsonDocument.Parse(json).RootElement.GetProperty("mcpServers").GetProperty(name)
-            .GetProperty("command").GetString()!;
+    private static JsonElement Entry(string json, string name) =>
+        JsonDocument.Parse(json).RootElement.GetProperty("mcpServers").GetProperty(name);
+
+    private static string Server(string json, string name) => Entry(json, name).GetProperty("command").GetString()!;
 
     [Fact]
     public async Task WritesTheServerIntoAFreshConfig()
@@ -263,7 +265,10 @@ public class SetupCommandTests : IDisposable
         Assert.Contains("Kimi: ency-tools added", output);
     }
 
-    /** Kimi installed, no server in it yet: the file is not there. */
+    /**
+     * Kimi installed, no server in it yet: the file is not there. Kimi ends a call after 60 seconds unless the entry says
+     * otherwise, so the new one names the 31 minutes a write needs, in milliseconds.
+     */
     [Fact]
     public async Task WritesTheFirstServerOfAKimi()
     {
@@ -271,34 +276,95 @@ public class SetupCommandTests : IDisposable
 
         await Run();
 
-        Assert.Equal("tools-mcp", Server(File.ReadAllText(KimiFile), "ency-tools"));
+        var entry = Entry(File.ReadAllText(KimiFile), "ency-tools");
+        Assert.Equal("tools-mcp", entry.GetProperty("command").GetString());
+        Assert.Equal(1860000, entry.GetProperty("toolTimeoutMs").GetInt32());
     }
 
-    /** 2026-12-23: a Kimi had our name on an address it could not sign in to. The program takes its place, and the person hears what was there. */
-    [Fact]
-    public async Task AKimiEntryForAnAddressGivesWayToTheProgram()
+    /**
+     * 2026-12-23: a Kimi had our name on an address it could not sign in to. The program takes its place, as it does that of
+     * any other command, and the person hears what was there.
+     */
+    [Theory]
+    [InlineData("""{"url":"https://old.example/ency-tools/mcp"}""", "https://old.example/ency-tools/mcp")]
+    [InlineData("""{"command":"D:/old/tools-mcp.exe","args":["--old"]}""", "D:/old/tools-mcp.exe")]
+    public async Task AKimiEntryForAnythingElseGivesWayToTheProgram(string old, string was)
     {
         Directory.CreateDirectory(KimiHome);
-        File.WriteAllText(KimiFile, """{"mcpServers":{"ency-tools":{"url":"https://old.example/ency-tools/mcp"}}}""");
+        File.WriteAllText(KimiFile, $$"""{"mcpServers":{"ency-tools":{{old}} } }""");
 
         var (_, output) = await Run();
 
-        string json = File.ReadAllText(KimiFile);
-        Assert.Equal("tools-mcp", Server(json, "ency-tools"));
-        Assert.DoesNotContain("old.example", json);
-        Assert.Contains("https://old.example/ency-tools/mcp", output);
+        var entry = JsonNode.Parse(Entry(File.ReadAllText(KimiFile), "ency-tools").GetRawText());
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"command":"tools-mcp","toolTimeoutMs":1860000}"""), entry),
+            entry!.ToJsonString());
+        Assert.Contains($"now starts tools-mcp instead of {was}", output);
+    }
+
+    /** An entry of ours that names no time, as 0.13.3 wrote it, gets one. Nothing else in it, or beside it, changes. */
+    [Fact]
+    public async Task AKimiEntryOfOursThatNamesNoTimeGetsOne()
+    {
+        Directory.CreateDirectory(KimiHome);
+        const string mine = """
+            {"mcpServers":{"ency-tools":{"command":"tools-mcp","args":["--x"],"env":{"A":"1"},"cwd":"D:/Проекты","enabled":false},
+             "notes":{"command":"notes"}},"someOtherSetting":42}
+            """;
+        File.WriteAllText(KimiFile, mine);
+
+        var (_, output) = await Run();
+
+        var then = JsonNode.Parse(File.ReadAllText(KimiFile))!;
+        var entry = then["mcpServers"]!["ency-tools"]!.AsObject();
+        Assert.Equal(1860000, (int?)entry["toolTimeoutMs"]);
+        entry.Remove("toolTimeoutMs");
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(mine), then), then.ToJsonString());
+        Assert.Contains("Kimi: ency-tools is already configured", output);
+        Assert.Contains("\"toolTimeoutMs\": 1860000 added", output);
+    }
+
+    /** Whatever time the person has chosen stays: the file is not written. */
+    [Fact]
+    public async Task AKimiTimeThePersonHasChosenStays()
+    {
+        Directory.CreateDirectory(KimiHome);
+        const string mine = """{ "mcpServers": { "ency-tools": { "command": "tools-mcp", "toolTimeoutMs": 90000 } } }""";
+        File.WriteAllText(KimiFile, mine);
+
+        var (_, output) = await Run();
+
+        Assert.Equal(mine, File.ReadAllText(KimiFile));
+        Assert.Contains("Kimi: ency-tools is already configured", output);
+        Assert.DoesNotContain("toolTimeoutMs", output);
+    }
+
+    /** Cursor has no such setting: neither an entry it has nor a new one gets it. */
+    [Theory]
+    [InlineData("""{ "mcpServers": { "ency-tools": { "command": "tools-mcp" } } }""")]
+    [InlineData(null)]
+    public async Task CursorGetsNoTime(string? mine)
+    {
+        Directory.CreateDirectory(KimiHome);
+        if (mine != null) File.WriteAllText(CursorConfig, mine);
+
+        await Run();
+
+        string cursor = File.ReadAllText(CursorConfig);
+        Assert.DoesNotContain("toolTimeoutMs", cursor);
+        if (mine != null) Assert.Equal(mine, cursor);
+        Assert.Contains("\"toolTimeoutMs\": 1860000", File.ReadAllText(KimiFile));
     }
 
     [Fact]
     public async Task KimiTwiceChangesNothing()
     {
         Directory.CreateDirectory(KimiHome);
-        const string mine = """{ "mcpServers": { "ency-tools": { "command": "tools-mcp", "enabled": false } } }""";
-        File.WriteAllText(KimiFile, mine);
+        await Run();
+        string first = File.ReadAllText(KimiFile);
 
         var (_, output) = await Run();
 
-        Assert.Equal(mine, File.ReadAllText(KimiFile));
+        Assert.Equal(first, File.ReadAllText(KimiFile));
         Assert.Contains("Kimi: ency-tools is already configured", output);
     }
 
@@ -319,11 +385,14 @@ public class SetupCommandTests : IDisposable
         Assert.True(loggedIn);
     }
 
-    [Fact]
-    public async Task AKimiFileThatCannotBeWrittenIsNamedAndTheRestGoesOn()
+    /** The person hears what to put in by hand, the time included: for a new entry and for one that only lacked it. */
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"mcpServers":{"ency-tools":{"command":"tools-mcp"}}}""")]
+    public async Task AKimiFileThatCannotBeWrittenIsNamedAndTheRestGoesOn(string mine)
     {
         Directory.CreateDirectory(KimiHome);
-        File.WriteAllText(KimiFile, "{}");
+        File.WriteAllText(KimiFile, mine);
         File.SetAttributes(KimiFile, FileAttributes.ReadOnly);
         try
         {
@@ -331,6 +400,7 @@ public class SetupCommandTests : IDisposable
 
             Assert.Equal(0, code);
             Assert.Contains("Kimi: could not write " + KimiFile, output);
+            Assert.Contains("\"toolTimeoutMs\": 1860000 in its entry", output);
         }
         finally { File.SetAttributes(KimiFile, FileAttributes.Normal); }
     }

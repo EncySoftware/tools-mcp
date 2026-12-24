@@ -9,6 +9,11 @@ internal static class LiveBatchWorker
 {
     internal static readonly TimeSpan OperatorLimit = TimeSpan.FromMinutes(30);
     /// <summary>
+    /// The time a client is to give a call of this server: the person's time to answer and a minute more. `setup` writes it
+    /// for the clients that otherwise end a call after 60 seconds, Codex and Kimi.
+    /// </summary>
+    internal static readonly TimeSpan ClientLimit = OperatorLimit + TimeSpan.FromSeconds(60);
+    /// <summary>
     /// How long the server waits: for ENCY, for the person's answer, for a write that had begun when the call ended, for the reading after it,
     /// and for a simulation in a copy of ENCY. Rest is the worker's own: how long it waits before a reading for ENCY to finish with its calls.
     /// </summary>

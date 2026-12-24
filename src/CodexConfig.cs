@@ -25,7 +25,7 @@ public static class CodexConfig
      * The time a call of this server is to have in Codex: a write into the open project waits up to 30 minutes for the
      * person's answer in its window, and Codex's own limit is 60 seconds.
      */
-    internal static string ToolTimeout => $"tool_timeout_sec = {(int)LiveBatchWorker.OperatorLimit.TotalSeconds + 60}";
+    internal static string ToolTimeout => $"tool_timeout_sec = {(int)LiveBatchWorker.ClientLimit.TotalSeconds}";
 
     public enum Change { Added, None, TimeoutAdded, TimeoutToAdd }
 

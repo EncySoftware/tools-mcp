@@ -79,7 +79,7 @@ public static class SetupCommand
             string kimiConfig = KimiConfig.ConfigPath(kimiHome);
             try
             {
-                write("Kimi: " + AddToJson(kimiConfig));
+                write("Kimi: " + AddToJson(kimiConfig, kimi: true));
             }
             catch (Exception e) when (e is JsonException or ArgumentException)
             {
@@ -87,7 +87,8 @@ public static class SetupCommand
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                write($"Kimi: could not write {kimiConfig} ({e.Message}) - add {ServerName} with the command {Command} to it by hand");
+                write($"Kimi: could not write {kimiConfig} ({e.Message}) - add {ServerName} with the command {Command} to it by hand "
+                      + $"where it is not there yet, and {KimiConfig.ToolTimeout} in its entry");
             }
         }
 
@@ -112,8 +113,12 @@ public static class SetupCommand
         WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    /** Merges the server into an `mcp.json`, the file of Cursor and of Kimi, and says what was done. */
-    private static string AddToJson(string path)
+    /**
+     * Merges the server into an `mcp.json`, the file of Cursor and of Kimi, and says what was done. Kimi's entry also names the
+     * time a call may take ({@link KimiConfig}; Cursor has no such setting): ours gets it where it has none, a value that is
+     * there stays.
+     */
+    private static string AddToJson(string path, bool kimi = false)
     {
         var root = File.Exists(path)
             ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? throw new JsonException("not a JSON object")
@@ -122,14 +127,27 @@ public static class SetupCommand
             root["mcpServers"] = servers = new JsonObject();
 
         var before = servers[ServerName] as JsonObject;
-        if (before?["command"]?.ToString() == Command) return $"{ServerName} is already configured in {path}";
+        string done;
+        if (before?["command"]?.ToString() == Command)
+        {
+            string there = $"{ServerName} is already configured in {path}";
+            if (!kimi || before.ContainsKey(KimiConfig.TimeoutKey)) return there;
+            before[KimiConfig.TimeoutKey] = KimiConfig.TimeoutMs;
+            done = $"{there}; {KimiConfig.ToolTimeout} added, so that Kimi waits while you approve a change in the window that asks you";
+        }
+        else
+        {
+            var entry = new JsonObject { ["command"] = Command };
+            if (kimi) entry[KimiConfig.TimeoutKey] = KimiConfig.TimeoutMs;
+            servers[ServerName] = entry;
+            done = (before?["url"] ?? before?["command"]) is { } was
+                ? $"{ServerName} in {path} now starts {Command} instead of {was}"
+                : $"{ServerName} added to {path}";
+        }
 
-        servers[ServerName] = new JsonObject { ["command"] = Command };
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, root.ToJsonString(Readable));
-        return (before?["url"] ?? before?["command"]) is { } was
-            ? $"{ServerName} in {path} now starts {Command} instead of {was}"
-            : $"{ServerName} added to {path}";
+        return done;
     }
 
     private static string NotJson(string path, Exception e) =>
