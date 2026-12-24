@@ -301,6 +301,47 @@ public class SetupCommandTests : IDisposable
         Assert.Contains($"now starts tools-mcp instead of {was}", output);
     }
 
+    /**
+     * What gives way to the program takes its args and folder with it, not its env: writing into the open project may be
+     * switched on there. An address has nothing to keep.
+     */
+    [Theory]
+    [InlineData("""{"command":"D:/tools/tools-mcp.exe","args":["--x"],"cwd":"D:/tools","env":{"TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES":"1"}}""",
+        """{"command":"tools-mcp","env":{"TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES":"1"}}""",
+        """{"command":"tools-mcp","env":{"TOOLS_MCP_ENABLE_LIVE_BATCH_CHANGES":"1"},"toolTimeoutMs":1860000}""")]
+    [InlineData("""{"url":"https://old.example/mcp","headers":{"Authorization":"x"}}""",
+        """{"command":"tools-mcp"}""",
+        """{"command":"tools-mcp","toolTimeoutMs":1860000}""")]
+    public async Task TheEnvOfAnotherCommandStays(string old, string cursor, string kimi)
+    {
+        Directory.CreateDirectory(KimiHome);
+        string mine = $$"""{"mcpServers":{"ency-tools":{{old}} } }""";
+        File.WriteAllText(CursorConfig, mine);
+        File.WriteAllText(KimiFile, mine);
+
+        await Run();
+
+        AssertEntry(cursor, CursorConfig);
+        AssertEntry(kimi, KimiFile);
+    }
+
+    [Fact]
+    public async Task AKimiTimeThePersonHasChosenStaysWhenTheCommandIsReplaced()
+    {
+        Directory.CreateDirectory(KimiHome);
+        File.WriteAllText(KimiFile, """{"mcpServers":{"ency-tools":{"command":"D:/tools/tools-mcp.exe","toolTimeoutMs":90000}}}""");
+
+        await Run();
+
+        AssertEntry("""{"command":"tools-mcp","toolTimeoutMs":90000}""", KimiFile);
+    }
+
+    private static void AssertEntry(string expected, string file)
+    {
+        var entry = JsonNode.Parse(File.ReadAllText(file))!["mcpServers"]!["ency-tools"]!;
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), entry), $"{file}: {entry.ToJsonString()}");
+    }
+
     /** An entry of ours that names no time, as 0.13.3 wrote it, gets one. Nothing else in it, or beside it, changes. */
     [Fact]
     public async Task AKimiEntryOfOursThatNamesNoTimeGetsOne()

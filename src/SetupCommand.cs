@@ -138,7 +138,12 @@ public static class SetupCommand
         else
         {
             var entry = new JsonObject { ["command"] = Command };
-            if (kimi) entry[KimiConfig.TimeoutKey] = KimiConfig.TimeoutMs;
+            // Beside another command of ours what the person set stays: the env, where writes may be switched on, and in Kimi
+            // the time they chose. args and cwd were that command's.
+            if (before?["command"] != null)
+                foreach (string key in kimi ? new[] { "env", KimiConfig.TimeoutKey } : new[] { "env" })
+                    if (before.ContainsKey(key)) entry[key] = before[key]?.DeepClone();
+            if (kimi && !entry.ContainsKey(KimiConfig.TimeoutKey)) entry[KimiConfig.TimeoutKey] = KimiConfig.TimeoutMs;
             servers[ServerName] = entry;
             done = (before?["url"] ?? before?["command"]) is { } was
                 ? $"{ServerName} in {path} now starts {Command} instead of {was}"
