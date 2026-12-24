@@ -83,9 +83,11 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
 
     [McpServerTool(Name = "add_to_library"), Description(
         "Adds components (by id), custom tools and assemblies - tools kept built, with their T number, place, spindle and " +
-        "gauge length - to a library, keeping what it holds; a component already there is not added twice. Only " +
-        "components that can go into a kit (find_components buildableOnly=true)." + InsertsFollow +
-        ", and name the tool again where the library has it already (it is not added twice).")]
+        "gauge length - to a library, keeping what it holds; a component that stands loose there already is not added twice. " +
+        "Only components that can go into a kit (find_components buildableOnly=true)." + InsertsFollow +
+        ", and name the tool again where the library has it loose already (it is not added twice). A saved assembly takes no " +
+        "part afterwards: for an insert in one, keep it anew with the insert (create_assembly) and take the old one out " +
+        "(remove_from_library).")]
     public Task<string> AddToLibrary(
         [Description("The library's id")] string id,
         [Description("Components to add, by id")] string[]? componentIds = null,

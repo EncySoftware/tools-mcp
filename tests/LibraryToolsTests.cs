@@ -35,10 +35,19 @@ public class LibraryToolsTests : IDisposable
         Assert.Contains("put each insert right after its tool in componentIds", Described(method));
     }
 
-    /** An insert added alone goes with none of the tools there. That these are not added twice reads as if none need be named. */
+    /**
+     * An insert added alone goes with none of the tools there. That these are not added twice reads as if none need be named.
+     * A tool that stands in an assembly only is added again, loose, when named, and an assembly takes no part afterwards.
+     */
     [Fact]
-    public void AddingSaysToNameTheToolOfAnInsertAgain() => Assert.EndsWith("put each insert right after its tool in componentIds, "
-        + "and name the tool again where the library has it already (it is not added twice).", Described(nameof(LibraryTools.AddToLibrary)));
+    public void AddingSaysToNameTheToolOfAnInsertAgain()
+    {
+        string said = Described(nameof(LibraryTools.AddToLibrary));
+        Assert.Contains("a component that stands loose there already is not added twice.", said);
+        Assert.EndsWith("put each insert right after its tool in componentIds, and name the tool again where the library has it "
+            + "loose already (it is not added twice). A saved assembly takes no part afterwards: for an insert in one, keep it "
+            + "anew with the insert (create_assembly) and take the old one out (remove_from_library).", said);
+    }
 
     /** What is said of an insert no tool of the library has. */
     private static string WithNoTool(string insert, string id) => $"  NOTE: insert {insert} [id {id}] goes with no tool - to give it one, "
