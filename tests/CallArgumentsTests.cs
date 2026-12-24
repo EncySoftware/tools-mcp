@@ -1,8 +1,10 @@
 using System.IO.Pipelines;
+using System.Reflection;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Server;
 using ToolsMcp;
 using Xunit;
 
@@ -18,7 +20,7 @@ public sealed class CallArgumentsTests
     private const string Component = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9";
 
     /** The local server on two pipes: the body calls its tools, and reads each reply as the text of all its parts. */
-    private static async Task WithServer(Func<Func<string, object, Task<string>>, Task> body)
+    private static async Task WithServer(Func<Func<string, object, Task<string>>, Task> body, FakeToolsApi? api = null)
     {
         var toServer = new Pipe();
         var fromServer = new Pipe();
@@ -27,7 +29,7 @@ public sealed class CallArgumentsTests
             mcp.WithStreamServerTransport(toServer.Reader.AsStream(), fromServer.Writer.AsStream());
             if (!OperatingSystem.IsWindows()) mcp.WithTools<LocalEncyTools>();
         });
-        builder.Services.AddSingleton<IToolsApi>(new FakeToolsApi());
+        builder.Services.AddSingleton<IToolsApi>(api ?? new FakeToolsApi());
         builder.Services.AddSingleton<TokenProvider>(new FakeTokens());
         using var host = builder.Build();
         await host.StartAsync();
@@ -86,36 +88,83 @@ public sealed class CallArgumentsTests
     });
 
     /**
-     * A library whose parts were given as components was made empty, and nothing said why. The call runs as before, and the
-     * reply ends with a line of the names that were passed over and those the tool takes.
+     * A write ran without a name it did not know: previewonly for previewOnly asked for a write, and components for
+     * componentIds made an empty library. Nothing is done now, and the reply gives the names.
      */
     [Fact]
-    public Task ANameThatIsNoArgumentIsNamedAtTheEndOfTheReply() => WithServer(async Call =>
+    public Task AToolThatChangesSomethingDoesNothingWithANameThatIsNoArgumentOfIt()
     {
-        const string library = "it takes: name, componentIds, customTools, force.";
-        string made = await Call("create_library", new { name = "Mills", components = new[] { Component } });
-        Assert.StartsWith("Created 'Mills'", made);
-        Assert.Contains("with 0 items", made);
-        Assert.EndsWith($"\nNOTE: 'components' is no argument of create_library and was passed over; {library}", made);
+        var api = new FakeToolsApi();
+        return WithServer(async Call =>
+        {
+            const string library = " It takes: name, componentIds, customTools, force. Call it again with the right names.";
+            Assert.Equal("ERROR: Nothing was done: 'components' is no argument of create_library." + library,
+                await Call("create_library", new { name = "Mills", components = new[] { Component } }));
+            // the name of an argument is taken only as it is written, and the one that was meant is named
+            Assert.Equal("ERROR: Nothing was done: 'ComponentIds' (did you mean componentIds?) is no argument of create_library."
+                + library, await Call("create_library", new { name = "Drills", ComponentIds = new[] { Component } }));
+            // two of them, one with an underscore, and what the call needs is among them
+            Assert.Equal("ERROR: Nothing was done: 'Name' (did you mean name?), 'component_ids' (did you mean componentIds?) are no "
+                + "arguments of create_library." + library,
+                await Call("create_library", new { Name = "Mills", component_ids = new[] { Component } }));
+            Assert.StartsWith("ERROR: Nothing was done: 'previewonly' (did you mean previewOnly?) is no argument of "
+                + "apply_operation_cutting. It takes: ", await Call("apply_operation_cutting", new
+                {
+                    id = Component, condition = 1, boundary = "maximum", speedUnit = "rpm", feedUnit = "mm/min", processId = 1,
+                    projectPath = "C:/p.stcp", operationId = Component, operationUnits = "metric", previewonly = true,
+                }));
+            // a name of one of the objects, where a required argument is missing as well
+            Assert.StartsWith("ERROR: Nothing was done: 'diameterMm' (belongs in customTools[]) is no argument of build_kit. It takes: ",
+                await Call("build_kit", new { diameterMm = 6 }));
+            // one that belongs in an object beside one that does not: both are told
+            string both = await Call("apply_operation_cutting", new
+            {
+                id = Component, condition = 1, boundary = "maximum", speedUnit = "rpm", feedUnit = "mm/min", processId = 1,
+                projectPath = "C:/p.stcp", operationId = Component, operationUnits = "metric", machineMaxRpm = 3000, note = "x",
+            });
+            Assert.StartsWith("ERROR: Nothing was done: 'note' is no argument of apply_operation_cutting. It takes: ", both);
+            Assert.EndsWith(" Call it again with the right names. machineMaxRpm belongs in context.", both);
+            // a measured length under another name would be lost
+            Assert.Equal("ERROR: Nothing was done: 'gaugeLength' is no argument of create_assembly. It takes: id, componentIds, "
+                + "customTool, number, place, spindle, gaugeLengthMm, name, setup. Call it again with the right names.",
+                await Call("create_assembly", new { id = Component, componentIds = new[] { Component }, gaugeLength = 100 }));
+            Assert.Empty(api.Calls);
 
-        // the name of an argument is taken only as it is written
-        string cased = await Call("create_library", new { name = "Drills", ComponentIds = new[] { Component } });
-        Assert.Contains("with 0 items", cased);
-        Assert.EndsWith($"\nNOTE: 'ComponentIds' is no argument of create_library and was passed over; {library}", cased);
+            // with its own names it runs, and nothing is said of them
+            string made = await Call("create_library", new { name = "Taps", force = false });
+            Assert.StartsWith("Created 'Taps'", made);
+            Assert.DoesNotContain("NOTE", made);
+        }, api);
+    }
 
+    /** A tool that only reads runs without such a name, and the reply ends by naming it. */
+    [Fact]
+    public Task AToolThatOnlyReadsRunsAndNamesItAtTheEnd() => WithServer(async Call =>
+    {
+        Assert.EndsWith("\nNOTE: 'libraryName' is no argument of show_library and was passed over; it takes: id.",
+            await Call("show_library", new { id = Component, libraryName = "Mills" }));
         // two of them, in the reply that refuses the call for what it lacks
-        Assert.Equal($"ERROR: give name.\nNOTE: 'Name', 'forced' are no arguments of create_library and were passed over; {library}",
-            await Call("create_library", new { Name = "Mills", forced = true }));
-
-        // a refusal for what the call lacks says nothing of a name that belongs in an object: the line does
-        Assert.StartsWith("ERROR: give name, componentIds.\nNOTE: 'diameterMm' is no argument of build_kit and was passed over; it takes: ",
-            await Call("build_kit", new { diameterMm = 6 }));
-
-        // a measured length under another name is lost
-        Assert.EndsWith("\nNOTE: 'gaugeLength' is no argument of create_assembly and was passed over; it takes: id, componentIds, "
-            + "customTool, number, place, spindle, gaugeLengthMm, name, setup.",
-            await Call("create_assembly", new { id = Component, componentIds = new[] { Component }, gaugeLength = 100 }));
-
-        Assert.DoesNotContain("NOTE", await Call("create_library", new { name = "Taps", force = false }));
+        Assert.Equal("ERROR: give id.\nNOTE: 'Id', 'name' are no arguments of show_library and were passed over; it takes: id.",
+            await Call("show_library", new { Id = Component, name = "Mills" }));
     });
+
+    /** The hint decides: a tool that only reads and does not say so would refuse, one that writes and says it reads would run. */
+    [Fact]
+    public void EveryToolSaysWhetherItOnlyReads()
+    {
+        var changing = typeof(ServeCommand).Assembly.GetTypes().SelectMany(t => t.GetMethods())
+            .Select(m => m.GetCustomAttribute<McpServerToolAttribute>()).OfType<McpServerToolAttribute>()
+            .Where(tool => !tool.ReadOnly).Select(tool => tool.Name!).ToHashSet();
+        Assert.Equal(new[]
+        {
+            "add_to_library", "apply_operation_cutting", "apply_project_tool_changes", "assign_installed_operation_tool",
+            "assign_operation_drill", "assign_operation_mill", "build_custom_tool", "build_gtc_package", "build_kit",
+            "create_assembly", "create_library", "delete_library", "download_kit", "export_assembly", "export_library",
+            "export_project_setup_sheet", "export_shelf_gtc", "export_tool_list", "import_project_gtc", "install_shelf_in_project",
+            "remember_project_tool_answers", "remove_from_library", "rename_library", "save_component_file",
+            "save_personal_cutting_setting", "simulate_project_tool_assemblies", "update_assembly",
+        }, changing.Order(StringComparer.Ordinal));
+        // so no write into the open project runs with such a name, and no reply kept after a cancel is one of such a call
+        Assert.Subset(changing, UnheardReplies.Commands);
+    }
 }

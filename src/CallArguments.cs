@@ -8,8 +8,9 @@ namespace ToolsMcp;
 /// <summary>
 /// The SDK passes over a name it does not know inside an object, so a limit given as maxRpm instead of machineMaxRpm was
 /// not kept and nobody said so; a call without a required argument is answered "An error occurred invoking ..." and
-/// nothing else. Both are refused here, by name. A name that is no argument of the tool the SDK passes over too: the call
-/// runs without it, and the reply ends by naming it.
+/// nothing else. Both are refused here, by name. A name that is no argument of the tool the SDK passes over too. A tool
+/// that changes something, by its ReadOnly hint, is not run with such a name: previewonly for previewOnly would write.
+/// One that only reads runs without it, and the reply ends by naming it.
 /// </summary>
 internal static class CallArguments
 {
@@ -18,11 +19,19 @@ internal static class CallArguments
         {
             if (request.MatchedPrimitive is not McpServerTool tool) return await next(request, cancel);
             var arguments = request.Params?.Arguments;
-            var result = Wrong(tool.ProtocolTool.InputSchema, arguments, out var told) is { } why
+            var why = Wrong(tool.ProtocolTool.InputSchema, arguments, out var told);
+            var offered = Offered(tool.ProtocolTool.InputSchema);
+            // the names that are no argument of the tool and that the reason above does not speak of
+            var strange = Strange(tool, offered, arguments).Except(told).ToList();
+            bool reads = tool.ProtocolTool.Annotations?.ReadOnlyHint == true;
+            if (!reads && strange.Count > 0)
+                why = NothingDone(tool.ProtocolTool, offered, strange) + (told.Count > 0 ? " " + why : "");
+            var result = why != null
                 ? new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = "ERROR: " + why }] }
                 : await next(request, cancel);
             // a part of its own, as a reply may be data that a line of text would break
-            if (PassedOver(tool, arguments, told) is { } note) result.Content = [.. result.Content, new TextContentBlock { Text = note }];
+            if (reads && strange.Count > 0)
+                result.Content = [.. result.Content, new TextContentBlock { Text = PassedOver(tool.ProtocolTool.Name, offered, strange) }];
             return result;
         };
 
@@ -43,24 +52,45 @@ internal static class CallArguments
         return arguments.Select(a => declared.TryGetProperty(a.Key, out var one) ? Unknown(one, a.Value, a.Key) : null).FirstOrDefault(w => w != null);
     }
 
+    private static List<string> Offered(JsonElement schema) =>
+        schema.TryGetProperty("properties", out var declared) ? declared.EnumerateObject().Select(p => p.Name).ToList() : [];
+
     /**
-     * The line that names what of the call no argument of the tool is, as written: the SDK takes none of it. A parameter the
-     * tool takes and does not offer, the folder of the hosted server, is taken. What the refusal of the call speaks of
-     * already is left out.
+     * The names of the call that the tool takes nothing from, as written. A parameter it takes and does not offer, the
+     * folder of the hosted server, is none of them.
      */
-    private static string? PassedOver(McpServerTool tool, IDictionary<string, JsonElement>? arguments, List<string> told)
+    private static IEnumerable<string> Strange(McpServerTool tool, List<string> offered, IDictionary<string, JsonElement>? arguments)
     {
-        if (arguments == null) return null;
-        List<string> offered = tool.ProtocolTool.InputSchema.TryGetProperty("properties", out var declared)
-            ? declared.EnumerateObject().Select(p => p.Name).ToList() : [];
+        if (arguments == null) return [];
         var taken = tool.Metadata.OfType<MethodInfo>().SelectMany(method => method.GetParameters())
             .Where(p => p.ParameterType != typeof(CancellationToken)).Select(p => p.Name!).Concat(offered).ToHashSet();
-        var passed = arguments.Keys.Where(name => !taken.Contains(name) && !told.Contains(name)).Select(name => $"'{name}'").ToList();
-        if (passed.Count == 0) return null;
-        return $"NOTE: {string.Join(", ", passed)} {(passed.Count == 1 ? "is no argument" : "are no arguments")} of "
-            + $"{tool.ProtocolTool.Name} and {(passed.Count == 1 ? "was" : "were")} passed over; it takes"
-            + (offered.Count > 0 ? $": {string.Join(", ", offered)}." : " none.");
+        return arguments.Keys.Where(name => !taken.Contains(name));
     }
+
+    /**
+     * The refusal of a tool that changes something: each name that is none of its arguments, with the argument that was
+     * likely meant - the same but for case or underscores - or the object that takes it, and the arguments the tool has.
+     */
+    private static string NothingDone(Tool tool, List<string> offered, List<string> strange)
+    {
+        var inside = Inside(tool.InputSchema, "").ToLookup(n => n.Name, n => n.Object, StringComparer.OrdinalIgnoreCase);
+        var named = strange.Select(name =>
+            offered.FirstOrDefault(o => o.Replace("_", "").Equals(name.Replace("_", ""), StringComparison.OrdinalIgnoreCase)) is { } meant
+                ? $"'{name}' (did you mean {meant}?)"
+            : inside.Contains(name) ? $"'{name}' (belongs in {string.Join(" or ", inside[name].Distinct())})"
+            : $"'{name}'").ToList();
+        return $"Nothing was done: {NoneOf(named, tool.Name)}. It takes{Listed(offered)} Call it again with the right names.";
+    }
+
+    /** The line of a tool that only reads, which ran without these names. */
+    private static string PassedOver(string tool, List<string> offered, List<string> strange) =>
+        $"NOTE: {NoneOf(strange.Select(name => $"'{name}'").ToList(), tool)} and {(strange.Count == 1 ? "was" : "were")} "
+        + $"passed over; it takes{Listed(offered)}";
+
+    private static string NoneOf(List<string> names, string tool) =>
+        $"{string.Join(", ", names)} {(names.Count == 1 ? "is no argument" : "are no arguments")} of {tool}";
+
+    private static string Listed(List<string> offered) => offered.Count > 0 ? $": {string.Join(", ", offered)}." : " none.";
 
     /// <summary>The names that the objects within the arguments take, each with the path of its object.</summary>
     private static IEnumerable<(string Name, string Object)> Inside(JsonElement schema, string path)

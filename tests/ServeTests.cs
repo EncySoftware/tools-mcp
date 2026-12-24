@@ -531,16 +531,25 @@ public class ServeTests : IAsyncLifetime
         Assert.Empty(Kept());
     }
 
-    /** As the local server: a name that is no argument of the tool is named at the end of the reply. */
+    /** As the local server: a write with a name that is no argument does nothing, and a read names it at the end. */
     [Fact]
-    public async Task ANameThatIsNoArgumentIsNamedByTheHostedServerToo()
+    public async Task ANameThatIsNoArgumentIsToldByTheHostedServerToo()
     {
-        var http = await Start(new FakeToolsApi());
-        var answer = await Answer(await http.SendAsync(Call("create_library",
-            new { name = "Mills", components = new[] { TestIds.G("c1") } }, _realm.Token())));
+        var api = new FakeToolsApi();
+        var http = await Start(api);
+        Assert.Equal("ERROR: Nothing was done: 'components' is no argument of create_library. It takes: name, componentIds, "
+            + "customTools, force. Call it again with the right names.", await Reply(await http.SendAsync(Call("create_library",
+                new { name = "Mills", components = new[] { TestIds.G("c1") } }, _realm.Token()))));
+        Assert.Empty(api.Calls);
+        // the folder is taken and not offered: an empty one does not stop a write
+        await Reply(await http.SendAsync(Call("build_kit",
+            new { name = "Mills", componentIds = new[] { TestIds.G("c1") }, folder = "" }, _realm.Token())));
+        Assert.True(api.Called(nameof(api.BuildKit)));
+        var answer = await Answer(await http.SendAsync(Call("show_library",
+            new { id = TestIds.G("L1"), libraryName = "Mills" }, _realm.Token())));
         var last = answer.GetProperty("result").GetProperty("content").EnumerateArray().Last();
-        Assert.Equal("NOTE: 'components' is no argument of create_library and was passed over; it takes: name, componentIds, "
-            + "customTools, force.", last.GetProperty("text").GetString());
+        Assert.Equal("NOTE: 'libraryName' is no argument of show_library and was passed over; it takes: id.",
+            last.GetProperty("text").GetString());
     }
 
     /** As the local server: a level the log does not know stopped the hosted one as it was built. */

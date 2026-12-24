@@ -31,7 +31,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     /** Where a saved file goes: the person's disk at home, a link on the hosted server. */
     private readonly IFileSink _files = files ?? LocalFiles.Instance;
 
-    [McpServerTool(Name = "list_libraries"), Description(
+    [McpServerTool(Name = "list_libraries", ReadOnly = true), Description(
         "The person's libraries: each with its id, how many items it holds and how many of them are gone from the catalogue.")]
     public Task<string> ListLibraries() => Replies.WithToken(tokens, async token =>
     {
@@ -42,7 +42,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             + l.UpdatedAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
     });
 
-    [McpServerTool(Name = "show_library"), Description(
+    [McpServerTool(Name = "show_library", ReadOnly = true), Description(
         "What a library holds, item by item, marking any the supplier has since withdrawn from the catalogue.")]
     public Task<string> ShowLibrary([Description("The library's id, from list_libraries")] string id) =>
         Replies.WithToken(tokens, async token =>

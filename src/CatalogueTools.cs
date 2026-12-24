@@ -17,7 +17,7 @@ public class CatalogueTools(IToolsApi api, TokenProvider tokens, IFileSink? file
      */
     internal const int ShownItems = 50;
 
-    [McpServerTool(Name = "whoami"), Description(
+    [McpServerTool(Name = "whoami", ReadOnly = true), Description(
         "Who the agent works as on tools.encycam.com: the account whose supplier catalogues and libraries it sees. " +
         "Call it first when in doubt.")]
     public Task<string> WhoAmI() => Replies.WithToken(tokens, async token =>
@@ -26,7 +26,7 @@ public class CatalogueTools(IToolsApi api, TokenProvider tokens, IFileSink? file
         return $"Signed in to tools.encycam.com as {me.Username ?? me.Sub}" + (me.Email != null ? $" ({me.Email})." : ".");
     });
 
-    [McpServerTool(Name = "list_kits"), Description(
+    [McpServerTool(Name = "list_kits", ReadOnly = true), Description(
         "Our ready kits and the supplier catalogues on tools.encycam.com, with how many of each can go into a kit. " +
         "A supplier catalogue is not downloaded whole: search it with find_components.")]
     public Task<string> ListKits(
@@ -51,7 +51,7 @@ public class CatalogueTools(IToolsApi api, TokenProvider tokens, IFileSink? file
             return reply.ToString();
         });
 
-    [McpServerTool(Name = "describe_kit"), Description(
+    [McpServerTool(Name = "describe_kit", ReadOnly = true), Description(
         "One kit or catalogue: what it is, its classes with their codes and counts, and for our own kits every item " +
         "with its parameters. A class code goes into find_components(classCode).")]
     public Task<string> DescribeKit([Description("The kit's slug, from list_kits")] string slug) =>

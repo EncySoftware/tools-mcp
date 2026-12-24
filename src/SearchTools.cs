@@ -93,7 +93,7 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
         catch (Exception e) when (e is ToolsHttpException or HttpRequestException or TaskCanceledException) { return null; }
     }
 
-    [McpServerTool(Name = "find_components"), Description(
+    [McpServerTool(Name = "find_components", ReadOnly = true), Description(
         "Searches components across our kits and the supplier catalogues the account can see. Each row gives the id " +
         "every other tool takes, the class code, the size, whether it can go into a kit, and how many parts it goes " +
         "into and takes. For a kit or a library use buildableOnly=true: only those can go in. Call search_options " +
@@ -217,7 +217,7 @@ public partial class SearchTools(IToolsApi api, TokenProvider tokens)
             return reply.ToString();
         });
 
-    [McpServerTool(Name = "search_options"), Description(
+    [McpServerTool(Name = "search_options", ReadOnly = true), Description(
         "What the search filters can take for a search: the classes with their codes, families, makers, coatings, " +
         "coolant, the diameter range and the shanks, each with how many components it holds. Call it before " +
         "guessing a class code or a maker's name for find_components. A heading names the given filters that do not " +

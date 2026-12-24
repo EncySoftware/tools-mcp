@@ -15,7 +15,7 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
     /** The names of check_fit's ids are looked up one by one, so the ids are capped; the API's own cap is 200. */
     internal const int MaxFitIds = 50;
 
-    [McpServerTool(Name = "describe_component"), Description(
+    [McpServerTool(Name = "describe_component", ReadOnly = true), Description(
         "One component by its id: what it is, every parameter its supplier publishes, its connection with how many " +
         "parts it goes into and takes, and which files (model, drawing, photo) exist for it.")]
     public Task<string> DescribeComponent([Description("The component's id, from find_components")] string id) =>
@@ -49,7 +49,7 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             return reply.ToString();
         });
 
-    [McpServerTool(Name = "what_fits"), Description(
+    [McpServerTool(Name = "what_fits", ReadOnly = true), Description(
         "What a component goes into (holders, adaptors) and what it takes (inserts, tools), with the totals. For the " +
         "whole list page through find_components(fitsComponentId).")]
     public Task<string> WhatFits(
@@ -80,7 +80,7 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             return reply.ToString();
         });
 
-    [McpServerTool(Name = "find_adapter_chain"), Description(
+    [McpServerTool(Name = "find_adapter_chain", ReadOnly = true), Description(
         "Finds a shortest compatible chain between two catalogue components, in either order. " +
         "Resolve each part number with find_components first. Returns the selected components and any intermediate adapters, machine end first.")]
     public Task<string> FindAdapterChain(string firstComponentId, string secondComponentId) =>
@@ -96,7 +96,7 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             return result.ToString();
         });
 
-    [McpServerTool(Name = "get_cutting_data"), Description(
+    [McpServerTool(Name = "get_cutting_data", ReadOnly = true), Description(
         "Reads the maker's cutting data for a component. Includes material groups, cutting speed, spindle speed, " +
         "feeds by operation, engagement conditions and the table source when available.")]
     public Task<string> GetCuttingData(string id,
@@ -157,7 +157,7 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             return result.ToString();
         });
 
-    [McpServerTool(Name = "assemble_to_spindle"), Description(
+    [McpServerTool(Name = "assemble_to_spindle", ReadOnly = true), Description(
         "The chain above a component up to the part that mounts in the machine: what holds it, what holds that, " +
         "with how many other choices each step had - or why the chain stopped. Name the machine's spindle or turret " +
         "station and the chain is the shortest one that ends on it, made of parts that can go into a kit wherever " +
@@ -196,7 +196,7 @@ public partial class ComponentTools(IToolsApi api, TokenProvider tokens, IFileSi
             return reply.ToString();
         });
 
-    [McpServerTool(Name = "check_fit"), Description(
+    [McpServerTool(Name = "check_fit", ReadOnly = true), Description(
         "Checks a hand-picked set of components before building it: which of them takes which, by the connections their " +
         "makers publish. Of a part that publishes none it says so: that is not a misfit. 2 to 50 ids.")]
     public Task<string> CheckFit([Description("The components' ids")] string[] componentIds) =>
