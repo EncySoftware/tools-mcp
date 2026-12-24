@@ -146,6 +146,9 @@ public sealed class CallArgumentsTests
         // two of them, in the reply that refuses the call for what it lacks
         Assert.Equal("ERROR: give id.\nNOTE: 'Id', 'name' are no arguments of show_library and were passed over; it takes: id.",
             await Call("show_library", new { Id = Component, name = "Mills" }));
+        // a tool that takes nothing
+        Assert.EndsWith("\nNOTE: 'all' is no argument of list_libraries and was passed over; it takes none.",
+            await Call("list_libraries", new { all = true }));
     });
 
     /** The hint decides: a tool that only reads and does not say so would refuse, one that writes and says it reads would run. */

@@ -96,12 +96,14 @@ public class SetupCommandTests : IDisposable
 
     /** Claude Code's CLI refuses to add a server it has: where that one is this program, it is set up and the last line is Done. */
     [Theory]
-    [InlineData("tools-mcp")]
-    [InlineData("C:\\Users\\anna\\.dotnet\\tools\\tools-mcp.exe")]
-    [InlineData("/home/anna/.dotnet/tools/tools-mcp")]
-    public async Task AClaudeCodeThatHasTheServerAlreadyIsSetUp(string command)
+    [InlineData("tools-mcp", UserScope)]
+    [InlineData("C:\\Users\\anna\\.dotnet\\tools\\tools-mcp.exe", UserScope)]
+    [InlineData("/home/anna/.dotnet/tools/tools-mcp", UserScope)]
+    // one of the folder that is this program counts as well
+    [InlineData("tools-mcp", "  Scope: Local config (private to you in this project)\n")]
+    public async Task AClaudeCodeThatHasTheServerAlreadyIsSetUp(string command, string scope)
     {
-        var proc = ClaudeThatHasTheServer($"  Type: stdio\r\n  Command: {command}\r\n");
+        var proc = ClaudeThatHasTheServer($"  Type: stdio\r\n  Command: {command}\r\n", scope);
 
         var (_, output) = await Run(proc);
 
