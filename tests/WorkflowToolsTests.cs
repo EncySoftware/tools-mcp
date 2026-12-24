@@ -1063,14 +1063,18 @@ public class WorkflowToolsTests
 
     /// <summary>
     /// The cutter is the part the site names, not the last one. One mill with two inserts is the same mill twice, and one
-    /// insert under two mills is no duplicate; an older site names no cutter, and it is the last part.
+    /// insert under two mills is no duplicate; an older site names neither cutter nor pocket, and the cutter is then the
+    /// last part whose class is no insert's.
     /// </summary>
-    [Fact]
-    public async Task AuditWarehouseShelfFindsOneMillWithOtherInsertsAndNotOneInsertUnderTwoMills()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AuditWarehouseShelfFindsOneMillWithOtherInsertsAndNotOneInsertUnderTwoMills(bool cutterSaid)
     {
-        static LibraryItem Part(string id, string name, string? seat = null) =>
-            new(id, name, "kit-slug", true, seat == null ? "Indexable end mill" : "Insert", "Test Catalogue", null, null, null, Seat: seat);
-        static LibraryItem Cut(int at, LibraryItem row) => row with { Assembly = row.Assembly! with { Cutter = at } };
+        LibraryItem Part(string id, string name, string? seat = null) =>
+            new(id, name, "kit-slug", true, seat == null ? "Indexable end mill" : "Insert", "Test Catalogue", null, null, null,
+                Seat: cutterSaid ? seat : null, Section: seat == null ? "MIL" : "INSMIL");
+        LibraryItem Cut(int at, LibraryItem row) => cutterSaid ? row with { Assembly = row.Assembly! with { Cutter = at } } : row;
         string chuck = G("cut-chuck"), mill = G("cut-mill16"), wide = G("cut-mill20"), r31 = G("cut-r31"), r08 = G("cut-r08");
         string id = G("copy-mills");
         _api.Libraries[id] = Lib(id, "Copy mills",

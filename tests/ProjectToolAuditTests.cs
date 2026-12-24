@@ -69,8 +69,9 @@ public class ProjectToolAuditTests
     [Theory]
     [InlineData(1, "F2339 D16", "positionAndLabelAgree")]
     [InlineData(1, "RD 10", "positionWithDifferentLabel")]
-    // an older site names no cutter, and it is the last part
-    [InlineData(null, "RD 10", "positionAndLabelAgree")]
+    // an older site names no cutter: it is the last part that is no insert
+    [InlineData(null, "F2339 D16", "positionAndLabelAgree")]
+    [InlineData(null, "RD 10", "positionWithDifferentLabel")]
     public void TheLabelIsComparedWithTheCutterOfAnAssembly(int? cutter, string label, string status)
     {
         static LibraryItem Part(string name, string? seat = null) => new(null, name, null, true, null, null, null, null, null,
@@ -79,7 +80,27 @@ public class ProjectToolAuditTests
         var shelf = new Library("id", "shelf", default, default, [new(null, "Copy mill", null, true, null, null, null, null, null, a)]);
         var compared = Assert.Single(AuditOutput.Compare(shelf, [Drill() with { Name = label }]));
         Assert.Equal(status, compared.Status);
-        Assert.Equal(cutter == null ? "A RD 10" : "A F2339 D16", compared.Article);
+        Assert.Equal("A F2339 D16", compared.Article);
+    }
+
+    /** An older site names no pocket either: a part's class says it is an insert, NSC... for an exchangeable drill head. */
+    [Theory]
+    [InlineData("MIL", "INSMIL")]
+    [InlineData("DRL", "NSCDRL")]
+    public void AnOlderSiteTellsAnInsertByItsClass(string body, string insert)
+    {
+        static LibraryItem Part(string name, string section) => new(null, name, null, true, null, null, null, null, null,
+            Reference: new CatalogueReference("A " + name, null, null, null, null), Section: section);
+        var a = new LibraryAssembly("asm", "T71", null,
+            [Part("Holder", "TLHH"), Part("Body", body), Part("Tip", insert), Part("Tip", insert)]);
+        var shelf = new Library("id", "shelf", default, default, [new(null, "Copy tool", null, true, null, null, null, null, null, a)]);
+
+        var compared = Assert.Single(AuditOutput.Compare(shelf, [Drill() with { Name = "Body" }]));
+
+        Assert.Equal("positionAndLabelAgree", compared.Status);
+        Assert.Equal("A Body", compared.Article);
+        // where there is nothing but the insert, it stands for itself
+        Assert.Equal("Tip", new LibraryAssembly("alone", null, null, [Part("Tip", insert)]).CutterPart()!.Name);
     }
 
     [Fact] public void SetupSheetQuotesAndNeutralizesOperationNames()
