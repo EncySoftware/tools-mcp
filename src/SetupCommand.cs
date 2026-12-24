@@ -107,7 +107,8 @@ public static class SetupCommand
 
     /**
      * The entry Claude Code has under our name already is the person's and stays as it is: what to say of it, and whether it
-     * is this program. `claude mcp get` shows it with a "Command:" or a "URL:" line.
+     * is this program. `claude mcp get` shows the one Claude Code starts in this folder, with its scope and a "Command:" or
+     * a "URL:" line; one of the folder, local or of its .mcp.json, takes the place of the user's there.
      */
     private static async Task<(string Said, bool Ours)> AlreadyInClaude(IProcessRunner proc)
     {
@@ -122,8 +123,18 @@ public static class SetupCommand
                     + $"`claude mcp get {ServerName}` shows it.", false);
         string starts = $"{command} {Line("Args")}".TrimEnd();
         string what = command == "" ? $"is for the address {address}" : $"starts {starts}";
-        return ($"{ServerName} is registered already and {what}, not the {Command} program - it was left as it is. To register "
-                + $"the program instead, remove that entry with `claude mcp remove {ServerName} -s user` and run setup again.", false);
+        string left = $"{what}, not the {Command} program - it was left as it is.";
+        // "Scope: User config (...)": the word ahead is what `claude mcp remove -s` takes, where it takes one
+        string scope = Line("Scope").Split(' ')[0].ToLowerInvariant();
+        string remove = $"`claude mcp remove {ServerName} -s {scope}`";
+        return (scope switch
+        {
+            "user" => $"{ServerName} is registered already and {left} To register the program instead, remove that entry with "
+                      + $"{remove} and run setup again.",
+            "local" or "project" => $"in this folder a {scope} entry of {ServerName} takes the place of your user one and {left} "
+                                    + $"Remove it with {remove} here and run setup again.",
+            _ => $"{ServerName} is registered already and {left} `claude mcp get {ServerName}` shows which entry that is.",
+        }, false);
     }
 
     /** "Done" where nothing failed. Else what was set up and what was not, by the names used above. */

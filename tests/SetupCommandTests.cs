@@ -85,12 +85,14 @@ public class SetupCommandTests : IDisposable
         Assert.Equal("Not set up: Cursor - see above.", Last(output));
     }
 
+    private const string UserScope = "  Scope: User config (available in all your projects)\n";
+
     /** How `claude mcp get` shows a server, with the lines that say what it is in the middle. */
-    private static FakeProcessRunner ClaudeThatHasTheServer(string lines) => new FakeProcessRunner()
+    private static FakeProcessRunner ClaudeThatHasTheServer(string lines, string scope = UserScope) => new FakeProcessRunner()
         .On("claude --version", stdout: "2.0.0")
         .On("claude mcp add", exit: 1, stderr: "MCP server ency-tools already exists in user config\n")
-        .On("claude mcp get ency-tools", stdout: "ency-tools:\n  Scope: User config (available in all your projects)\n"
-            + "  Status: \u2714 Connected\n" + lines + "\nTo remove this server, run: claude mcp remove ency-tools -s user\n");
+        .On("claude mcp get ency-tools", stdout: "ency-tools:\n" + scope + "  Status: \u2714 Connected\n" + lines
+            + "\nTo remove this server, run: claude mcp remove ency-tools\n");
 
     /** Claude Code's CLI refuses to add a server it has: where that one is this program, it is set up and the last line is Done. */
     [Theory]
@@ -129,6 +131,32 @@ public class SetupCommandTests : IDisposable
         Assert.StartsWith("Set up: Cursor. Not set up: Claude Code - see above.", Last(output));
         Assert.Equal(["claude --version", "claude mcp add --scope user ency-tools -- tools-mcp", "claude mcp get ency-tools"],
             proc.Calls.Where(c => c.StartsWith("claude ")));
+    }
+
+    /**
+     * `claude mcp get` shows the entry Claude Code starts in the folder, and one of the folder, local or of its .mcp.json,
+     * takes the user's place there. Taking out the user's would leave that one, so the scope shown is named; where the
+     * listing names none that can be taken out, it is looked at first.
+     */
+    [Theory]
+    [InlineData(UserScope, "ency-tools is registered already and starts other-server, not", "claude mcp remove ency-tools -s user")]
+    [InlineData("  Scope: Local config (private to you in this project)\n",
+        "in this folder a local entry of ency-tools takes the place of your user one and starts other-server, not",
+        "claude mcp remove ency-tools -s local")]
+    [InlineData("  Scope: Project config (shared via .mcp.json)\n",
+        "in this folder a project entry of ency-tools takes the place of your user one and starts other-server, not",
+        "claude mcp remove ency-tools -s project")]
+    [InlineData("  Scope: Enterprise config (managed by your organization)\n",
+        "ency-tools is registered already and starts other-server, not", "claude mcp get ency-tools")]
+    [InlineData("", "ency-tools is registered already and starts other-server, not", "claude mcp get ency-tools")]
+    public async Task TheEntryThatIsNotThisProgramIsTakenOutByItsOwnScope(string scope, string said, string command)
+    {
+        var (_, output) = await Run(ClaudeThatHasTheServer("  Type: stdio\n  Command: other-server\n", scope));
+
+        Assert.Contains(said, output);
+        Assert.Contains($"`{command}`", output);
+        Assert.Equal(command.Contains("remove"), output.Contains("claude mcp remove"));
+        Assert.StartsWith("Set up: Cursor. Not set up: Claude Code - see above.", Last(output));
     }
 
     /** Somebody else's MCP servers must survive — this file is shared by every tool the author uses. */
