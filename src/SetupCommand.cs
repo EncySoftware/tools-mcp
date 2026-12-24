@@ -66,6 +66,8 @@ public static class SetupCommand
                                                        + "a change in the window that asks you",
                     CodexConfig.Change.TimeoutToAdd => $"{there}. Add {CodexConfig.ToolTimeout} to it yourself: by default Codex gives a call "
                                                        + "60 seconds, too short to approve a change in the window that asks you",
+                    CodexConfig.Change.TimeoutNotWritten => $"{there}, but the file could not be written: add {CodexConfig.ToolTimeout} to its "
+                        + "table yourself, as by default Codex gives a call 60 seconds, too short to approve a change in the window that asks you",
                     CodexConfig.Change.ByHand => $"Codex: {codexConfig} was left as it is, it cannot take a table of its own for "
                         + $"{ServerName} - add {ServerName} = {{ command = \"{Command}\", {CodexConfig.ToolTimeout} }} to its mcp_servers yourself",
                     _ => there,
@@ -189,32 +191,39 @@ public static class SetupCommand
         var before = servers[ServerName] as JsonObject;
         if (before == null && servers[ServerName] != null) throw new InvalidDataException($"{ServerName} in {path} is not an object");
 
-        string done;
+        void Save()
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, root.ToJsonString(Readable));
+        }
+
         if (before?["command"]?.ToString() == Command)
         {
             string there = $"{ServerName} is already configured in {path}";
             if (!kimi || before.ContainsKey(KimiConfig.TimeoutKey)) return there;
             before[KimiConfig.TimeoutKey] = KimiConfig.TimeoutMs;
-            done = $"{there}; {KimiConfig.ToolTimeout} added, so that Kimi waits while you approve a change in the window that asks you";
-        }
-        else
-        {
-            string? was = (before?["url"] ?? before?["command"])?.ToString();
-            // What the person set beside another command stays: the env, where writes may be switched on, what they switched
-            // off. Only args and cwd were that command's. An entry for an address has nothing to keep.
-            var entry = before;
-            if (entry == null || entry["url"] != null) servers[ServerName] = entry = new JsonObject();
-            entry.Remove("args");
-            entry.Remove("cwd");
-            entry["command"] = Command;
-            if (kimi && !entry.ContainsKey(KimiConfig.TimeoutKey)) entry[KimiConfig.TimeoutKey] = KimiConfig.TimeoutMs;
-            done = was != null
-                ? $"{ServerName} in {path} now starts {Command} instead of {was}"
-                : $"{ServerName} added to {path}";
+            // the server is set up without the time too: a file that cannot be written costs only that
+            try { Save(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return $"{there}, but the file could not be written: add {KimiConfig.ToolTimeout} to its entry yourself, as by "
+                       + "default Kimi gives a call 60 seconds, too short to approve a change in the window that asks you";
+            }
+            return $"{there}; {KimiConfig.ToolTimeout} added, so that Kimi waits while you approve a change in the window that asks you";
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, root.ToJsonString(Readable));
-        return done;
+        string? was = (before?["url"] ?? before?["command"])?.ToString();
+        // What the person set beside another command stays: the env, where writes may be switched on, what they switched
+        // off. Only args and cwd were that command's. An entry for an address has nothing to keep.
+        var entry = before;
+        if (entry == null || entry["url"] != null) servers[ServerName] = entry = new JsonObject();
+        entry.Remove("args");
+        entry.Remove("cwd");
+        entry["command"] = Command;
+        if (kimi && !entry.ContainsKey(KimiConfig.TimeoutKey)) entry[KimiConfig.TimeoutKey] = KimiConfig.TimeoutMs;
+        Save();
+        return was != null
+            ? $"{ServerName} in {path} now starts {Command} instead of {was}"
+            : $"{ServerName} added to {path}";
     }
 }

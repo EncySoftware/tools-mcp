@@ -28,7 +28,7 @@ public static class CodexConfig
      */
     internal static string ToolTimeout => $"tool_timeout_sec = {(int)LiveBatchWorker.ClientLimit.TotalSeconds}";
 
-    public enum Change { Added, None, TimeoutAdded, TimeoutToAdd, ByHand }
+    public enum Change { Added, None, TimeoutAdded, TimeoutToAdd, TimeoutNotWritten, ByHand }
 
     /** The table of the servers, however its name is written. */
     private const string Servers = @"(?:""mcp_servers""|'mcp_servers'|mcp_servers)";
@@ -101,7 +101,8 @@ public static class CodexConfig
         string nl = text.Contains("\r\n") ? "\r\n" : "\n";
         int after = at + 1 < lines.Count ? lines[at + 1] : toml.Length;
         string added = (after == toml.Length && !toml.EndsWith('\n') ? nl : "") + ToolTimeout + nl;
-        File.WriteAllBytes(path, utf8.GetBytes(text.Insert(mark + after, added)));
+        try { File.WriteAllBytes(path, utf8.GetBytes(text.Insert(mark + after, added))); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return Change.TimeoutNotWritten; }
         return Change.TimeoutAdded;
     }
 

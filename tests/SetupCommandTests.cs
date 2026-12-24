@@ -588,10 +588,9 @@ public class SetupCommandTests : IDisposable
         Assert.True(loggedIn);
     }
 
-    /** The person hears what the entry has to be, whatever stands there now: nothing, ours without the time, an address. */
+    /** The person hears what the entry has to be, where the server is not there: nothing stands there now, or an address. */
     [Theory]
     [InlineData("{}")]
-    [InlineData("""{"mcpServers":{"ency-tools":{"command":"tools-mcp"}}}""")]
     [InlineData("""{"mcpServers":{"ency-tools":{"url":"https://old.example/mcp"}}}""")]
     public async Task AKimiFileThatCannotBeWrittenIsNamedAndTheRestGoesOn(string mine)
     {
@@ -607,6 +606,32 @@ public class SetupCommandTests : IDisposable
             Assert.Contains("""make its ency-tools entry {"command": "tools-mcp", "toolTimeoutMs": 1860000} by hand, keeping the other keys of yours in it, such as "env", "disabled" or "cwd".""", output);
         }
         finally { File.SetAttributes(KimiFile, FileAttributes.Normal); }
+    }
+
+    /**
+     * Where the file of ours cannot be written and only the time is not in it, the server is set up all the same: the last
+     * line says Done, and the person hears which line to add.
+     */
+    [Theory]
+    [InlineData("Codex", "[mcp_servers.ency-tools]\ncommand = \"tools-mcp\"\n", "tool_timeout_sec = 1860")]
+    [InlineData("Kimi", """{"mcpServers":{"ency-tools":{"command":"tools-mcp"}}}""", "\"toolTimeoutMs\": 1860000")]
+    public async Task ATimeThatCannotBeWrittenLeavesTheServerSetUp(string client, string mine, string line)
+    {
+        string home = client == "Codex" ? CodexHome : KimiHome, file = client == "Codex" ? CodexConfig : KimiFile;
+        Directory.CreateDirectory(home);
+        File.WriteAllText(file, mine);
+        File.SetAttributes(file, FileAttributes.ReadOnly);
+        try
+        {
+            var (code, output) = await Run();
+
+            Assert.Equal(0, code);
+            Assert.Equal(mine, File.ReadAllText(file));
+            Assert.Contains($"{client}: ency-tools is already configured in {file}, but the file could not be written: add {line} to its ",
+                output);
+            Assert.StartsWith("Done - ", Last(output));
+        }
+        finally { File.SetAttributes(file, FileAttributes.Normal); }
     }
 
     /** A Cursor file that cannot be written, or read, costs Cursor its server and not the other editors theirs. */
