@@ -65,6 +65,23 @@ public class ProjectToolAuditTests
         Assert.Equal("Turret",compared.Candidates.Single(c=>c.SameMagazine).ProjectTool.Magazine);
     }
 
+    /// <summary>ENCY names a tool by what it cuts with, so a label is not compared with the insert behind the cutter.</summary>
+    [Theory]
+    [InlineData(1, "F2339 D16", "positionAndLabelAgree")]
+    [InlineData(1, "RD 10", "positionWithDifferentLabel")]
+    // an older site names no cutter, and it is the last part
+    [InlineData(null, "RD 10", "positionAndLabelAgree")]
+    public void TheLabelIsComparedWithTheCutterOfAnAssembly(int? cutter, string label, string status)
+    {
+        static LibraryItem Part(string name, string? seat = null) => new(null, name, null, true, null, null, null, null, null,
+            Reference: new CatalogueReference("A " + name, null, null, null, null), Seat: seat);
+        var a = new LibraryAssembly("asm", "T71", null, [Part("HSK63 D16"), Part("F2339 D16"), Part("RD 10", "round RD10")], Cutter: cutter);
+        var shelf = new Library("id", "shelf", default, default, [new(null, "Copy mill", null, true, null, null, null, null, null, a)]);
+        var compared = Assert.Single(AuditOutput.Compare(shelf, [Drill() with { Name = label }]));
+        Assert.Equal(status, compared.Status);
+        Assert.Equal(cutter == null ? "A RD 10" : "A F2339 D16", compared.Article);
+    }
+
     [Fact] public void SetupSheetQuotesAndNeutralizesOperationNames()
     {
         var row=new ProjectAuditRow("op1","=run(\"x,y\")","drill",null,"71",Drill(),ProjectToolAudit.Drill([new(10,30,"tip")],Drill()));

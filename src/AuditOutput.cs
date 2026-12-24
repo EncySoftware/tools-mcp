@@ -20,7 +20,8 @@ internal static class AuditOutput
         static bool InMagazine(string? place, AuditCutter t) => Equal(place, t.Magazine) || Equal(place, t.MagazineCaption);
         return library.Items.Select(entry => {
             var assembly = entry.Assembly;
-            var part = assembly?.Parts.LastOrDefault() ?? entry;
+            // what ENCY names a tool by: the part it cuts with, not the insert behind it
+            var part = assembly?.CutterPart() ?? entry;
             var slot = SlotNumber(assembly?.Number);
             bool numbered = slot != null;
             int number = slot ?? 0;

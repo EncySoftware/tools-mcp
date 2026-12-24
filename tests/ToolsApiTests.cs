@@ -639,6 +639,18 @@ public class ToolsApiTests
         Assert.Equal("10mm Drill", library.Items[0].Name);
     }
 
+    /// <summary>The site says which part an assembly cuts with, and which parts are inserts.</summary>
+    [Fact]
+    public async Task ReadsTheCutterAndTheInsertsOfAShelfsAssembly()
+    {
+        var stub = new StubHandler().OnJson("GET", "/api/me/libraries/L1", """{"id":"L1","name":"Shop","items":[{"present":true,"assembly":{"id":"A1","cutter":1,"parts":[{"name":"chuck","present":true},{"name":"mill","present":true},{"name":"insert","present":true,"seat":"round RD10"}]}}]}""");
+
+        var assembly = (await StubHandler.Api(stub).GetLibrary("L1", "t"))!.Items[0].Assembly!;
+
+        Assert.Equal("mill", assembly.CutterPart()!.Name);
+        Assert.Equal("round RD10", Assert.Single(assembly.Inserts()).Seat);
+    }
+
     /** An agent passes "" for a filter it does not mean: sent as kit=, it filtered for a kit with no name. */
     [Fact]
     public async Task BlankFiltersAreNotSent()
