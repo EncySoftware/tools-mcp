@@ -39,7 +39,64 @@ public class SetupCommandTests : IDisposable
 
         Assert.Equal(0, code);
         Assert.Equal("tools-mcp", Server(File.ReadAllText(CursorConfig), "ency-tools"));
-        Assert.Contains("restart", output, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Done - restart your editor so it picks the server up, then ask it to find a tool.", Last(output));
+    }
+
+    private static string Last(string output) => output.Split('\n')[^1];
+
+    /** The last line names what was set up and what was not, and says Done only where nothing failed. */
+    [Theory]
+    [InlineData("Cursor", "Claude Code, Codex, Kimi", 1)]
+    [InlineData("Claude Code", "Cursor, Codex, Kimi", 0)]
+    [InlineData("Codex", "Cursor, Claude Code, Kimi", 0)]
+    [InlineData("Kimi", "Cursor, Claude Code, Codex", 0)]
+    public async Task TheLastLineSaysWhatWasNotSetUp(string failing, string others, int code)
+    {
+        Directory.CreateDirectory(CodexHome);
+        Directory.CreateDirectory(KimiHome);
+        if (failing == "Cursor") File.WriteAllText(CursorConfig, "{ not json");
+        if (failing == "Kimi") File.WriteAllText(KimiFile, "{ not json");
+        if (failing == "Codex")
+        {
+            File.WriteAllText(CodexConfig, "model = \"gpt-5\"\n");
+            File.SetAttributes(CodexConfig, FileAttributes.ReadOnly);
+        }
+        var proc = new FakeProcessRunner().On("claude --version", stdout: "1.0.0")
+            .On("claude mcp add", exit: failing == "Claude Code" ? 1 : 0, stderr: "no rights");
+        try
+        {
+            var (exit, output) = await Run(proc);
+
+            Assert.Equal(code, exit);
+            Assert.Equal($"Set up: {others}. Not set up: {failing} - see above. Restart your editor so it picks the server up, "
+                + "then ask it to find a tool.", Last(output));
+            Assert.DoesNotContain("Done", output);
+        }
+        finally { if (failing == "Codex") File.SetAttributes(CodexConfig, FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public async Task WhereNothingCouldBeSetUpNothingAsksForARestart()
+    {
+        File.WriteAllText(CursorConfig, "{ not json");
+
+        var (_, output) = await Run();
+
+        Assert.Equal("Not set up: Cursor - see above.", Last(output));
+    }
+
+    /** Claude Code's CLI refuses to add a server it has: the server is set up, so the line says so and the last one is Done. */
+    [Fact]
+    public async Task AClaudeCodeThatHasTheServerAlreadyIsSetUp()
+    {
+        var proc = new FakeProcessRunner().On("claude --version", stdout: "2.0.0")
+            .On("claude mcp add", exit: 1, stderr: "MCP server ency-tools already exists in user config\n");
+
+        var (_, output) = await Run(proc);
+
+        Assert.Contains("Claude Code: ency-tools is already registered", output);
+        Assert.DoesNotContain("could not register", output);
+        Assert.StartsWith("Done - ", Last(output));
     }
 
     /** Somebody else's MCP servers must survive — this file is shared by every tool the author uses. */
@@ -451,7 +508,7 @@ public class SetupCommandTests : IDisposable
 
             Assert.Equal(0, code);
             Assert.Contains("Kimi: could not write " + KimiFile, output);
-            Assert.Contains("""make its ency-tools entry {"command": "tools-mcp", "toolTimeoutMs": 1860000} by hand""", output);
+            Assert.Contains("""make its ency-tools entry {"command": "tools-mcp", "toolTimeoutMs": 1860000} by hand, keeping the other keys of yours in it, such as "env", "disabled" or "cwd".""", output);
         }
         finally { File.SetAttributes(KimiFile, FileAttributes.Normal); }
     }

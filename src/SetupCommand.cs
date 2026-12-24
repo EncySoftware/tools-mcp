@@ -26,8 +26,13 @@ public static class SetupCommand
                                      Func<bool> hasLogin, Func<Task<int>> login,
                                      bool noLogin, Action<string> write)
     {
+        // the editors by whether the server is set up in them now: the last line names them
+        List<string> done = [], failed = [];
+        void Count(string client, bool ok) => (ok ? done : failed).Add(client);
+
         // ---- Cursor: where its file cannot be taken, the other editors are set up all the same
         bool cursor = SetUpJson("Cursor", cursorConfigPath, kimi: false, write);
+        Count("Cursor", cursor);
 
         // ---- Claude Code (optional; its CLI owns its own config)
         var version = await proc.Run("claude", "--version");
@@ -36,10 +41,13 @@ public static class SetupCommand
             // --scope user: without it Claude Code remembers the server only for the folder setup ran in
             // (found in dmc-mcp, 2026-09-16).
             var add = await proc.Run("claude", $"mcp add --scope user {ServerName} -- {Command}");
-            write(add.Ok
-                ? $"Claude Code: {ServerName} registered"
+            // its CLI will not add a name it has already, which is no failure: the server is there
+            bool there = !add.Ok && (add.StdErr + add.StdOut).Contains($"{ServerName} already exists");
+            write(add.Ok ? $"Claude Code: {ServerName} registered"
+                : there ? $"Claude Code: {ServerName} is already registered"
                 : $"Claude Code: could not register ({add.StdErr.Trim()}) - add it manually with "
                   + $"`claude mcp add --scope user {ServerName} -- {Command}`");
+            Count("Claude Code", add.Ok || there);
         }
 
         // ---- Codex (optional): only when it is on the machine - its folder, or its CLI on PATH
@@ -58,16 +66,18 @@ public static class SetupCommand
                                                        + "60 seconds, too short to approve a change in the window that asks you",
                     _ => there,
                 });
+                Count("Codex", true);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 write($"Codex: could not write {codexConfig} ({e.Message}) - add it manually with `codex mcp add {ServerName} -- {Command}` "
                       + $"where it is not there yet, and {CodexConfig.ToolTimeout} in its table");
+                Count("Codex", false);
             }
         }
 
         // ---- Kimi (optional): only when it is on the machine
-        if (Directory.Exists(kimiHome)) SetUpJson("Kimi", KimiConfig.ConfigPath(kimiHome), kimi: true, write);
+        if (Directory.Exists(kimiHome)) Count("Kimi", SetUpJson("Kimi", KimiConfig.ConfigPath(kimiHome), kimi: true, write));
 
         // ---- sign-in: setup is the one moment the person is at a terminal
         if (!noLogin && !hasLogin())
@@ -80,8 +90,17 @@ public static class SetupCommand
         }
 
         write("");
-        write("Done - restart your editor so it picks the server up, then ask it to find a tool.");
+        write(LastLine(done, failed));
         return cursor ? 0 : 1;
+    }
+
+    /** "Done" where nothing failed. Else what was set up and what was not, by the names used above. */
+    private static string LastLine(List<string> done, List<string> failed)
+    {
+        const string picks = "so it picks the server up, then ask it to find a tool.";
+        if (failed.Count == 0) return "Done - restart your editor " + picks;
+        string not = $"Not set up: {string.Join(", ", failed)} - see above.";
+        return done.Count == 0 ? not : $"Set up: {string.Join(", ", done)}. {not} Restart your editor {picks}";
     }
 
     /** What the other entries hold stays readable: `&` in an address and Cyrillic in a path are not turned into codes. */
@@ -120,7 +139,7 @@ public static class SetupCommand
         {
             string entry = $"\"command\": \"{Command}\"" + (kimi ? ", " + KimiConfig.ToolTimeout : "");
             write($"{client}: could not write {path} ({e.Message}) - make its {ServerName} entry {{{entry}}} by hand, "
-                  + "keeping your \"env\" if it has one");
+                  + "keeping the other keys of yours in it, such as \"env\", \"disabled\" or \"cwd\".");
         }
         return false;
     }
