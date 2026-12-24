@@ -57,15 +57,21 @@ internal static class CallArguments
 
     /**
      * The names of the call that the tool takes nothing from, as written. A parameter it takes and does not offer, the
-     * folder of the hosted server, is none of them.
+     * folder of the hosted server, is none of them. Nor is one that begins with an underscore, a client's own by the
+     * protocol's convention (_meta, _progressToken) that an assistant cannot take out, unless it is an argument but for its
+     * underscores.
      */
     private static IEnumerable<string> Strange(McpServerTool tool, List<string> offered, IDictionary<string, JsonElement>? arguments)
     {
         if (arguments == null) return [];
         var taken = tool.Metadata.OfType<MethodInfo>().SelectMany(method => method.GetParameters())
             .Where(p => p.ParameterType != typeof(CancellationToken)).Select(p => p.Name!).Concat(offered).ToHashSet();
-        return arguments.Keys.Where(name => !taken.Contains(name));
+        return arguments.Keys.Where(name => !taken.Contains(name) && (!name.StartsWith('_') || Meant(offered, name) != null));
     }
+
+    /** The argument of the tool that the name is but for case and underscores, or null. */
+    private static string? Meant(List<string> offered, string name) =>
+        offered.FirstOrDefault(o => o.Replace("_", "").Equals(name.Replace("_", ""), StringComparison.OrdinalIgnoreCase));
 
     /**
      * The refusal of a tool that changes something: each name that is none of its arguments, with the argument that was
@@ -75,8 +81,7 @@ internal static class CallArguments
     {
         var inside = Inside(tool.InputSchema, "").ToLookup(n => n.Name, n => n.Object, StringComparer.OrdinalIgnoreCase);
         var named = strange.Select(name =>
-            offered.FirstOrDefault(o => o.Replace("_", "").Equals(name.Replace("_", ""), StringComparison.OrdinalIgnoreCase)) is { } meant
-                ? $"'{name}' (did you mean {meant}?)"
+            Meant(offered, name) is { } meant ? $"'{name}' (did you mean {meant}?)"
             : inside.Contains(name) ? $"'{name}' (belongs in {string.Join(" or ", inside[name].Distinct())})"
             : $"'{name}'").ToList();
         return $"Nothing was done: {NoneOf(named, tool.Name)}. It takes{Listed(offered)} Call it again with the right names.";

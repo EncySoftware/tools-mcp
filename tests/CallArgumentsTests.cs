@@ -128,12 +128,26 @@ public sealed class CallArgumentsTests
             Assert.Equal("ERROR: Nothing was done: 'gaugeLength' is no argument of create_assembly. It takes: id, componentIds, "
                 + "customTool, number, place, spindle, gaugeLengthMm, name, setup. Call it again with the right names.",
                 await Call("create_assembly", new { id = Component, componentIds = new[] { Component }, gaugeLength = 100 }));
+            // a plain name that a client adds is refused as any other
+            Assert.StartsWith("ERROR: Nothing was done: 'sessionId' is no argument of create_library.",
+                await Call("create_library", new { name = "Mills", sessionId = "7" }));
+            // an underscore ahead of an argument of the tool: the argument was meant
+            Assert.StartsWith("ERROR: Nothing was done: '_preview_only' (did you mean previewOnly?) is no argument of "
+                + "apply_operation_cutting. It takes: ", await Call("apply_operation_cutting", new
+                {
+                    id = Component, condition = 1, boundary = "maximum", speedUnit = "rpm", feedUnit = "mm/min", processId = 1,
+                    projectPath = "C:/p.stcp", operationId = Component, operationUnits = "metric", _preview_only = true,
+                }));
             Assert.Empty(api.Calls);
 
             // with its own names it runs, and nothing is said of them
             string made = await Call("create_library", new { name = "Taps", force = false });
             Assert.StartsWith("Created 'Taps'", made);
             Assert.DoesNotContain("NOTE", made);
+            // what a client marks as its own, by the protocol's convention, the assistant cannot take out
+            string marked = await Call("create_library", new { name = "Reamers", _meta = new { progressToken = 1 }, _progressToken = 2 });
+            Assert.StartsWith("Created 'Reamers'", marked);
+            Assert.DoesNotContain("NOTE", marked);
         }, api);
     }
 
@@ -146,6 +160,10 @@ public sealed class CallArgumentsTests
         // two of them, in the reply that refuses the call for what it lacks
         Assert.Equal("ERROR: give id.\nNOTE: 'Id', 'name' are no arguments of show_library and were passed over; it takes: id.",
             await Call("show_library", new { Id = Component, name = "Mills" }));
+        // a client's own is not named; one that is an argument but for its underscore is
+        Assert.DoesNotContain("NOTE", await Call("show_library", new { id = Component, _meta = new { progressToken = 1 } }));
+        Assert.EndsWith("\nNOTE: '_id' is no argument of show_library and was passed over; it takes: id.",
+            await Call("show_library", new { id = Component, _id = Component }));
         // a tool that takes nothing
         Assert.EndsWith("\nNOTE: 'all' is no argument of list_libraries and was passed over; it takes none.",
             await Call("list_libraries", new { all = true }));
