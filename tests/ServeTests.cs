@@ -521,11 +521,26 @@ public class ServeTests : IAsyncLifetime
     {
         var api = new FakeToolsApi();
         var http = await Start(api);
-        var reply = await Reply(await http.SendAsync(Call("build_kit",
+        var answer = await Answer(await http.SendAsync(Call("build_kit",
             new { name = "Mills", componentIds = new[] { TestIds.G("c1") }, folder = "/etc" }, _realm.Token())));
-        Assert.Equal("ERROR: this server cannot save into a folder - leave folder out, and a link comes back", reply);
+        // one part: the folder is taken, though not offered, so nothing says it was passed over
+        var part = Assert.Single(answer.GetProperty("result").GetProperty("content").EnumerateArray());
+        Assert.Equal("ERROR: this server cannot save into a folder - leave folder out, and a link comes back",
+            part.GetProperty("text").GetString());
         Assert.False(api.Called(nameof(api.BuildKit)));
         Assert.Empty(Kept());
+    }
+
+    /** As the local server: a name that is no argument of the tool is named at the end of the reply. */
+    [Fact]
+    public async Task ANameThatIsNoArgumentIsNamedByTheHostedServerToo()
+    {
+        var http = await Start(new FakeToolsApi());
+        var answer = await Answer(await http.SendAsync(Call("create_library",
+            new { name = "Mills", components = new[] { TestIds.G("c1") } }, _realm.Token())));
+        var last = answer.GetProperty("result").GetProperty("content").EnumerateArray().Last();
+        Assert.Equal("NOTE: 'components' is no argument of create_library and was passed over; it takes: name, componentIds, "
+            + "customTools, force.", last.GetProperty("text").GetString());
     }
 
     /** As the local server: a level the log does not know stopped the hosted one as it was built. */
