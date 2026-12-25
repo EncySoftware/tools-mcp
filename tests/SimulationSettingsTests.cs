@@ -164,7 +164,11 @@ public sealed class SimulationSettingsTests : IDisposable
     [Fact]
     public void ACopyThatDiesIsReplacedToPutTheSettingsBack()
     {
-        _copies.OnCall = (call, copy) => { if (call == Simulation) copy.Process.Kill(); };
+        _copies.OnCall = (call, copy) => {
+            if (call != Simulation) return;
+            copy.Process.Kill();
+            copy.Process.WaitForExit();
+        };
         Assert.ThrowsAny<Exception>(() => Simulate());
         Assert.Equal(Own(), _copies.Saved);
         Assert.Equal(2, _copies.Started.Count);
