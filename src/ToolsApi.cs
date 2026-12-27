@@ -89,7 +89,8 @@ public record LibraryItem(string? Component, string? Name, string? Kit, bool Pre
                                                                   || Section.StartsWith("NSC", StringComparison.OrdinalIgnoreCase));
 }
 public record CatalogueReference(string Article, double? OverallMm, double? UsableMm, double? OutsideShankMm, double? CornerRadiusMm);
-public record Library(string Id, string Name, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, IReadOnlyList<LibraryItem> Items, bool Shared=false, string? Role=null);
+public record Library(string Id, string Name, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, IReadOnlyList<LibraryItem> Items,
+    bool Shared = false, string? Role = null, long? Revision = null);
 public record LibrarySummary(string Id, string Name, int ItemCount, int MissingCount, DateTimeOffset UpdatedAt, bool Shared=false, string? Role=null);
 /// <summary>A file from the site. ToolUnits: what it says the sizes of a tool file are in, mm or inch; null where it says nothing.</summary>
 public record DownloadedFile(string FileName, byte[] Bytes, string? ToolUnits = null);
@@ -161,8 +162,8 @@ public interface IToolsApi
     Task<JsonObject> AssemblyGap(string library, string assembly, int after, string token);
     Task<Library?> GetLibrary(string id, string token);
     Task<Library> CreateLibrary(string name, IReadOnlyList<LibraryEntry> items, string token);
-    Task<Library> AddToLibrary(string id, IReadOnlyList<LibraryEntry> items, string token);
-    Task<Library> RemoveFromLibrary(string id, IReadOnlyList<LibraryEntry> items, string token);
+    Task<Library> AddToLibrary(string id, IReadOnlyList<LibraryEntry> items, string token, long? expectedRevision = null);
+    Task<Library> RemoveFromLibrary(string id, IReadOnlyList<LibraryEntry> items, string token, long? expectedRevision = null);
     Task<Library> RenameLibrary(string id, string name, string token);
     Task DeleteLibrary(string id, string token);
     Task<LibraryExport> ExportLibrary(string id, string token, CancellationToken cancel = default);
@@ -312,7 +313,7 @@ public class ToolsApi : IToolsApi
     {
         var response = await SendForFile(HttpMethod.Post, "/pull", token, new { name, ids, custom, assemblies = assemblies ?? [] }, cancel);
         var leftOut = LeftOutOf(response);
-        return new KitExport(await FileOf(response, name + ".mKit"), leftOut);
+        return new KitExport(await FileOf(response, name + ".mKit", cancel), leftOut);
     }
 
     /** The package keeps the answer: its file is read later, the headers about what is not in it here. */
@@ -323,11 +324,12 @@ public class ToolsApi : IToolsApi
         var leftOut = LeftOutOf(response);
         try
         {
-            await EnsureOk(response);
+            await EnsureFile(response, cancel);
             var disposition = response.Content.Headers.ContentDisposition;
             var filename = disposition?.FileNameStar ?? disposition?.FileName?.Trim('"');
             return new GtcPackage(response, string.IsNullOrWhiteSpace(filename) ? name + "-gtc.zip" : filename,
-                ids.Distinct(StringComparer.OrdinalIgnoreCase).Count(), leftOut?.Count ?? 0) { Patience = Patience, LeftOutWhy = leftOut?.Why };
+                ids.Distinct(StringComparer.OrdinalIgnoreCase).Count(), leftOut?.Count ?? 0)
+                { Patience = Patience, LeftOutWhy = leftOut?.Why, Caller = cancel };
         }
         catch
         {
@@ -337,7 +339,7 @@ public class ToolsApi : IToolsApi
     }
 
     public async Task<DownloadedFile> BuildCustomTool(CustomTool spec, string token, CancellationToken cancel = default) =>
-        await FileOf(await SendForFile(HttpMethod.Post, "/custom-tool", token, spec, cancel), (spec.Name ?? "Custom tool") + ".mKit");
+        await FileOf(await SendForFile(HttpMethod.Post, "/custom-tool", token, spec, cancel), (spec.Name ?? "Custom tool") + ".mKit", cancel);
 
     public Task<IReadOnlyList<LibrarySummary>> ListLibraries(string token) =>
         Get<IReadOnlyList<LibrarySummary>>("/me/libraries", token);
@@ -351,11 +353,11 @@ public class ToolsApi : IToolsApi
     public Task<Library> CreateLibrary(string name, IReadOnlyList<LibraryEntry> items, string token) =>
         Send<Library>(HttpMethod.Post, "/me/libraries", token, new { name, items });
 
-    public Task<Library> AddToLibrary(string id, IReadOnlyList<LibraryEntry> items, string token) =>
-        Send<Library>(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/items", token, new { items });
+    public Task<Library> AddToLibrary(string id, IReadOnlyList<LibraryEntry> items, string token, long? expectedRevision = null) =>
+        Send<Library>(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/items", token, new { items, expectedRevision });
 
-    public Task<Library> RemoveFromLibrary(string id, IReadOnlyList<LibraryEntry> items, string token) =>
-        Send<Library>(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/items/remove", token, new { items });
+    public Task<Library> RemoveFromLibrary(string id, IReadOnlyList<LibraryEntry> items, string token, long? expectedRevision = null) =>
+        Send<Library>(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/items/remove", token, new { items, expectedRevision });
 
     public Task<Library> RenameLibrary(string id, string name, string token) =>
         Send<Library>(HttpMethod.Put, "/me/libraries/" + Esc(id), token, new { name });
@@ -371,7 +373,7 @@ public class ToolsApi : IToolsApi
         var response = await SendForFile(HttpMethod.Post, "/me/libraries/" + Esc(id) + "/pull", token, new { }, cancel);
         int? missing = Count(response, "X-Missing");
         var leftOut = LeftOutOf(response);
-        return new LibraryExport(await FileOf(response, "Library.mKit"), missing, leftOut);
+        return new LibraryExport(await FileOf(response, "Library.mKit", cancel), missing, leftOut);
     }
 
     public async Task<ToolListExport> ExportToolList(string id, string token, CancellationToken cancel = default, string? units = null)
@@ -379,7 +381,7 @@ public class ToolsApi : IToolsApi
         var response = await SendForFile(HttpMethod.Get, "/me/libraries/" + Esc(id) + "/tools.tom" + Params(("units", units)), token, cancel: cancel);
         int? exported = Count(response, "X-Exported");
         var leftOut = LeftOutOf(response);
-        return new ToolListExport(await FileOf(response, "Tools.tom"), exported, leftOut);
+        return new ToolListExport(await FileOf(response, "Tools.tom", cancel), exported, leftOut);
     }
 
     /** A number the site gives beside a file, or null where it gives none. */
@@ -411,15 +413,15 @@ public class ToolsApi : IToolsApi
         string? spindle, int page, int size, string token) => Get<JsonObject>("/mills" + Params(("operation",operation),("width",widthMm),
         ("depth",depthMm),("innerRadius",innerRadiusMm),("material",material),("spindle",spindle),("cursor",page),("size",size)),token);
     public async Task<DownloadedFile> ExportMill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default, string? units = null) =>
-        await FileOf(await SendForFile(HttpMethod.Get,$"/mills/{Esc(componentId)}/tool.sc12tool"+Params(("library",libraryId),("assembly",assemblyId),("units",units)),token,cancel:cancel),"Mill.sc12tool");
+        await FileOf(await SendForFile(HttpMethod.Get,$"/mills/{Esc(componentId)}/tool.sc12tool"+Params(("library",libraryId),("assembly",assemblyId),("units",units)),token,cancel:cancel),"Mill.sc12tool", cancel);
 
     public async Task<DownloadedFile> ExportDrill(string componentId, string? libraryId, string? assemblyId, string token, CancellationToken cancel = default, string? units = null) =>
         await FileOf(await SendForFile(HttpMethod.Get, $"/drills/{Esc(componentId)}/tool.sc12tool"
-            + Params(("library", libraryId), ("assembly", assemblyId), ("units", units)), token, cancel: cancel), "Drill.sc12tool");
+            + Params(("library", libraryId), ("assembly", assemblyId), ("units", units)), token, cancel: cancel), "Drill.sc12tool", cancel);
 
     public async Task<DownloadedFile> ExportAssembly(string library, string assembly, string token, CancellationToken cancel = default, string? units = null) =>
         await FileOf(await SendForFile(HttpMethod.Get, $"/me/libraries/{Esc(library)}/assemblies/{Esc(assembly)}/tool.sc12tool"
-            + Params(("units", units)), token, cancel: cancel), "Tool.sc12tool");
+            + Params(("units", units)), token, cancel: cancel), "Tool.sc12tool", cancel);
 
     // ------------------------------------------------------------------ plumbing
 
@@ -494,27 +496,41 @@ public class ToolsApi : IToolsApi
         catch (JsonException e) { throw new UnreadableAnswerException(e); }
     }
 
-    private async Task EnsureOk(HttpResponseMessage response)
+    private async Task EnsureOk(HttpResponseMessage response, CancellationToken cancel = default)
     {
         if (response.IsSuccessStatusCode) return;
         // a refused file's reason is still on its way: Send waited for the headers alone
-        using var timeout = new CancellationTokenSource(Patience);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        timeout.CancelAfter(Patience);
         throw new ToolsHttpException((int)response.StatusCode, await response.Content.ReadAsStringAsync(timeout.Token));
+    }
+
+    /** A file is requested whole. A partial response, an empty reply or the proxy's maintenance page is no file. */
+    private async Task EnsureFile(HttpResponseMessage response, CancellationToken cancel)
+    {
+        await EnsureOk(response, cancel);
+        cancel.ThrowIfCancellationRequested();
+        if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength == 0
+            || string.Equals(response.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase))
+            throw new UnreadableAnswerException(null);
     }
 
     /**
      * The file and the name the server gave it. filename* (RFC 5987, UTF-8) comes first: a library named in Cyrillic
      * arrives that way. A plain filename comes next, then the caller's fallback.
      */
-    private async Task<DownloadedFile> FileOf(HttpResponseMessage response, string fallback)
+    private async Task<DownloadedFile> FileOf(HttpResponseMessage response, string fallback, CancellationToken cancel = default)
     {
         using (response)
         {
-            await EnsureOk(response);
+            await EnsureFile(response, cancel);
             var disposition = response.Content.Headers.ContentDisposition;
             string? name = disposition?.FileNameStar ?? disposition?.FileName?.Trim('"');
             string? units = response.Headers.TryGetValues("X-Tool-Units", out var said) ? said.FirstOrDefault() : null;
-            return new DownloadedFile(string.IsNullOrWhiteSpace(name) ? fallback : name, await BodyOf(response.Content), units);
+            var bytes = await BodyOf(response.Content, cancel);
+            cancel.ThrowIfCancellationRequested();
+            if (bytes.Length == 0) throw new UnreadableAnswerException(null);
+            return new DownloadedFile(string.IsNullOrWhiteSpace(name) ? fallback : name, bytes, units);
         }
     }
 
@@ -522,19 +538,19 @@ public class ToolsApi : IToolsApi
      * The body in one array, sized by its Content-Length where the server gives one, and never past MaxFile: a file over
      * it is refused by its length before its body is read, and one that names no length (chunked) as soon as it passes.
      */
-    private async Task<byte[]> BodyOf(HttpContent content)
+    private async Task<byte[]> BodyOf(HttpContent content, CancellationToken cancel)
     {
         long? length = content.Headers.ContentLength;
         if (MaxFile is { } max && length > max) throw DownloadStore.TooLarge(max);
         if (length is { } reported && (reported < 0 || reported > Array.MaxLength))
             throw new IOException("The download's Content-Length is outside the supported file size range.");
-        await using var stream = await content.ReadAsStreamAsync();
+        await using var stream = await content.ReadAsStreamAsync(cancel);
         if (length is { } exact)
         {
             var bytes = new byte[(int)exact];
             for (int at = 0; at < bytes.Length;)
             {
-                int came = await FileBody.Read(stream, bytes.AsMemory(at), Patience);
+                int came = await FileBody.Read(stream, bytes.AsMemory(at), Patience, cancel);
                 if (came == 0) throw new BrokenDownloadException($"{at} of its {bytes.Length} bytes came");
                 at += came;
             }
@@ -543,7 +559,7 @@ public class ToolsApi : IToolsApi
         using var read = new MemoryStream();
         var chunk = new byte[81920];
         int n;
-        while ((n = await FileBody.Read(stream, chunk, Patience)) > 0)
+        while ((n = await FileBody.Read(stream, chunk, Patience, cancel)) > 0)
         {
             if (MaxFile is { } cap && read.Length + n > cap) throw DownloadStore.TooLarge(cap);
             if (read.Length + n > Array.MaxLength) throw new IOException("The download exceeds the supported file size.");

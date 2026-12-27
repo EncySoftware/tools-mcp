@@ -8,7 +8,10 @@ person's account, checks what fits what, and puts the tools into a library in th
 that library through the Tools catalogue extension. It is the tools.encycam.com counterpart of
 [dmc-mcp](https://github.com/EncySoftware/dmc-mcp).
 
-Version 0.14.0 changes what writing into an open ENCY project does, for those who have [switched it on](#change-the-open-ency-project).
+Version 0.14.1 checks for concurrent edits when adding or removing items on a shelf, on servers that support this check.
+It also corrects the count of removed custom tools and stops a cancelled build or export while the file is downloading.
+
+Version 0.14.0 changed what writing into an open ENCY project does, for those who have [switched it on](#change-the-open-ency-project).
 Every write first opens a window on that computer and waits up to 30 minutes for a person to press Apply, so without a person at
 the computer nothing is written. A project that has never been saved is refused, and so are units other than the project's and,
 in a project with a machine kit, a tool from a file.

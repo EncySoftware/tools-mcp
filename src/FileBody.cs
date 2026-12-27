@@ -11,12 +11,13 @@ internal static class FileBody
     public static readonly TimeSpan Patience = TimeSpan.FromMinutes(1);
 
     /** The next bytes of the body, 0 at its end. whole: cancelled when all of it has taken too long, where that is limited. */
-    public static async ValueTask<int> Read(Stream body, Memory<byte> buffer, TimeSpan patience, CancellationToken whole = default)
+    public static async ValueTask<int> Read(Stream body, Memory<byte> buffer, TimeSpan patience,
+        CancellationToken caller = default, CancellationToken whole = default)
     {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(whole);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(caller, whole);
         limit.CancelAfter(patience);
         try { return await body.ReadAsync(buffer, limit.Token); }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!caller.IsCancellationRequested)
         {
             throw new BrokenDownloadException(whole.IsCancellationRequested
                 ? "it took too long"

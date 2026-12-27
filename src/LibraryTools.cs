@@ -31,6 +31,8 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
     /** Where a saved file goes: the person's disk at home, a link on the hosted server. */
     private readonly IFileSink _files = files ?? LocalFiles.Instance;
 
+    private static string ItemCount(int count) => count == 1 ? "1 item" : $"{count} items";
+
     [McpServerTool(Name = "list_libraries", ReadOnly = true), Description(
         "The person's libraries: each with its id, how many items it holds and how many of them are gone from the catalogue.")]
     public Task<string> ListLibraries() => Replies.WithToken(tokens, async token =>
@@ -38,7 +40,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         var libraries = await api.ListLibraries(token);
         if (libraries.Count == 0) return "No libraries yet - create_library makes one.";
         return string.Join("\n", libraries.Select(l =>
-            $"{l.Name} [id {l.Id}]{(l.Shared ? $" (shared, {l.Role})" : "")} - {l.ItemCount} items ({l.MissingCount} gone from the catalogue), updated "
+            $"{l.Name} [id {l.Id}]{(l.Shared ? $" (shared, {l.Role})" : "")} - {ItemCount(l.ItemCount)} ({l.MissingCount} gone from the catalogue), updated "
             + l.UpdatedAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
     });
 
@@ -66,14 +68,15 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             if (refused != null) return refused;
             if (!force)
             {
+                var storedName = StoredName(name) ?? "My library";
                 var same = (await api.ListLibraries(token)).FirstOrDefault(l =>
-                    string.Equals(l.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
+                    string.Equals(l.Name.Trim(), storedName, StringComparison.OrdinalIgnoreCase));
                 if (same != null)
                     return $"ERROR: you already have a library named '{same.Name}' [id {same.Id}] - add_to_library adds to it; "
                            + "force=true makes a second one";
             }
             var library = await api.CreateLibrary(name, entries, token);
-            var reply = new StringBuilder($"Created '{library.Name}' [id {library.Id}] with {library.Items.Count} items.");
+            var reply = new StringBuilder($"Created '{library.Name}' [id {library.Id}] with {ItemCount(library.Items.Count)}.");
             var notes = InsertsWithNoTool(library).ToList();
             foreach (var note in notes) reply.AppendLine().Append("  NOTE: " + note);
             if (notes.Count > 0) reply.AppendLine();
@@ -105,8 +108,8 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             var before = await api.GetLibrary(lid, token);
             if (before == null) return NoLibrary(lid);
             if (OnlyToRead(before)) return ReadNotChange;
-            var after = await api.AddToLibrary(lid, entries, token);
-            var reply = new StringBuilder($"'{after.Name}' [id {after.Id}] now holds {after.Items.Count} items (was {before.Items.Count}).");
+            var after = await api.AddToLibrary(lid, entries, token, before.Revision);
+            var reply = new StringBuilder($"'{after.Name}' [id {after.Id}] now holds {ItemCount(after.Items.Count)} (was {before.Items.Count}).");
             foreach (var item in after.Items.Where(i => i.Assembly != null).TakeLast(built.Count))
                 reply.AppendLine().Append("  " + Assembly(item));
             foreach (var note in notes.Concat(InsertsWithNoTool(after)))
@@ -271,7 +274,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
             var before = await api.GetLibrary(lid, token);
             if (before == null) return NoLibrary(lid);
             if (OnlyToRead(before)) return ReadNotChange;
-            var after = await api.RemoveFromLibrary(lid, entries, token);
+            var after = await api.RemoveFromLibrary(lid, entries, token, before.Revision);
             // what was named but not there: a remove that found nothing said nothing, and read as done (final review).
             // The site has the last word: a tap named without its pitch is the coarse one to it, and a fine one stays.
             int Held(Library shelf, LibraryEntry entry) => shelf.Items.Count(item => Holds(item, entry));
@@ -504,6 +507,14 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         return null;
     }
 
+    /** KitNames.libraryName and CustomSpec.checked discard ASCII controls and keep at most 80 characters. */
+    private static string? StoredName(string? name)
+    {
+        if (name == null) return null;
+        var clean = new string(name.Where(c => c >= ' ' && c != 127).ToArray()).Trim(' ');
+        return clean.Length == 0 ? null : clean[..Math.Min(80, clean.Length)].TrimEnd(' ');
+    }
+
     /** Match a custom tool by family, diameter, length and any optional fields supplied for removal. */
     private static bool Holds(LibraryItem item, LibraryEntry named)
     {
@@ -511,12 +522,20 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
         if (named.Component != null) return item.Component == named.Component;
         if (named.Custom is not { } n || item.Custom is not { } s) return false;
         return n.Family == s.Family && n.DiameterMm == s.DiameterMm && n.LengthMm == s.LengthMm
-               && (n.Name == null || n.Name == s.Name)
+               && (StoredName(n.Name) is not { } name || name == s.Name)
                && (n.ShankDiameterMm == null || n.ShankDiameterMm == s.ShankDiameterMm)
-               && (n.CornerRadiusMm == null || n.CornerRadiusMm == s.CornerRadiusMm)
-               && (n.AngleDeg == null || n.AngleDeg == s.AngleDeg)
+               && (n.CornerRadiusMm == null || n.CornerRadiusMm == (s.CornerRadiusMm ?? 0))
+               && (n.AngleDeg == null || n.AngleDeg == StoredAngle(s))
                && (n.PitchMm == null || n.PitchMm == s.PitchMm);
     }
+
+    /** The site compares an explicit angle with CustomSpec.angle(), even when it stored no angleDeg. */
+    private static double? StoredAngle(CustomTool tool) => tool.AngleDeg ?? (tool.Family switch
+    {
+        "drill" => 118d,
+        "spot" or "center" or "countersink" or "chamfer" => 90d,
+        _ => (double?)null
+    });
 
     /** What on the shelf may have been meant by a name that took nothing out, so that the next call can name it. */
     private static string Near(Library library, LibraryEntry named)
@@ -601,7 +620,7 @@ public class LibraryTools(IToolsApi api, TokenProvider tokens, IFileSink? files 
 
     private static string Contents(Library library)
     {
-        var reply = new StringBuilder($"'{library.Name}' [id {library.Id}]{(library.Shared ? $" (shared, {library.Role})" : "")} holds {library.Items.Count} items:");
+        var reply = new StringBuilder($"'{library.Name}' [id {library.Id}]{(library.Shared ? $" (shared, {library.Role})" : "")} holds {ItemCount(library.Items.Count)}:");
         foreach (var item in library.Items)
         {
             reply.AppendLine();

@@ -135,11 +135,12 @@ public sealed class DownloadStore
         }
         try
         {
+            // Mark this directory before streaming so a restart can identify an abandoned transfer.
+            File.WriteAllText(Path.Combine(dir, OwnerFile), owner);
             var path = Path.Combine(dir, NameOf(package.FileName));
             await package.WriteAsync(path + Part, capacity);
             lock (_gate)
             {
-                File.WriteAllText(Path.Combine(dir, OwnerFile), owner);
                 File.WriteAllText(Path.Combine(dir, ExpiresFile),
                     (_now() + Lifetime).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
                 File.Move(path + Part, path);
@@ -195,16 +196,21 @@ public sealed class DownloadStore
         }
     }
 
-    /** Removes what has expired (and anything that is not a link); returns how many links went. */
+    /** A directory can have a GUID for a name and still belong to another application. */
+    private IEnumerable<string> LinkDirectories() =>
+        Directory.GetDirectories(_root).Where(dir => IsId(Path.GetFileName(dir))
+            && (_pending.ContainsKey(dir) || File.Exists(Path.Combine(dir, OwnerFile))));
+
+    /** Removes expired and abandoned links; returns how many links went. */
     public int Purge()
     {
         lock (_gate)
         {
             if (!Directory.Exists(_root)) return 0;
             var removed = 0;
-            foreach (var dir in Directory.GetDirectories(_root))
+            foreach (var dir in LinkDirectories())
             {
-                if (_pending.ContainsKey(dir) || IsId(Path.GetFileName(dir)) && !Expired(dir)) continue;
+                if (_pending.ContainsKey(dir) || !Expired(dir)) continue;
                 try
                 {
                     Directory.Delete(dir, true);
@@ -220,7 +226,7 @@ public sealed class DownloadStore
     private List<(string Owner, long Size)> Live() =>
         !Directory.Exists(_root)
             ? new()
-            : Directory.GetDirectories(_root)
+            : LinkDirectories()
                 .Select(dir => _pending.TryGetValue(dir, out var reservation) ? reservation : (Owner: ReadText(Path.Combine(dir, OwnerFile)) ?? "",
                     Size: Directory.GetFiles(dir).Where(f => !IsOwn(f)).Sum(f => new FileInfo(f).Length)))
                 .ToList();

@@ -199,6 +199,58 @@ public class LibraryToolsTests : IDisposable
         Assert.StartsWith("Removed 1.", reply);
     }
 
+    [Theory]
+    [InlineData(true, 0L)]
+    [InlineData(false, 4294967296L)]
+    public async Task EditsCarryTheRevisionReadBeforeTheChangeAndNeverRetryAConflict(bool add, long revision)
+    {
+        var shelf = Lib(G("shelf"), "Shared", Item(G("old"), "Old", true)) with { Shared = true, Revision = revision };
+        string path = $"/api/me/libraries/{shelf.Id}";
+        var stub = new StubHandler()
+            .OnJson("GET", path, JsonSerializer.Serialize(shelf))
+            .On("POST", path + (add ? "/items" : "/items/remove"), HttpStatusCode.Conflict, """{"message":"This library changed."}""");
+        var tools = new LibraryTools(StubHandler.Api(stub), new FakeTokens());
+        var reply = add ? await tools.AddToLibrary(shelf.Id, [G("new")]) : await tools.RemoveFromLibrary(shelf.Id, [G("old")]);
+
+        Assert.Equal("ERROR: This library changed.", reply);
+        Assert.Equal(2, stub.Requests.Count);
+        using var request = JsonDocument.Parse(stub.Requests[1].Body!);
+        Assert.Equal(revision, request.RootElement.GetProperty("expectedRevision").GetInt64());
+    }
+
+    [Theory]
+    [InlineData("drill", 118)]
+    [InlineData("spot", 90)]
+    [InlineData("center", 90)]
+    [InlineData("countersink", 90)]
+    [InlineData("chamfer", 90)]
+    public async Task AnExplicitUsualAngleMatchesAToolSavedWithoutAnAngle(string family, double angle)
+    {
+        var stored = new CustomTool(family, 10, 70);
+        var before = Lib(G("shelf"), "Kept", new LibraryItem(null, null, null, true, family, "Custom", 10, 70, stored));
+        var hit = await RemovalWithResponses(before, before with { Items = [] })
+            .RemoveFromLibrary(before.Id, customTools: [new CustomToolInput(family, 10, 70, AngleDeg: angle)]);
+
+        Assert.StartsWith("Removed 1.", hit);
+        Assert.DoesNotContain("Not in the library", hit);
+    }
+
+    [Fact]
+    public async Task ZeroRadiusMatchesOnlyTheSquareEndMillEvenWhenTheRadiusWasOmittedOnSave()
+    {
+        var tool = new CustomTool("endmill", 10, 70, Name: "Mill");
+        var square = new LibraryItem(null, null, null, true, "endmill", "Custom", 10, 70, tool);
+        var rounded = square with { Custom = tool with { CornerRadiusMm = 1 } };
+        var before = Lib(G("shelf"), "Kept", square, rounded);
+        var after = before with { Items = [rounded] };
+        var named = new CustomToolInput("endmill", 10, 70, Name: " Mill ", CornerRadiusMm: 0);
+
+        var hit = await RemovalWithResponses(before, after).RemoveFromLibrary(before.Id, customTools: [named]);
+        Assert.Contains("holds 1 item:", hit);
+        Assert.StartsWith("Removed 1.", hit);
+        Assert.DoesNotContain("Not in the library", hit);
+    }
+
     /** A second "Turning" beside the first is a duplicate the person did not ask for. */
     [Fact]
     public async Task ShelfGtcUsesDistinctAvailableAssemblyPartsAndReportsSkippedEntries()
@@ -333,6 +385,18 @@ public class LibraryToolsTests : IDisposable
         Assert.Equal("ERROR: The saved assemblies have no available catalogue components. Left out: 2 loose components, which are "
                      + "in no assembly (build_gtc_package packs components by id).", await Tools().ExportShelfGtc(G("shelf"), _folder));
         Assert.False(_api.Called(nameof(IToolsApi.BuildGtcPackage)));
+    }
+
+    [Fact]
+    public async Task DuplicateChecksUseTheNameTheSiteWillStore()
+    {
+        string longName = new('X', 80);
+        foreach (var (stored, supplied) in new[] { ("My library", " "), ("Turning", " Turn\ting "), (longName, longName + " extra") })
+        {
+            _api.Libraries[G("L9")] = Lib(G("L9"), stored);
+            Assert.StartsWith("ERROR: you already have a library", await Tools().CreateLibrary(supplied));
+        }
+        Assert.False(_api.Called(nameof(IToolsApi.CreateLibrary)));
     }
 
     [Fact]

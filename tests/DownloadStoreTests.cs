@@ -95,6 +95,22 @@ public sealed class DownloadStoreTests : IDisposable
         Assert.Equal(0, Kept());
     }
 
+    [Theory]
+    [InlineData("backups")]
+    [InlineData("0123456789abcdef0123456789abcdef")]
+    public void TheSweepAndQuotasIgnoreFoldersOutsideTheStore(string name)
+    {
+        var store = new DownloadStore(_root, () => _now, 1, 1, 1);
+        var folder = Directory.CreateDirectory(Path.Combine(_root, name));
+        var other = Path.Combine(folder.FullName, "latest.zip");
+        File.WriteAllBytes(other, [1, 2]);
+
+        Assert.Equal(0, store.Purge());
+        var id = store.Keep(new DownloadedFile("Mills.mKit", [1]), "user:anna");
+        Assert.NotNull(store.Find(id));
+        Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(other));
+    }
+
     [Fact]
     public void ALinkLivesAnHour()
     {

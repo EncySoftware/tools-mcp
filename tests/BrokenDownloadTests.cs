@@ -63,6 +63,60 @@ public sealed class BrokenDownloadTests : IDisposable
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.OK, "text/html", "<html>Under maintenance</html>")]
+    [InlineData(HttpStatusCode.OK, "application/octet-stream", "")]
+    [InlineData(HttpStatusCode.NoContent, "application/octet-stream", "")]
+    [InlineData(HttpStatusCode.PartialContent, "application/octet-stream", "first bytes")]
+    public async Task APageOrAnIncompleteFileIsNotSavedAsAKit(HttpStatusCode status, string type, string body)
+    {
+        var stub = new StubHandler().On("POST", "/api/pull", status, body, contentType: type);
+        var tools = new BuildTools(StubHandler.Api(stub), new FakeTokens());
+        string reply = await tools.BuildKit("Mills", [G("c1")], folder: _folder);
+
+        Assert.StartsWith("ERROR:", reply);
+        Assert.False(Directory.Exists(_folder));
+    }
+
+    private sealed class WaitingBody() : MemoryStream(new byte[1])
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            Started.TrySetResult();
+            await Resume.Task.WaitAsync(token);
+            return await base.ReadAsync(buffer, token);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellingAfterTheHeadersStopsReadingAndLeavesNoFile(bool gtc)
+    {
+        using var source = new WaitingBody();
+        using var call = new CancellationTokenSource();
+        var stub = new StubHandler().OnContent("POST", gtc ? "/api/pull/gtc" : "/api/pull", () => new StreamContent(source));
+        var tools = new BuildTools(StubHandler.Api(stub), new FakeTokens());
+        var writing = gtc
+            ? tools.BuildGtcPackage("Mills", [G("c1")], folder: _folder, cancellationToken: call.Token)
+            : tools.BuildKit("Mills", [G("c1")], folder: _folder, cancellationToken: call.Token);
+        try
+        {
+            await source.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await call.CancelAsync();
+            Assert.StartsWith("ERROR:", await writing.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Empty(Directory.Exists(_folder) ? Directory.GetFiles(_folder) : []);
+        }
+        finally
+        {
+            source.Resume.TrySetResult();
+            await writing;
+        }
+    }
+
+    [Theory]
     [InlineData(true, "The response ended prematurely")]
     [InlineData(false, "no data came for")]
     public async Task ABrokenDownloadIsNotBlamedOnTheDiskAndLeavesNoFile(bool hangsUp, string reason)

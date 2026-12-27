@@ -294,7 +294,7 @@ internal sealed class FakeToolsApi : IToolsApi
     /** What the last add_to_library sent, as it was sent. */
     public IReadOnlyList<LibraryEntry>? LastAdded { get; private set; }
 
-    public Task<Library> AddToLibrary(string id, IReadOnlyList<LibraryEntry> items, string token)
+    public Task<Library> AddToLibrary(string id, IReadOnlyList<LibraryEntry> items, string token, long? expectedRevision = null)
     {
         Saw(nameof(AddToLibrary), token);
         LastAdded = items;
@@ -305,7 +305,7 @@ internal sealed class FakeToolsApi : IToolsApi
         return Task.FromResult(Libraries[id] = library with { Items = kept });
     }
 
-    public Task<Library> RemoveFromLibrary(string id, IReadOnlyList<LibraryEntry> items, string token)
+    public Task<Library> RemoveFromLibrary(string id, IReadOnlyList<LibraryEntry> items, string token, long? expectedRevision = null)
     {
         Saw(nameof(RemoveFromLibrary), token);
         var library = Changeable(id);
