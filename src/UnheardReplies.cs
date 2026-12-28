@@ -18,7 +18,7 @@ internal sealed class UnheardReplies(TimeProvider? clock = null)
     /** Their reply says what happened and cannot be asked for again: every write into the open project, and the simulation. */
     internal static readonly HashSet<string> Commands =
     [
-        "import_project_gtc", "install_shelf_in_project", "apply_operation_cutting", "assign_installed_operation_tool",
+        "import_project_gtc", "register_ency_library", "copy_kit_with_connector", "install_shelf_in_project", "apply_operation_cutting", "assign_installed_operation_tool",
         "assign_operation_mill", "assign_operation_drill", "apply_project_tool_changes", Simulation,
     ];
 

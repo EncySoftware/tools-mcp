@@ -19,7 +19,9 @@ public sealed partial class LocalEncyTools
     [McpServerTool(Name="simulate_project_tool_assemblies"), Description(
         "Copy a saved ENCY project or an explicitly provided snapshot and simulate in an isolated console. Optional changes and previewId replay a verified plan ONLY on the copy. Other unsaved edits are excluded. " +
         "Clears cached results only in the copy, recalculates all toolpaths, runs ENCY's fast simulation and reports its error flags per operation. " +
-        "Holder and machine collisions are NOT checked: ENCY's API simulates only fast, which skips them. Optional operationIds limits the report, not the simulation. " +
+        "Where supported, startMinutes is the operation start on the simulation timeline. collisionEvents covers the entire run, with up to 32 pairs of bodies and node indices. " +
+        "holderChecks and machineChecks are settings. Only collisionsChecked confirms ENCY's criterion, which can mean only holder checks on an abstract machine. " +
+        "Fast simulation runs operations separately. A run with no reported errors does not guarantee clearance. Optional operationIds limits operation rows only. " +
         "Can take minutes and gives up after 12. Does not save, simulate or modify the original project. One simulation at a time. " +
         "For the run it changes ENCY's own simulation parameters (collision detection and stops), then puts the person's back or names them in the reply. " +
         "What an earlier run that was stopped has left changed it puts back too; tell the person what the reply names in simulationParameters.")]

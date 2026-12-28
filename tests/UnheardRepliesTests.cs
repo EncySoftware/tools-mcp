@@ -30,7 +30,7 @@ public class UnheardRepliesTests
         var writes = typeof(ServeCommand).Assembly.GetTypes().SelectMany(t => t.GetMethods())
             .Where(m => m.GetCustomAttribute<DescriptionAttribute>()?.Description.EndsWith(LiveProjectChangeTools.Asks) == true)
             .Select(m => m.GetCustomAttribute<McpServerToolAttribute>()!.Name!).ToList();
-        Assert.Equal(7, writes.Count);
+        Assert.Equal(9, writes.Count);
         Assert.Equal(writes.Append("simulate_project_tool_assemblies").Order(), UnheardReplies.Commands.Order());
     }
 

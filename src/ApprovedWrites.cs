@@ -12,6 +12,7 @@ internal sealed record PlannedWrite(string? OperationId, string Name, string Sta
 {
     /// <summary>The operation's speed, feed and coolant as they are now, where the change overwrites them.</summary>
     internal OperationSpeeds? Speeds { get; init; }
+    internal bool LibraryChange { get; init; }
 
     internal ChangeOutcome Outcome(string status, string? detail = null) => OperationId == null
         ? new(null, status, detail) { Package = Name } : new(OperationId, status, detail) { Operation = Name };

@@ -23,7 +23,7 @@ internal static partial class EncyIpc
     }
 
     internal static bool Writes(string[] args) =>
-        args[0] is "import" or "cutting" or "machine-assign" or "mill-assign" or "drill-assign" || args is ["tool-plan", _, "apply"];
+        args[0] is "import" or "kit-register" or "kit-copy" or "cutting" or "machine-assign" or "mill-assign" or "drill-assign" || args is ["tool-plan", _, "apply"];
 
     internal static int WriteCommand(string[] args, int pid, Handle app, Handle project, AssemblyLoadContext runtime, WorkerDesk desk)
     {
@@ -72,6 +72,9 @@ internal static partial class EncyIpc
         Func<string, string?> units) =>
         args[0] switch
         {
+            "kit-register" => RegisterKit(args, app, path, words),
+            "kit-copy" => CopyKit(args, app, path, words,
+                JsonSerializer.Deserialize<KitEdit>(input, AuditOutput.Json) ?? throw new ArgumentException("Missing kit edit.")),
             "import" => PackageWrite(args, app, project, path, words, input == LocalEncyTools.FromShelf),
             "cutting" => CuttingWrite(args, app, project, runtime, path, words, units, input.Length == 0 ? null : JsonSerializer.Deserialize<CuttingSource>(input, AuditOutput.Json)),
             "machine-assign" => InstalledToolWrite(args, app, project, runtime, path, words, units),

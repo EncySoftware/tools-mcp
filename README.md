@@ -8,6 +8,11 @@ person's account, checks what fits what, and puts the tools into a library in th
 that library through the Tools catalogue extension. It is the tools.encycam.com counterpart of
 [dmc-mcp](https://github.com/EncySoftware/dmc-mcp).
 
+Version 0.15.0 adds four local commands for ENCY component libraries and `.mKit` files.
+The simulation report includes operation start times and collision events on builds that provide them.
+Use `list_ency_libraries` to see which kit features your installation supports.
+Registration and saving an edited copy require local approval.
+
 Version 0.14.1 checks for concurrent edits when adding or removing items on a shelf, on servers that support this check.
 It also corrects the count of removed custom tools and stops a cancelled build or export while the file is downloading.
 
@@ -114,6 +119,8 @@ where a row says so.
 
 | Tool | What it does |
 |---|---|
+| `list_ency_libraries` | List this ENCY instance's registered component libraries, paths and available kit APIs. Includes disabled entries. Use `offset` and `size` to page through the results. |
+| `inspect_ency_kit` | Read a local `.mKit` file by absolute path. Pass `componentId` for connector codes, XYZ axes, translations in mm and origin fractions. The disk snapshot excludes unsaved edits. Omit `kitPath` for the current machine. If its file is missing, supported builds preview a kit from the schema in memory and discard it without saving. |
 | `list_project_tools` | Read a running ENCY project's actual magazines, positions and tool captions. With multiple instances specify the process ID. |
 | `list_tool_operations` | Find operation names and IDs by magazine and tool position. |
 | `get_drilling_operation` | Read the selected ENCY drilling cycle, hole dimensions and workpiece material when set. Supply the project's displayed units. |
@@ -126,7 +133,7 @@ where a row says so.
 | `remember_project_tool_answers` | Save or forget shop-supplied dimensions by operation ID on this computer. A change of the saved project or job geometry invalidates those answers. |
 | `export_project_setup_sheet` | Save the open project's tooling setup sheet as a CSV for the operator. |
 | `preview_project_tool_changes` | Preview replacements by installed tool ID and identity for each operation. Use the preview ID to simulate the proposed changes on a copy. |
-| `simulate_project_tool_assemblies` | Recalculate and fast-simulate a temporary copy of the saved project, or of a snapshot you name, and report ENCY's error flags for each operation. Holder and machine collisions are not checked: ENCY's API simulates only fast. Provide changes and previewId to simulate a proposed plan on its saved baseline. The result identifies the checked file by SHA-256. Gives up after 12 minutes, and runs one simulation at a time. For the run ENCY's own simulation parameters (collision detection and stops) are changed; the person's are put back or named in the reply, also those that an earlier run left changed when it was stopped. The open project is untouched. |
+| `simulate_project_tool_assemblies` | Recalculate and fast-simulate a temporary copy of the saved project, or of a snapshot you name, and report ENCY's error flags for each operation. On newer ENCY builds the report includes operation start times in minutes, recalculation flags, stop reason and up to 32 collision examples across the run. Check `collisionEvents.status` and each operation's `collisionsChecked`. Older versions can report settings without confirming the checks. ENCY can check only the holder on an abstract machine. A clean report does not guarantee clearance. Provide changes and previewId to simulate a proposed plan on its saved baseline. The result identifies the checked file by SHA-256. Gives up after 12 minutes, and runs one simulation at a time. For the run ENCY's own simulation parameters (collision detection and stops) are changed; the person's are put back or named in the reply, also those that an earlier run left changed when it was stopped. The open project is untouched. |
 
 ### Change the open ENCY project
 
@@ -155,6 +162,8 @@ None of them saves the project: save it in ENCY to keep the changes.
 
 | Tool | What it does |
 |---|---|
+| `register_ency_library` | Register a local `.mKit` as a personal component library once. ENCY keeps its path. Keep the file in place. |
+| `copy_kit_with_connector` | Save an edited copy to a new local `.mKit` path. Specify a component ID and omit `socketId` for the plug. Supply one of `matrix` (right-handed unit vectors `xAxis`, `yAxis`, `zAxis` and `translationMm`) or `origin` (three fractions, each 0, 0.5 or 1). The copy is reopened and checked before it is delivered. The original, registered libraries and the project stay unchanged. |
 | `install_shelf_in_project` | Install a saved shelf directly, returning magazine positions and the actual adapters from cutter to machine. Needs the sign-in. |
 | `import_project_gtc` | Import a GTC zip (absolute path) into the indicated open project. Pass the PID and project path from `list_project_tools`. Reports the created library, actual slots and skipped tools. |
 | `assign_installed_operation_tool` | Assign an existing project tool or magazine node, without importing it again. Rechecks the project, operation, tool identity and that the tool still has the size asked for. |
@@ -162,6 +171,10 @@ None of them saves the project: save it in ENCY to keep the changes.
 | `assign_operation_mill` | The same for an end mill or saved assembly and the selected milling operation. Needs the sign-in. |
 | `apply_operation_cutting` | Apply a speed and feed from a numbered article condition to a specific operation in the open project. Select the endpoint, units and project measurement system. The preview (`previewOnly=true`) always runs. Needs the sign-in. |
 | `apply_project_tool_changes` | Assign the replacements of a preview, all in one go; it is listed only with the setting above. One window shows every before/after pair. Each assignment is checked again before it is made. The first failure stops the rest; changes already made stay in the open project. Where ENCY overwrites the speed, feed and coolant of an operation, the reply gives the old ones and the new ones; if the old ones cannot be read, nobody is asked and nothing is changed. |
+
+Kit registration and connector editing require the corresponding APIs in the running ENCY installation.
+Use `list_ency_libraries` to check availability and get the process ID and project path for confirmation.
+The kit file and its contents are independent of the project's units.
 
 ## What it looks like
 

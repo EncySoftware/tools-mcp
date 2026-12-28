@@ -128,7 +128,7 @@ public class ProjectToolChangePlanTests
 
     [Fact] public void SimulationNeverReportsAStaleUnverifiedOrIncompleteResultAsClear() {
         var e=new SimulationEvidence(true,true,true,true,true,true,true,[]);
-        // ENCY's API simulates only fast, and fast simulation does not check holder or machine collisions
+        // The switches and a simulated flag from an older IPC version do not confirm a collision check.
         Assert.Equal("noErrorsReportedCollisionsUnchecked",e.Status);
         Assert.False(e.CollisionsChecked);
         Assert.Equal("errorsDetected",(e with {Errors=["Holder"]}).Status);
@@ -136,6 +136,15 @@ public class ProjectToolChangePlanTests
         Assert.Equal("unverified",(e with {CachedToolpathCleared=false}).Status);
         Assert.Equal("unverified",(e with {AssemblyVerified=false}).Status);
         Assert.Equal("unverified",(e with {MachineChecks=false}).Status);
+        var fresh = e with { SimulationMarksReset = true, RunFinished = true, RequiresRecalculation = false };
+        Assert.True(fresh.CollisionsChecked);
+        Assert.Equal("noErrorsReported", fresh.Status);
+        Assert.False((fresh with { SimulationMarksReset = false }).CollisionsChecked);
+        Assert.False((fresh with { RunFinished = false }).CollisionsChecked);
+        Assert.False((fresh with { RequiresRecalculation = null }).CollisionsChecked);
+        Assert.False((fresh with { RequiresRecalculation = true }).CollisionsChecked);
+        Assert.False((fresh with { CachedSimulationCleared = false }).CollisionsChecked);
+        Assert.Equal("errorsDetected", (fresh with { AssemblyVerified = false, Errors = ["Collision"] }).Status);
     }
 
     [Fact] public void ThePreviewSaysWhatEncyChangesBesidesTheTool() {

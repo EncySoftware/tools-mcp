@@ -18,6 +18,8 @@ public class LiveWriteSwitchTests
             const string op = "0f8fad5b-d9cb-469f-a165-70867728950e";
             var replies = new[]
             {
+                await tools.RegisterEncyLibrary(1, "C:/p.stcp", "C:/kit.mKit"),
+                await tools.CopyKitWithConnector(1, "C:/p.stcp", "C:/kit.mKit", "C:/copy.mKit", "tool"),
                 await tools.ImportProjectGtc(1, "C:/p.stcp", "C:/kit.zip"),
                 await tools.InstallShelfInProject(op, 1, "C:/p.stcp"),
                 await tools.AssignInstalledOperationTool(1, "C:/p.stcp", op, "T1", "id", "metric", "tip", 8, 20),

@@ -180,9 +180,9 @@ public sealed class CallArgumentsTests
         {
             "add_to_library", "apply_operation_cutting", "apply_project_tool_changes", "assign_installed_operation_tool",
             "assign_operation_drill", "assign_operation_mill", "build_custom_tool", "build_gtc_package", "build_kit",
-            "create_assembly", "create_library", "delete_library", "download_kit", "export_assembly", "export_library",
+            "copy_kit_with_connector", "create_assembly", "create_library", "delete_library", "download_kit", "export_assembly", "export_library",
             "export_project_setup_sheet", "export_shelf_gtc", "export_tool_list", "import_project_gtc", "install_shelf_in_project",
-            "remember_project_tool_answers", "remove_from_library", "rename_library", "save_component_file",
+            "register_ency_library", "remember_project_tool_answers", "remove_from_library", "rename_library", "save_component_file",
             "save_personal_cutting_setting", "simulate_project_tool_assemblies", "update_assembly",
         }, changing.Order(StringComparer.Ordinal));
         // so no write into the open project runs with such a name, and no reply kept after a cancel is one of such a call

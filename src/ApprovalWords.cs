@@ -84,8 +84,11 @@ internal sealed class ApprovalWords(bool russian)
     internal ApprovalText Window(string projectPath, IReadOnlyList<PlannedWrite> rows, string? effects = null, string? claimed = null)
     {
         string minutes = LiveBatchWorker.OperatorLimit.TotalMinutes.ToString("0", CultureInfo.InvariantCulture);
+        bool library = rows.Count == 1 && rows[0].LibraryChange;
         var body = new StringBuilder()
-            .AppendLine(Say("An AI agent asks to change the project open in ENCY.", "ИИ-агент просит изменить проект, открытый в ENCY."))
+            .AppendLine(library
+                ? Say("An AI agent requests an ENCY library action.", "ИИ-агент запрашивает действие с библиотекой ENCY.")
+                : Say("An AI agent asks to change the project open in ENCY.", "ИИ-агент просит изменить проект, открытый в ENCY."))
             .AppendLine().AppendLine(Say("Project: ", "Проект: ") + Name(projectPath));
         if (claimed != null)
             body.AppendLine(Say($"Units: the agent says that the project is in {(claimed == "imperial" ? "inches" : "millimetres")}. ENCY did not confirm it. "
@@ -95,12 +98,31 @@ internal sealed class ApprovalWords(bool russian)
         body.AppendLine();
         foreach (var row in rows) body.AppendLine(row.Text).AppendLine();
         if (effects != null) body.AppendLine(effects).AppendLine();
-        body.AppendLine(Say("If something fails, the changes already made stay in the open project. The project is not saved to disk.",
+        body.AppendLine(library ? Say("The open project stays unchanged.", "Открытый проект не изменится.")
+            : Say("If something fails, the changes already made stay in the open project. The project is not saved to disk.",
                 "При ошибке уже сделанные изменения останутся в открытом проекте. На диск проект не сохраняется."))
             .Append(Say($"Without an answer this window closes in {minutes} minutes and nothing is changed.",
                 $"Без ответа окно закроется через {minutes} минут, и ничего не изменится."));
         return new(Say("ENCY · Confirm changes", "ENCY · Подтверждение изменений") + $" ({rows.Count})", body.ToString().ReplaceLineEndings(),
             Say("Apply", "Применить"), Say("Cancel", "Отмена"));
+    }
+
+    internal string RegisterKit(string file) => Say(
+        $"Register this file as a personal library in ENCY?\n{file}\nKeep the file at this location after registration.",
+        $"Подключить файл как личную библиотеку ENCY?\n{file}\nПосле подключения файл должен оставаться по этому пути.");
+
+    internal string CopyKit(string source, string destination, string name, KitEdit edit, KitPlacement before)
+    {
+        static string Values(double[] v) => "(" + string.Join(", ", v.Select(n => n.ToString("R", CultureInfo.InvariantCulture))) + ")";
+        string Matrix(KitMatrix m) => $"X {Values(m.XAxis)}  Y {Values(m.YAxis)}  Z {Values(m.ZAxis)}\n" +
+            Say("Translation (mm) ", "Смещение (мм) ") + Values(m.TranslationMm);
+        return string.Join('\n', Say("Save a new kit with one connector changed?", "Сохранить новый комплект с изменённым соединением?"),
+            Say("Source file ", "Исходный файл ") + source, Say("New file ", "Новый файл ") + destination,
+            $"{Name(name)} ({Name(edit.ComponentId)})",
+            edit.SocketId == null ? Say("Plug", "Штекер") : Say("Socket ", "Гнездо ") + Name(edit.SocketId),
+            edit.Matrix == null ? Say("Origin fractions", "Положение начала в долях") : Say("Placement", "Расположение"),
+            Now(edit.Matrix == null ? Values(before.Origin) : Matrix(before.Matrix)),
+            New(edit.Matrix == null ? Values(edit.Origin!) : Matrix(edit.Matrix)));
     }
 
     private string Operation(string name, string id) => $"{Name(name)} ({id})";

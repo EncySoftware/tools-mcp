@@ -103,7 +103,13 @@ public sealed class SimulationSettingsTests : IDisposable
     {
         var seen = new Dictionary<string, Dictionary<string, bool>>();
         _copies.OnCall = (call, _) => { if (call is Calculation or Simulation) seen[call] = _copies.Saved; };
-        Assert.Equal("noErrorsReportedCollisionsUnchecked", (string?)Simulate()["assessment"]);
+        var result = Simulate();
+        Assert.Equal("noErrorsReportedCollisionsUnchecked", (string?)result["assessment"]);
+        Assert.Equal("unavailable", (string?)result["collisionEvents"]!["status"]);
+        Assert.Null(result["collisionEvents"]!["collisionCount"]);
+        var evidence = result["reportedOperations"]![0]!["evidence"]!;
+        Assert.False((bool)evidence["collisionsChecked"]!);
+        Assert.Null(evidence["startMinutes"]);
         Assert.Equal(Own(), seen[Calculation]); // the longer half needs none of them
         Assert.Equal(ForTheRun(), seen[Simulation]);
         Assert.Equal(Own(), _copies.Saved);

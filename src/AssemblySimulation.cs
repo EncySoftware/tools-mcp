@@ -20,11 +20,19 @@ internal sealed record SimulationRequest(string ProjectPath,string OperationUnit
 internal sealed record SimulationEvidence(bool CachedToolpathCleared,bool CachedSimulationCleared,bool Calculated,bool Simulated,
     bool AssemblyVerified,bool HolderChecks,bool MachineChecks, IReadOnlyList<string> Errors)
 {
-    /// <summary>ENCY's API simulates only fast, and its fast simulation does not compute holder or machine collisions.</summary>
-    public bool CollisionsChecked => false;
+    public bool? RequiresRecalculation { get; init; }
+    public bool SimulationMarksReset { get; init; }
+    public bool? RunFinished { get; init; }
+    public double? StartMinutes { get; init; }
+    private bool Fresh => CachedToolpathCleared && CachedSimulationCleared && AssemblyVerified && HolderChecks && MachineChecks;
 
-    public string Status => !CachedToolpathCleared || !CachedSimulationCleared || !AssemblyVerified || !HolderChecks || !MachineChecks
-        ? "unverified" : Errors.Count>0 ? "errorsDetected" : !Calculated || !Simulated ? "incomplete" : "noErrorsReportedCollisionsUnchecked";
+    // On the IPC generation with ResetSimulationStatus, GetSimulated confirms ENCY's own collision criterion.
+    // On an abstract machine that criterion only requires a holder check.
+    public bool CollisionsChecked => Fresh && Calculated && Simulated && SimulationMarksReset
+        && RequiresRecalculation == false && RunFinished == true;
+    public string Status => Errors.Count>0 ? "errorsDetected" : !Fresh || RequiresRecalculation == true || RunFinished == false ? "unverified"
+        : !Calculated || !Simulated ? "incomplete"
+        : CollisionsChecked ? "noErrorsReported" : "noErrorsReportedCollisionsUnchecked";
 }
 
 internal static partial class EncyIpc
@@ -128,27 +136,49 @@ internal static partial class EncyIpc
                 worker.Within(limits.Left,()=>tech.Call("CalculateAllOperationsToolpath",[true],callLimit),late);
                 settings.Keep(sim);
                 try {
-                    var rows=worker.Within(limits.Left,()=>{
-                        settings.Set(sim);
-                        bool holders=sim.Count("get_CheckHolderCollisions")!=0,machine=sim.Count("get_CheckMachineCollisions")!=0;
+                    var run=worker.Within(limits.Left,()=>{
                         var mode=worker.App.Type.GetMethod("SetMainWorkMode")!.GetParameters()[0].ParameterType;
                         worker.App.Call("SetMainWorkMode",[Enum.Parse(mode,"mwmSimulating")]);
-                        sim.Call("FastSimulateAllOperations",[],callLimit);
-                        return wanted.Select(id=>{
+                        settings.Set(sim);
+                        bool holders=sim.Count("get_CheckHolderCollisions")!=0,machine=sim.Count("get_CheckMachineCollisions")!=0;
+                        var hidden = OptionalFlag(sim, "get_CheckHiddenNodesCollisions");
+                        // ResetSimulationResults alone may keep marks on toolpath nodes. A fast run skips
+                        // already simulated operations. The newer root reset clears the marks on every child.
+                        bool reset = ResetSimulationMarks(tech);
+                        foreach (var id in wanted)
+                            cleared[id] = (cleared[id].Path, copied[id].Operation.Count("GetSimulated") == 0 && (reset || cleared[id].Sim));
+                        var events = new SimulationObserver().Run(worker.App, sim,
+                            () => sim.Call("FastSimulateAllOperations",[],callLimit));
+                        var results = wanted.Select(id=>{
                             var row=copied[id];var op=row.Operation;
                             var errors=new List<string>();
                             foreach(string category in new[]{"Holder","Collision","Rapid","Gouge","Plunge","Travel","Compensation","ToolOverload","TurnDirection"})
                                 if(op.Count("GetIs"+category+"Error")!=0) errors.Add(category);
                             if (op.Count("GetIsError")!=0 && errors.Count==0) errors.Add("unspecified");
-                            var evidence=new SimulationEvidence(cleared[id].Path,cleared[id].Sim,op.Count("GetCalculated")!=0,
-                                op.Count("GetSimulated")!=0,row.Tool!=null && !string.IsNullOrWhiteSpace(row.Tool.Identity),holders,machine,errors);
+                            if (events.Samples.Any(p => Guid.TryParse(p.OperationId, out var item) && item == id))
+                                errors.Add("CollisionEvent");
+                            bool calculated=op.Count("GetCalculated")!=0;
+                            bool? stale=OptionalFlag(op, "GetRequiresRecalculation");
+                            var evidence=new SimulationEvidence(cleared[id].Path,cleared[id].Sim,calculated,
+                                op.Count("GetSimulated")!=0,row.Tool!=null && !string.IsNullOrWhiteSpace(row.Tool.Identity),holders,machine,errors)
+                            {
+                                RequiresRecalculation=stale, SimulationMarksReset=reset,
+                                RunFinished=events.Status is "unavailable" or "registrationFailed" ? null : events.Finished,
+                                StartMinutes=calculated && stale != true ? StartMinutes(sim,op) : null
+                            };
                             return new {operationId=row.Id,operationName=row.Name,assignedTool=row.Tool,evidence};
                         }).ToList();
+                        return (rows:results,events,hidden);
                     },late);
-                    string assessment=rows.Any(r=>r.evidence.Status=="errorsDetected") ? "errorsDetected" :
+                    var rows=run.rows;
+                    string assessment=run.events.CollisionCount>0 || run.events.StopReason=="cssrError"
+                        || rows.Any(r=>r.evidence.Status=="errorsDetected") ? "errorsDetected" :
+                        run.events.Status is "stoppedEarly" or "incomplete" ? "verificationIncomplete" :
+                        rows.All(r=>r.evidence.Status=="noErrorsReported") ? "noErrorsReported" :
                         rows.All(r=>r.evidence.Status=="noErrorsReportedCollisionsUnchecked") ? "noErrorsReportedCollisionsUnchecked" : "verificationIncomplete";
                     reply=JsonSerializer.Serialize(new{status="complete",assessment,
-                        collisionCheck="notPerformed: ENCY's API simulates only fast, and fast simulation does not check holder or machine collisions",
+                        collisionCheck="holderChecks and machineChecks are settings. collisionsChecked requires a fresh completed run and ENCY's simulated status. On an abstract machine this may cover only the holder. Fast simulation runs operations separately. No reported errors is not a clearance guarantee.",
+                        hiddenNodeChecks=run.hidden, collisionEvents=run.events,
                         projectPath=path,source=request.SnapshotPath!=null?"providedSavedSnapshot":"savedProjectFile",
                         sourcePath=source,sourceFileSha256=sha,sourceHadUnsavedChanges=modified,
                         previewId=plan?.PreviewId,changesReplayedInCopy=plan?.Outcomes,otherUnsavedEditsIncluded=false,
@@ -161,6 +191,33 @@ internal static partial class EncyIpc
             try { if(scratch.Exists) scratch.Delete(true); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* the next simulation sweeps it */ }
         }
+    }
+
+    internal static bool ResetSimulationMarks(Handle tech)
+    {
+        if (tech.Type.GetMethod("get_RootOperation")?.ReturnType.GetMethod("ResetSimulationStatus") == null)
+            return false;
+        tech.Object("get_RootOperation").Call("ResetSimulationStatus", []);
+        return true;
+    }
+
+    private static bool? OptionalFlag(Handle target, string name)
+    {
+        if (target.Type.GetMethod(name) == null) return null;
+        try { return target.Call(name, []).Value as bool?; }
+        catch (Exception) { return null; }
+    }
+
+    // This is on SimulationCurrentTime's scale in minutes. Reading it never moves the simulation cursor.
+    internal static double? StartMinutes(Handle simulator, Handle operation)
+    {
+        if (simulator.Type.GetMethod("GetOperationStartTime") == null) return null;
+        try
+        {
+            return simulator.Call("GetOperationStartTime", [operation.Value]).Value is double time
+                && double.IsFinite(time) && time >= 0 ? time : null;
+        }
+        catch (Exception) { return null; }
     }
 
     /// <summary>Gives the operator's settings back whatever became of the copy that simulated. What cannot be put back now stays in the note.</summary>
