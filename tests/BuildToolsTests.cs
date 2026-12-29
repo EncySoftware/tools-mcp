@@ -136,6 +136,20 @@ public class BuildToolsTests : IDisposable
         Assert.Equal(new CustomTool("drill", 7.5, 60), _api.LastCustomTool);
     }
 
+    /** CAM-2510: a face mill says how it is held - bolted to an arbor by its bore, or by a shank - and the site builds it so. */
+    [Fact]
+    public async Task AFaceMillSaysHowItIsHeld()
+    {
+        await Tools().BuildCustomTool("facemill", 63, 40, mount: "arbor", boreMm: 27, folder: _folder);
+        Assert.Equal(new CustomTool("facemill", 63, 40, Mount: "arbor", BoreMm: 27), _api.LastCustomTool);
+
+        await Tools().BuildCustomTool("facemill", 63, 60, shankDiameterMm: 32, mount: "shank", folder: _folder);
+        Assert.Equal(new CustomTool("facemill", 63, 60, 32, Mount: "shank"), _api.LastCustomTool);
+
+        Assert.Equal(new CustomTool("facemill", 63, 40, Mount: "arbor", BoreMm: 22),
+            new CustomToolInput("facemill", 63, 40, Mount: "arbor", BoreMm: 22).ToCustomTool());
+    }
+
     /** The picks as GTC, for a system that reads it; what has no place in GTC is counted, not silently dropped. */
     [Fact]
     public async Task BuildGtcPackageSavesThePackageAndSaysWhatHadNoPlaceInIt()

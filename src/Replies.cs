@@ -95,7 +95,11 @@ internal static class Replies
         if (c.LengthMm is { } l) parts.Add("L " + Mm(l) + " mm");
         // SA-11 TS-04: an insert is no ENCY component of its own; picked with the holder it seats in, it gives the
         // holder its corner radius
-        parts.Add(c.Pullable ? "can go into a kit"
+        // an ENCY 2 row goes into a .db of its own library and nowhere else: no library on the site takes it (CAM-2510)
+        bool shelved = c.CanSaveToLibrary ?? c.EncyVersion != 2;
+        parts.Add(c.Pullable
+            ? c.EncyVersion == 2 ? "goes into a .db kit of its ENCY 2 library alone; no library or assembly takes it"
+                : shelved ? "can go into a kit" : "can go into a kit, but no library or assembly takes it"
             : c.Section.StartsWith("INS", StringComparison.OrdinalIgnoreCase)
                 ? "goes into a kit with its holder (pick both: the holder takes its corner radius)"
                 : "cannot go into a kit");

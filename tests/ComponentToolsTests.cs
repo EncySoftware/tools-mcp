@@ -281,6 +281,26 @@ public class ComponentToolsTests : IDisposable
         Assert.Contains("cannot go into a kit", Replies.Line(insert with { Section = "VENDOR" }));
     }
 
+    /**
+     * An ENCY 2 row goes into a .db of its own library and nowhere else: no library on the site takes it, and no assembly.
+     * The catalogue says so of each part; of an older server's answer its ENCY version tells.
+     */
+    [Fact]
+    public void AnEncy2RowSaysNoLibraryTakesIt()
+    {
+        var db = Holder(G("d1"), "DB-ONLY-MILL-63") with { EncyVersion = 2, CanSaveToLibrary = false, CanAssemble = false };
+        foreach (var row in new[] { db, db with { CanSaveToLibrary = null, CanAssemble = null } })
+        {
+            string line = Replies.Line(row);
+            Assert.Contains("goes into a .db kit of its ENCY 2 library alone", line);
+            Assert.DoesNotContain("can go into a kit", line);
+        }
+        var refused = Holder(G("d2"), "NO-SHELF-MILL") with { CanSaveToLibrary = false, CanAssemble = false };
+        Assert.Contains("can go into a kit, but no library or assembly takes it", Replies.Line(refused));
+        Assert.Contains("can go into a kit", Replies.Line(Holder(G("d3"), "R390") with { CanSaveToLibrary = true }));
+        Assert.DoesNotContain("library", Replies.Line(Holder(G("d3"), "R390") with { CanSaveToLibrary = true }));
+    }
+
     /** The site takes a chain of parts that all go into a kit where one exists: one that cannot is said, not hidden. */
     [Fact]
     public async Task AChainThroughAPartNoKitTakesIsSaidToBeOne()

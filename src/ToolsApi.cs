@@ -27,9 +27,11 @@ public record KitSummary(string Slug, string Name, string? Category, string Disc
 public record KitItem(string Section, string Name, string? Kind, double? DiameterMm, double? LengthMm, JsonObject? Params);
 public record KitDetail(string Slug, string Name, string? Category, string Discipline, int EncyVersion, string Format,
     string? Description, int ItemsTotal, IReadOnlyList<SectionCount> Sections, IReadOnlyList<KitItem> Items);
+/// <param name="CanSaveToLibrary">Whether a library on the site takes it; an older server says nothing.</param>
+/// <param name="CanAssemble">Whether it may be a part of an assembly, which a library keeps.</param>
 public record Component(string Id, string Name, string? Kind, string Section, double? DiameterMm, double? LengthMm,
     string KitSlug, string KitName, int EncyVersion, bool Pullable, bool Picture, bool Drawing, string? Holds, bool Model,
-    string? Maker);
+    string? Maker, bool? CanSaveToLibrary = null, bool? CanAssemble = null);
 public record ComponentsPage(long Total, int Page, int Size, IReadOnlyList<Component> Items);
 public record ComponentDetail(Component Component, JsonObject? Params);
 public record Compat(string? PlugKey, string? PlugLabel, IReadOnlyList<Component> PlugsInto, long PlugsIntoTotal,
@@ -44,8 +46,11 @@ public record SizeRange(double? Min, double? Max);
 public record FilterValues(IReadOnlyList<SectionCount> Classes, IReadOnlyList<SectionCount> Families,
     IReadOnlyList<SectionCount> Makers, IReadOnlyList<SectionCount> Coatings, IReadOnlyList<SectionCount> Coolant,
     SizeRange Diameters, IReadOnlyList<SectionCount> Shanks);
+/// <param name="Mount">A face mill's: arbor, bolted by its bore, or shank; the site reads one that says nothing as before.</param>
+/// <param name="BoreMm">A face mill's bore on its arbor; the standard one of its diameter when left out.</param>
 public record CustomTool(string Family, double DiameterMm, double LengthMm, double? ShankDiameterMm = null, string? Name = null,
-    double? CornerRadiusMm = null, double? AngleDeg = null, double? PitchMm = null);
+    double? CornerRadiusMm = null, double? AngleDeg = null, double? PitchMm = null, string? Mount = null,
+    double? BoreMm = null);
 /// <summary>
 /// A tool kept built, as it is saved: its parts from the machine down to the cutting edge, its T number, where it
 /// stands, the spindle it works on (MAIN or SUB) and its measured gauge length. Taken out by its id alone.

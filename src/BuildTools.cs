@@ -9,7 +9,8 @@ public record CustomToolInput(
     [property: Description("Cutting diameter, mm (0.1 to 100; a face mill to 400) - or give size or thread instead")]
     double? DiameterMm,
     [property: Description("Overall length, mm (1 to 400)")] double LengthMm,
-    [property: Description("Shank diameter, mm (0.1 to 100); the cutting diameter when left out")] double? ShankDiameterMm = null,
+    [property: Description("Shank diameter, mm (0.1 to 100); the cutting diameter when left out. A face mill on a shank needs it, one on an arbor has none")]
+    double? ShankDiameterMm = null,
     [property: Description("A name; by default the size and the family")] string? Name = null,
     [property: Description("Corner radius, mm: an endmill's, torus's or facemill's")] double? CornerRadiusMm = null,
     [property: Description("Included angle, degrees: a drill's point, a spot or center drill's, a countersink's or chamfer mill's")]
@@ -17,7 +18,9 @@ public record CustomToolInput(
     [property: Description("A tap's pitch, mm; a metric tap takes its coarse pitch when left out")] double? PitchMm = null,
     [property: Description("The diameter as a setup sheet writes it: 1/4in, 1/2\", #7, F, 6.8mm")] string? Size = null,
     [property: Description("A tap's thread, which gives its diameter and pitch: M10, M10x1.25, 1/4-20 UNC, #10-32")]
-    string? Thread = null)
+    string? Thread = null,
+    [property: Description(CustomToolInput.MountHelp)] string? Mount = null,
+    [property: Description(CustomToolInput.BoreHelp)] double? BoreMm = null)
 {
     /** The tool in millimetres: a size or a thread read into its diameter and pitch, the numbers given first. */
     public CustomTool ToCustomTool()
@@ -37,8 +40,15 @@ public record CustomToolInput(
         if (diameter is not { } d)
             throw new ArgumentException("give the tool's diameterMm, its size (1/4in, #7, F) or its thread (M10, 1/4-20 UNC)");
         return new CustomTool(Family, Math.Round(d, 3), LengthMm, ShankDiameterMm, Name, CornerRadiusMm, AngleDeg,
-            pitch is { } p ? Math.Round(p, 4) : null);
+            pitch is { } p ? Math.Round(p, 4) : null, string.IsNullOrWhiteSpace(Mount) ? null : Mount.Trim(), BoreMm);
     }
+
+    /** What a face mill's mount and bore are, the same in every tool that takes a custom tool. */
+    public const string MountHelp = "A face mill's mount: arbor - bolted to one by its bore - or shank, held by its " +
+        "shankDiameterMm. Left out, one no longer than 1.3 times its width is on an arbor, as the site has always read it";
+
+    public const string BoreHelp = "A face mill's bore on its arbor, mm; the standard one of its diameter when left out: " +
+        "16 up to Ø40, 22 for Ø50-63, 27 for Ø80, 32 for Ø100, 40 for Ø125-160, 60 above";
 }
 
 /// <summary>
@@ -160,13 +170,16 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
         [Description("drill, endmill, ball, torus (an end mill with a corner radius), facemill, spot, center, countersink, chamfer, tap, reamer")] string family,
         [Description("Cutting diameter, mm (0.1 to 100; a face mill to 400) - or give size or thread")] double? diameterMm = null,
         [Description("Overall length, mm (1 to 400)")] double? lengthMm = null,
-        [Description("Shank diameter, mm (0.1 to 100); the cutting diameter when left out")] double? shankDiameterMm = null,
+        [Description("Shank diameter, mm (0.1 to 100); the cutting diameter when left out. A face mill on a shank needs it, one on an arbor has none")]
+        double? shankDiameterMm = null,
         [Description("A name; by default the size and the family")] string? name = null,
         [Description("Corner radius, mm: an endmill's, torus's or facemill's")] double? cornerRadiusMm = null,
         [Description("Included angle, degrees: a drill's point, a spot or center drill's, a countersink's")] double? angleDeg = null,
         [Description("A tap's pitch, mm; a metric tap takes its coarse pitch when left out")] double? pitchMm = null,
         [Description("The diameter as a setup sheet writes it: 1/4in, #7, F, 6.8mm")] string? size = null,
         [Description("A tap's thread: M10, M10x1.25, 1/4-20 UNC, #10-32")] string? thread = null,
+        [Description(CustomToolInput.MountHelp)] string? mount = null,
+        [Description(CustomToolInput.BoreHelp)] double? boreMm = null,
         [Description("Folder to save into; by default Downloads\\ENCY tools")] string? folder = null,
         CancellationToken cancellationToken = default) =>
         Replies.WithToken(tokens, async token =>
@@ -174,7 +187,7 @@ public class BuildTools(IToolsApi api, TokenProvider tokens, IFileSink? files = 
             _files.Check(folder);
             if (lengthMm is not { } length) return "ERROR: give the tool's lengthMm, its overall length";
             var tool = new CustomToolInput(family, diameterMm, length, shankDiameterMm, name, cornerRadiusMm, angleDeg,
-                pitchMm, size, thread).ToCustomTool();
+                pitchMm, size, thread, mount, boreMm).ToCustomTool();
             var file = await api.BuildCustomTool(tool, token, cancellationToken);
             return $"{_files.Deliver(file, folder)}. " + ImportHint;
         });
